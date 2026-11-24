@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+### Fixed
+
+- **In V3 snapshots, `network_ethtool` publishes an ENA allowance counter
+  that is zero.** The five `network_ena_*_allowance_exceeded` counters declared
+  no acquisition group, and the V3 builder skips a zero entry of an undeclared
+  counter group. An interface whose allowance was never exceeded therefore had
+  no series, which reads the same as a host with no ENA interface. Releases
+  from 5.21.0 through 5.33.0 have this. The counters are now in the group
+  `network_ethtool_interfaces`, with one member per tracked interface. On a V3
+  agent the Exceptions section's AWS ENA Allowance Exceeded group therefore
+  appears for every host whose ENA driver reports allowance counters,
+  including one where no allowance was exceeded. With
+  `snapshot_format = "v2"` a zero entry is still omitted. A failing interface
+  no longer stops the interfaces after it from updating, and an interface
+  whose stats stop being readable is logged at warn, and at info when they can
+  be read again. Backported from 6.0 (#1736). (#1727)
+
 ## [5.33.0] - 2026-11-25
 
 ### Security
