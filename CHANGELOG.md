@@ -15,7 +15,7 @@
   `snapshot_format = "v2"` a zero entry is still omitted. A failing interface
   no longer stops the interfaces after it from updating, and an interface
   whose stats stop being readable is logged at warn, and at info when they can
-  be read again. Backported from 6.0 (#1736). (#1727)
+  be read again. Backported from 6.0 (#1736) in #1765. (#1727)
 
 ## [5.33.0] - 2026-11-25
 
