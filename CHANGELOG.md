@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [5.33.1] - 2026-12-01
+
 ### Fixed
 
 - **In V3 snapshots, `network_ethtool` publishes an ENA allowance counter
@@ -2300,7 +2302,8 @@ focal.
 - Rewritten implementation of Rezolus using libbpf-rs and perf-event2 to provide
   a more modern approach to BPF and Perf Event instrumentation. 
 
-[unreleased]: https://github.com/iopsystems/rezolus/compare/v5.33.0...HEAD
+[unreleased]: https://github.com/iopsystems/rezolus/compare/v5.33.1...HEAD
+[5.33.1]: https://github.com/iopsystems/rezolus/compare/v5.33.0...v5.33.1
 [5.33.0]: https://github.com/iopsystems/rezolus/compare/v5.32.0...v5.33.0
 [5.32.0]: https://github.com/iopsystems/rezolus/compare/v5.31.0...v5.32.0
 [5.31.0]: https://github.com/iopsystems/rezolus/compare/v5.30.0...v5.31.0
