@@ -120,15 +120,10 @@ impl RezReader {
     }
 
     /// [`open_recordings`](Self::open_recordings) for an archive this
-    /// process is writing, such as the viewer's live archive. Only SQLite
-    /// opens the file. `open_recordings` first reads its header with
-    /// `std::fs` (`dendro_only` here, `file_head` in metriken-storage), and
-    /// closing that descriptor releases every POSIX lock this process holds
-    /// on the file, the writer's SQLite locks included. Another process's
-    /// `ArchiveMut::open` can then get past SQLite's lock and, once its
-    /// writer lock refuses it, checkpoint and delete the live `-wal`,
-    /// losing the writer's later commits (dendro's
-    /// `docs/journal/2026-11-18-storage-audit.md`, finding 1).
+    /// process writes. Only SQLite opens the file, so this process's POSIX
+    /// locks on it, the writer's included, are kept. `open_recordings` reads
+    /// the header with `std::fs` first, and closing that descriptor releases
+    /// them (dendro storage audit, finding 1).
     ///
     /// The file is not checked to be a dendro archive first; dendro's open
     /// refuses anything else, with a less specific message.
@@ -138,6 +133,8 @@ impl RezReader {
     ) -> Result<LabeledRecordings, Box<dyn std::error::Error>> {
         use metriken_storage::file_id::FileId;
         use metriken_storage::{Catalog, DendroCatalog, Reopen};
+        // The body of metriken-storage's `ArchiveReader::open_read_groups`
+        // (0.14.2) without its `file_head` read; keep the two in step.
         // As `open_read_groups` does: noted before the catalog opens, so a
         // file swapped in between is refused on a table's first read.
         let reopen: Reopen = {

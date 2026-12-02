@@ -469,6 +469,54 @@ mod tests {
         drop(buffer);
     }
 
+    /// A file loaded while a live session runs is saved as itself: the
+    /// live hold and copy are only for the session's own archive, and a
+    /// copy would mark an unfinalized file complete.
+    #[tokio::test]
+    async fn a_save_as_report_beside_a_live_session_reads_the_loaded_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let live_path = dir.path().join("live.dendro");
+        let mut live = buffer(&live_path);
+        record(&mut live, 0..6);
+        let loaded = dir.path().join("loaded.dendro");
+        let mut writer = buffer(&loaded);
+        record(&mut writer, 0..3);
+        // Closed without finalizing, as a killed writer leaves it.
+        drop(writer);
+
+        let session = LiveSession::for_test(&live_path, None);
+        let state = super::super::state::AppState::new(
+            session.reader(),
+            ::dashboard::TemplateRegistry::empty(),
+        );
+        state.install_live(session);
+        *state.parquet_path.write() = Some(loaded.clone());
+        let state = Arc::new(state);
+
+        let response = super::super::actions::save_with_selection(
+            axum::extract::State(Arc::clone(&state)),
+            r#"{"entries":[],"trim_columns":false}"#.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut recordings = ::rez::reader::RezReader::open_recordings_from_bytes(
+            bytes.to_vec(),
+            BufferPool::new(64 << 20),
+        )
+        .unwrap();
+        assert_eq!(recordings.len(), 1);
+        let (_, report) = recordings.remove(0);
+        assert_eq!(report.time_range_ns(), Some((ANCHOR, ANCHOR + 2 * SECOND)));
+        assert!(
+            !report.complete(),
+            "the report was built from a sealed copy"
+        );
+        drop(live);
+    }
+
     /// The archive a child of
     /// [`a_reader_without_write_access_reads_a_live_archive_through_its_wal`]
     /// opens; it prints the end of the time range it read, or the error.
