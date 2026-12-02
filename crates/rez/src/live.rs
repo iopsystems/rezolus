@@ -45,6 +45,9 @@ pub struct LiveReader {
     file: std::sync::Mutex<Option<FileId>>,
     /// What [`MetricsSource::filename`] reports, when not the archive's own.
     name: Option<String>,
+    /// Whether this process writes the archive, so it is opened by SQLite
+    /// alone ([`open_written_here`](Self::open_written_here)).
+    written_here: bool,
 }
 
 pub use metriken_storage::rez::file_id::{open_file, FileId};
@@ -65,7 +68,31 @@ impl LiveReader {
         selector: Option<BTreeMap<String, String>>,
         pool: Arc<BufferPool>,
     ) -> Result<Self, Error> {
-        let (picked, file) = open_file(path, || quiet(|| pick(path, selector.as_ref(), &pool)));
+        Self::open_as(path, selector, pool, false)
+    }
+
+    /// [`open`](Self::open) for an archive this process is writing, such as
+    /// the viewer's live archive. This open and every
+    /// [`refresh`](Self::refresh) go through
+    /// [`RezReader::open_recordings_written_here`], which opens the file
+    /// with SQLite only, so the writer's locks are kept.
+    pub fn open_written_here(
+        path: &Path,
+        selector: Option<BTreeMap<String, String>>,
+        pool: Arc<BufferPool>,
+    ) -> Result<Self, Error> {
+        Self::open_as(path, selector, pool, true)
+    }
+
+    fn open_as(
+        path: &Path,
+        selector: Option<BTreeMap<String, String>>,
+        pool: Arc<BufferPool>,
+        written_here: bool,
+    ) -> Result<Self, Error> {
+        let (picked, file) = open_file(path, || {
+            quiet(|| pick(path, selector.as_ref(), &pool, written_here))
+        });
         let (labels, reader) = picked?;
         reader.keep_handover();
         Ok(Self {
@@ -77,6 +104,7 @@ impl LiveReader {
             current: RwLock::new(Arc::new(reader)),
             file: std::sync::Mutex::new(file),
             name: None,
+            written_here,
         })
     }
 
@@ -108,6 +136,7 @@ impl LiveReader {
             // does not reuse it.
             file: std::sync::Mutex::new(None),
             name: None,
+            written_here: false,
         }
     }
 
@@ -131,6 +160,7 @@ impl LiveReader {
             current: RwLock::new(Arc::new(reader)),
             file: std::sync::Mutex::new(None),
             name: None,
+            written_here: false,
         }
     }
 
@@ -191,12 +221,12 @@ impl LiveReader {
     pub fn refresh(&self) -> Result<(), Error> {
         if self.combined {
             let (opened, file) = open_file(&self.path, || {
-                quiet(|| RezReader::open_recordings(&self.path, Arc::clone(&self.pool)))
+                quiet(|| open_all(&self.path, &self.pool, self.written_here))
             });
             return Ok(self.take_from(&mut opened?, file)?);
         }
         let (picked, file) = open_file(&self.path, || {
-            quiet(|| pick_exact(&self.path, &self.labels[0], &self.pool))
+            quiet(|| pick_exact(&self.path, &self.labels[0], &self.pool, self.written_here))
         });
         self.replace(picked?.1, file);
         Ok(())
@@ -270,13 +300,28 @@ fn quiet<T>(f: impl FnOnce() -> T) -> T {
     tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), f)
 }
 
+/// Every recording of the archive at `path`; through
+/// [`RezReader::open_recordings_written_here`] when this process writes it.
+fn open_all(
+    path: &Path,
+    pool: &Arc<BufferPool>,
+    written_here: bool,
+) -> Result<crate::reader::LabeledRecordings, Error> {
+    if written_here {
+        RezReader::open_recordings_written_here(path, Arc::clone(pool))
+    } else {
+        RezReader::open_recordings(path, Arc::clone(pool))
+    }
+}
+
 /// The recording whose label set equals `labels`.
 fn pick_exact(
     path: &Path,
     labels: &BTreeMap<String, String>,
     pool: &Arc<BufferPool>,
+    written_here: bool,
 ) -> Result<(BTreeMap<String, String>, RezReader), Error> {
-    let mut recordings = RezReader::open_recordings(path, Arc::clone(pool))?;
+    let mut recordings = open_all(path, pool, written_here)?;
     let at = recordings
         .iter()
         .position(|(l, _)| l == labels)
@@ -288,8 +333,9 @@ fn pick(
     path: &Path,
     selector: Option<&BTreeMap<String, String>>,
     pool: &Arc<BufferPool>,
+    written_here: bool,
 ) -> Result<(BTreeMap<String, String>, RezReader), Error> {
-    let mut recordings = RezReader::open_recordings(path, Arc::clone(pool))?;
+    let mut recordings = open_all(path, pool, written_here)?;
     let matching: Vec<usize> = recordings
         .iter()
         .enumerate()

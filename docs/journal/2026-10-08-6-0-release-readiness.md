@@ -771,6 +771,59 @@ reader.
   reason recorded (decision 18). If it is adopted, 6.0.0 ships on it.
 - A full `cargo-build` run passes at the commit to be tagged (decision 18).
 
+## Known limitations: dendro storage audit findings 1 and 2 (2026-12-02)
+
+dendro's `docs/journal/2026-11-18-storage-audit.md` confirmed two
+findings that dendro leaves unfixed on its current SQLite format until the
+single-file container ships (owner's disposition, 2026-11-19). REZOLUS-57
+checked every rezolus path that opens an archive while a writer may be
+live.
+
+**Finding 1** (a `std::fs` open and close of an archive in the process that
+writes it drops the writer's POSIX locks; another process's refused
+`ArchiveMut::open` then deletes the live `-wal`). Fixed in rezolus: the one
+path that did this was the live viewer (`view http://...`), whose
+`LiveReader` reopened its own archive through
+`RezReader::open_recordings`, which reads the header with `std::fs`. It now
+opens through `RezReader::open_recordings_written_here`, SQLite only. Test:
+`a_live_reader_keeps_the_writers_locks` in `src/viewer/live.rs`; with the
+old open it fails because the `-wal` is deleted. `record` and hindsight
+touch their output only through metriken-recorder's writer, dendro's
+`Archive::open` (hindsight's `/status` and dumps) and `std::fs::metadata`,
+none of which closes a descriptor on the file. The edits drop their readers
+before `ArchiveMut::open` and publish after the write handle is closed.
+An edit run against a running `record` or hindsight archive is refused at
+SQLite's lock while the writer keeps it; the test's second process makes
+that refused open against a running hindsight writer.
+
+**Finding 2** (dendro's read open falls back to `immutable=1` when it
+cannot create the `-shm` sidecar, and an `immutable=1` handle reads pages a
+writer rewrites under it). Known limitation, not fixed:
+
+- dendro falls back only when no `-wal` exists (`Archive::open`, dendro
+  0.8.3 `src/archive/sqlite.rs:1019-1031`). A running `record`, hindsight
+  buffer or live view always has one, so a reader without write access to
+  the directory, such as another user following a root-owned hindsight
+  buffer, reads through the `-wal` or is refused. Test:
+  `a_reader_without_write_access_reads_a_live_archive_through_its_wal`,
+  which simulates the other user with `chmod` and checks that the main file
+  alone (what `immutable=1` reads) holds none of the rows the reader found.
+- What remains: a reader that cannot write the directory opens a finished
+  archive (no `-wal`) and gets an `immutable=1` handle. If the owner then
+  edits that file in place (`recording annotate`, `recording check
+  --annotate`, `recording upgrade FILE` of a schema 5 archive, MCP
+  `add_event`, `remove_events`, `run_checks` with `annotate=true`), the
+  edit's close checkpoints into the file and the reader can return corrupt
+  data or errors until it reopens. Nothing in rezolus can detect the reader,
+  since an `immutable=1` handle takes no locks. Writers that put a new file
+  in place (`record`, hindsight, an in-place `filter`, the schema 4
+  `upgrade`, every `-o` edit) are not affected: the reader keeps the old
+  file.
+- Workaround: edit with `-o` to a new file, or edit after other users'
+  viewers and MCP servers have closed the archive.
+- This case was not reproduced in rezolus; it follows from the audit's
+  probe and from reading rezolus's edit paths.
+
 ## Out of scope for 6.0.0
 
 - Segment compaction (dendro `CompactSpec`), and the "20 segments to 1"

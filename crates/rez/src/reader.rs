@@ -118,6 +118,46 @@ impl RezReader {
         dendro_only(path)?;
         Ok(labeled(ArchiveReader::open_read_groups(path, pool)?))
     }
+
+    /// [`open_recordings`](Self::open_recordings) for an archive this
+    /// process is writing, such as the viewer's live archive. Only SQLite
+    /// opens the file. `open_recordings` first reads its header with
+    /// `std::fs` (`dendro_only` here, `file_head` in metriken-storage), and
+    /// closing that descriptor releases every POSIX lock this process holds
+    /// on the file, the writer's SQLite locks included. Another process's
+    /// `ArchiveMut::open` can then get past SQLite's lock and, once its
+    /// writer lock refuses it, checkpoint and delete the live `-wal`,
+    /// losing the writer's later commits (dendro's
+    /// `docs/journal/2026-11-18-storage-audit.md`, finding 1).
+    ///
+    /// The file is not checked to be a dendro archive first; dendro's open
+    /// refuses anything else, with a less specific message.
+    pub fn open_recordings_written_here(
+        path: &Path,
+        pool: Arc<BufferPool>,
+    ) -> Result<LabeledRecordings, Box<dyn std::error::Error>> {
+        use metriken_storage::file_id::FileId;
+        use metriken_storage::{Catalog, DendroCatalog, Reopen};
+        // As `open_read_groups` does: noted before the catalog opens, so a
+        // file swapped in between is refused on a table's first read.
+        let reopen: Reopen = {
+            let path = path.to_path_buf();
+            let opened = FileId::of(&path);
+            Arc::new(move || {
+                if opened.is_some() && FileId::of(&path) != opened {
+                    return Err(format!(
+                        "{} was replaced after it was opened",
+                        path.display()
+                    ));
+                }
+                Ok(Box::new(DendroCatalog::open(&path)?) as Box<dyn Catalog>)
+            })
+        };
+        let catalog = DendroCatalog::open(path)?;
+        Ok(labeled(ArchiveReader::flatten_read_groups(
+            ArchiveReader::from_catalog(Box::new(catalog), Some(reopen), pool, None)?,
+        )))
+    }
 }
 
 impl RezReader {

@@ -154,8 +154,10 @@ impl LiveSession {
             mr::Recorder::start(cfg, client.clone(), probe, detected, Vec::new())
                 .await
                 .map_err(|e| format!("could not start the live recording: {e}"))?;
+        // This process holds the archive's writer, so the reader opens it
+        // with SQLite only (`LiveReader::open_written_here`).
         let reader = Arc::new(
-            LiveReader::open(&path, None, pool)
+            LiveReader::open_written_here(&path, None, pool)
                 .map_err(|e| format!("could not read the live archive: {e}"))?
                 .named(url.to_string()),
         );
@@ -350,6 +352,161 @@ mod tests {
             buffer.maintain().unwrap();
         }
         buffer.sync().unwrap();
+    }
+
+    /// The path a child of [`a_live_reader_keeps_the_writers_locks`] makes
+    /// a write open of, then exits.
+    const REFUSED_OPEN_ENV: &str = "REZOLUS_TEST_REFUSED_OPEN";
+
+    /// Opening and refreshing a [`LiveReader`] on an archive this process
+    /// writes leaves the writer's SQLite locks in place, so another
+    /// process's `ArchiveMut::open` is refused at SQLite's lock and the live
+    /// `-wal` survives it. A `std::fs` open and close of the archive in this
+    /// process would release them (dendro's storage audit, finding 1): the
+    /// other process's open then passes SQLite's lock, is refused by the
+    /// writer lock, and its close checkpoints and deletes the `-wal`.
+    ///
+    /// The other process is this test binary run again on this test, with
+    /// [`REFUSED_OPEN_ENV`] naming the archive.
+    #[test]
+    fn a_live_reader_keeps_the_writers_locks() {
+        if let Ok(path) = std::env::var(REFUSED_OPEN_ENV) {
+            let refused = dendro::archive::ArchiveMut::open(Path::new(&path)).is_err();
+            assert!(refused, "a write open of a live archive was accepted");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.dendro");
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let wal = std::path::PathBuf::from(wal);
+        let mut buffer = buffer(&path);
+        record(&mut buffer, 0..3);
+        let live = LiveReader::open_written_here(&path, None, BufferPool::new(64 << 20)).unwrap();
+        record(&mut buffer, 3..6);
+        live.refresh().unwrap();
+        assert!(wal.exists(), "the writer has a -wal");
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "viewer::live::tests::a_live_reader_keeps_the_writers_locks",
+                "--test-threads=1",
+            ])
+            .env(REFUSED_OPEN_ENV, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the other process's write open was accepted"
+        );
+        assert!(wal.exists(), "the refused open deleted the live -wal");
+
+        // Rows committed after the other process's open are read back.
+        record(&mut buffer, 6..9);
+        live.refresh().unwrap();
+        assert_eq!(live.time_range_ns(), Some((ANCHOR, ANCHOR + 8 * SECOND)));
+    }
+
+    /// The archive a child of
+    /// [`a_reader_without_write_access_reads_a_live_archive_through_its_wal`]
+    /// opens; it prints the end of the time range it read, or the error.
+    const READ_ONLY_OPEN_ENV: &str = "REZOLUS_TEST_READ_ONLY_OPEN";
+
+    /// A reader that cannot write the archive's directory or its `-shm`,
+    /// in another process, opening an archive whose writer is running: the
+    /// `-wal` exists, so dendro does not fall back to `immutable=1` (dendro's
+    /// storage audit, finding 2), and the reader reads the rows still in the
+    /// `-wal` or is refused. An `immutable=1` read would end before them.
+    /// Another user's view of a running `record` or hindsight buffer is this
+    /// case, simulated by the archive's owner with `chmod`; root ignores the
+    /// modes, so the test passes vacuously as root.
+    #[test]
+    fn a_reader_without_write_access_reads_a_live_archive_through_its_wal() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(path) = std::env::var(READ_ONLY_OPEN_ENV) {
+            match ::rez::reader::RezReader::open_recordings(
+                Path::new(&path),
+                BufferPool::new(64 << 20),
+            ) {
+                Ok(mut recordings) => {
+                    let (_, reader) = recordings.remove(0);
+                    let end = reader.time_range_ns().map(|(_, end)| end);
+                    println!("END {end:?}");
+                }
+                Err(e) => println!("ERR {e}"),
+            }
+            // The control: the main file alone, which is what an
+            // `immutable=1` open reads, since it ignores the `-wal`.
+            let copy = tempfile::tempdir().unwrap();
+            let main = copy.path().join("main.dendro");
+            std::fs::copy(&path, &main).unwrap();
+            match ::rez::reader::RezReader::open_recordings(&main, BufferPool::new(64 << 20)) {
+                Ok(mut recordings) if !recordings.is_empty() => {
+                    let (_, reader) = recordings.remove(0);
+                    let end = reader.time_range_ns().map(|(_, end)| end);
+                    println!("MAIN {end:?}");
+                }
+                Ok(_) => println!("MAIN none"),
+                Err(e) => println!("MAIN ERR {e}"),
+            }
+            return;
+        }
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.dendro");
+        let sidecar = |suffix: &str| {
+            let mut p = path.as_os_str().to_os_string();
+            p.push(suffix);
+            std::path::PathBuf::from(p)
+        };
+        let mut buffer = buffer(&path);
+        record(&mut buffer, 0..6);
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(&sidecar("-shm"), 0o444);
+        mode(&sidecar("-wal"), 0o444);
+        mode(dir.path(), 0o555);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "viewer::live::tests::a_reader_without_write_access_reads_a_live_archive_through_its_wal",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(READ_ONLY_OPEN_ENV, &path)
+            .output()
+            .unwrap();
+        mode(dir.path(), 0o755);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // libtest prints the child's output after its test's name.
+        let line = stdout
+            .lines()
+            .find_map(|l| l.find("END ").or_else(|| l.find("ERR ")).map(|at| &l[at..]))
+            .unwrap_or_else(|| panic!("the child printed no result: {stdout}"));
+        let main = stdout
+            .lines()
+            .find_map(|l| l.find("MAIN ").map(|at| &l[at..]))
+            .unwrap_or_else(|| panic!("the child printed no control: {stdout}"));
+        eprintln!("read-only open of a live archive: {line}; main file alone: {main}");
+        let full = format!("END {:?}", Some(ANCHOR + 5 * SECOND));
+        // Without this the test would pass with the rows already
+        // checkpointed, where an `immutable=1` read is not short either.
+        assert_ne!(
+            main,
+            format!("MAIN {:?}", Some(ANCHOR + 5 * SECOND)),
+            "the last rows are not only in the -wal, so a short read cannot be seen"
+        );
+        assert!(
+            line == full || line.starts_with("ERR "),
+            "a read-only reader read the live archive short: {line}"
+        );
+        drop(buffer);
     }
 
     /// A live session against a real agent: the agent's stream handshake
