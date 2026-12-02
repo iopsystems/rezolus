@@ -10,6 +10,7 @@
 
 const NAME: &str = "cpu_branch";
 
+use crate::agent::perf_group::CpuGroup;
 use crate::agent::*;
 use tracing::trace;
 
@@ -124,94 +125,79 @@ impl BranchInner {
 
 /// A struct that represents a CPU core and contains the branch counters
 struct Core {
-    /// perf events for this core
-    branch_instructions: perf_event::Counter,
-    branch_misses: perf_event::Counter,
+    /// perf events for this core: branch instructions (leader), branch misses
+    group: CpuGroup,
     /// the core id
     id: usize,
 }
 
 impl Core {
+    /// A core whose CPU is offline at startup is left out. An opened group is
+    /// reopened after its CPU goes offline and back; see
+    /// `crate::agent::perf_group`.
     pub fn new(id: usize) -> Result<Self, ()> {
-        match perf_event::Builder::new(Hardware::BRANCH_INSTRUCTIONS)
-            .one_cpu(id)
-            .any_pid()
-            .exclude_hv(false)
-            .exclude_kernel(false)
-            .pinned(true)
-            .read_format(
-                ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
-            )
-            .build()
-        {
-            Ok(mut branch_instructions) => {
-                match perf_event::Builder::new(Hardware::BRANCH_MISSES)
-                    .one_cpu(id)
-                    .any_pid()
-                    .exclude_hv(false)
-                    .exclude_kernel(false)
-                    .build_with_group(&mut branch_instructions)
-                {
-                    Ok(branch_misses) => match branch_instructions.enable_group() {
-                        Ok(_) => Ok(Core {
-                            branch_instructions,
-                            branch_misses,
-                            id,
-                        }),
-                        Err(e) => {
-                            error!("failed to enable the perf group on CPU{id}: {e}");
-                            Err(())
-                        }
-                    },
-                    Err(e) => {
-                        debug!("failed to enable the branch_misses counter on CPU{id}: {e}");
-                        Err(())
-                    }
-                }
-            }
-            Err(e) => {
-                debug!("failed to enable the branch_instructions counter on CPU{id}: {e}");
-                Err(())
-            }
+        match CpuGroup::open(NAME, id, Box::new(open_group)) {
+            Ok(group) => Ok(Core { group, id }),
+            Err(_) => Err(()),
         }
     }
 
     pub fn refresh(&mut self) {
-        match self.branch_instructions.read_group() {
-            Ok(group) => {
-                match (
-                    group.get(&self.branch_instructions),
-                    group.get(&self.branch_misses),
-                ) {
-                    (Some(instructions), Some(misses)) => {
-                        let instructions = instructions.value();
-                        let misses = misses.value();
+        let Some(read) = self.group.read() else {
+            return;
+        };
 
-                        trace!(
-                            "CPU{} branch: instructions={}, misses={}",
-                            self.id,
-                            instructions,
-                            misses
-                        );
+        if let [instructions, misses] = read.values {
+            trace!(
+                "CPU{} branch: instructions={}, misses={}",
+                self.id,
+                instructions,
+                misses
+            );
 
-                        let _ = CPU_BRANCH_INSTRUCTIONS.set(self.id, instructions);
-                        let _ = CPU_BRANCH_MISSES.set(self.id, misses);
-                    }
-                    (instr, miss) => {
-                        debug!(
-                            "CPU{} branch group.get() returned None: instructions={:?}, misses={:?}",
-                            self.id,
-                            instr.is_some(),
-                            miss.is_some()
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                debug!("CPU{} branch read_group() failed: {}", self.id, e);
-            }
+            let _ = CPU_BRANCH_INSTRUCTIONS.set(self.id, *instructions);
+            let _ = CPU_BRANCH_MISSES.set(self.id, *misses);
         }
     }
+
+    /// Whether the counters were reopened since the last call.
+    fn take_reopened(&mut self) -> bool {
+        self.group.take_reopened()
+    }
+}
+
+/// Open the branch counter group on one CPU: branch instructions leads, branch
+/// misses is attached, and the group is enabled.
+fn open_group(id: usize) -> std::io::Result<Vec<perf_event::Counter>> {
+    let mut branch_instructions = perf_event::Builder::new(Hardware::BRANCH_INSTRUCTIONS)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .pinned(true)
+        .read_format(
+            ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
+        )
+        .build()
+        .inspect_err(|e| log_open_error("branch_instructions", id, e))?;
+
+    let branch_misses = perf_event::Builder::new(Hardware::BRANCH_MISSES)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .build_with_group(&mut branch_instructions)
+        .inspect_err(|e| log_open_error("branch_misses", id, e))?;
+
+    branch_instructions.enable_group().inspect_err(|e| {
+        error!("failed to enable the perf group on CPU{id}: {e}");
+    })?;
+
+    Ok(vec![branch_instructions, branch_misses])
+}
+
+fn log_open_error(counter: &str, id: usize, e: &std::io::Error) {
+    debug!("failed to enable the {counter} counter on CPU{id}: {e}");
 }
 
 fn logical_cores() -> Result<Vec<usize>, std::io::Error> {
@@ -322,6 +308,14 @@ fn spawn_threads_multi() -> Result<(Vec<JoinHandle<()>>, Vec<SyncPrimitive>), st
                     psync.wait_trigger();
 
                     core.refresh();
+
+                    // Taking a CPU offline drops every thread's affinity to
+                    // it: pin again once its counters are reopened.
+                    if core.take_reopened()
+                        && !core_affinity::set_for_current(core_affinity::CoreId { id: core.id })
+                    {
+                        debug!("failed to re-pin perf thread for core: {}", core.id);
+                    }
 
                     psync.notify();
                 }

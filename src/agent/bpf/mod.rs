@@ -1707,7 +1707,7 @@ impl Sampler for AsyncBpf {
         // thread's `set()` calls (see `CpuPerfCounters::refresh`), so the
         // bracket spans the real read span (stamp-last, principle 18). A
         // single counter's failed/stalled perf read is individually,
-        // normally fallible (see `classify_perf_read`), not a bulk sweep
+        // normally fallible (see `perf_group::judge`), not a bulk sweep
         // failure, so there is no discard path here — same ruling as the
         // sampler-owned perf-thread samplers (`cpu_dtlb`, `cpu_l3`,
         // `cpu_frequency`, `cpu_branch`). A no-op (`perf_group` is `None`)

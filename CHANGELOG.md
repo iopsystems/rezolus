@@ -367,6 +367,24 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   and the 6.0 prereleases have this. A recording from an agent that predates
   this change and sends its section template (6.0.0-alpha.62 on) shows the
   summed rate unless viewed with `rezolus view --registry-templates`. (#1731)
+- **`cpu_perf`, `cpu_branch`, `cpu_dtlb`, `cpu_frequency` and `cpu_l3` count
+  again on a CPU that goes offline and comes back.** The kernel removes a
+  CPU's perf events when it goes offline and does not restore them, so that
+  CPU's counters (cycles, instructions, branches, DTLB misses, APERF/MPERF/TSC)
+  stayed flat until the agent restarted; `cpu_l3` lost its counters only when
+  every CPU of an L3 domain went offline. No earlier release reopened these
+  events. The agent now reopens them when the CPU is back (it checks the
+  online CPU list at most once a second), and the published counters continue
+  from where they stopped, so they do not go backwards. A CPU that is
+  offline when the agent starts is still left out. On AMD, `cpu_l3` opens a
+  domain whose first CPU is offline at startup on the domain's next online
+  CPU, where it left the domain out before. `cpu_power`'s core-scope
+  counters (`cpu_core_energy`, `core_cN_residency`, `core_cstate_residency`)
+  still stop when every thread of a core goes offline, which is any
+  offlined CPU on a host with SMT off, and its package-scope counters
+  (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
+  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) when a
+  whole package (a die, on multi-die Intel parts) goes offline.
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a

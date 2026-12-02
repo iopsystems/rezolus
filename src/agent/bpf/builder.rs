@@ -8,6 +8,7 @@ use libbpf_rs::{MapCore, MapFlags, OpenObject, PrintLevel, RingBuffer, RingBuffe
 use metriken::group::SlotIdentity;
 use metriken::{CounterGroup, LazyCounter, RwLockCounterHistogram};
 
+use crate::agent::perf_group::{CpuGroup, Judgement, Opener};
 use crate::agent::timing::AcquisitionGroup;
 use perf_event::ReadFormat;
 
@@ -223,163 +224,111 @@ pub struct PerfEvent {
     inner: Event,
 }
 
-pub struct PerfCounter {
-    counter: perf_event::Counter,
-    group: &'static CounterGroup,
-    /// `(time_enabled, time_running)` from the previous read, used to notice a
-    /// counter that stops advancing while still enabled.
-    prev: Option<(u64, u64)>,
-    /// Whether we have already reported this counter as not measuring, so the
+/// One CPU's perf event group and the metrics its members publish, in open
+/// order.
+///
+/// The group is a [`CpuGroup`], so it is reopened after the CPU goes offline
+/// and comes back, and its cumulative values continue from where the old
+/// events stopped.
+pub struct CpuPerfCounters {
+    name: &'static str,
+    group: CpuGroup,
+    metrics: Vec<&'static CounterGroup>,
+    /// Whether we have already reported this group as not measuring, so the
     /// condition is announced once rather than on every refresh.
     reported: bool,
 }
 
-/// What a single perf counter read means.
-///
-/// The counters are opened requesting `TOTAL_TIME_ENABLED` and
-/// `TOTAL_TIME_RUNNING`; this is the rule for turning those into a decision.
-/// Kept as a pure function because the interesting inputs -- a PMU that is
-/// advertised but does not count, an event that dies mid-flight -- cannot be
-/// produced on demand on real hardware, but are trivial to express as values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PerfRead {
-    /// The event was never placed on the PMU since it was enabled. A `pinned`
-    /// event that cannot be scheduled goes to `PERF_EVENT_STATE_ERROR` and
-    /// reads a frozen value forever, so publishing it would present "no free
-    /// PMU counter" as a measurement of zero.
-    NeverRan,
-    /// The event was placed at some point but has stopped advancing while still
-    /// enabled -- it died after having worked. The value is still a true count
-    /// of what was observed, so it is published, but the condition is worth
-    /// surfacing because the series has silently gone flat.
-    Stalled(u64),
-    /// A live measurement.
-    Live(u64),
-}
-
-/// Classify one perf counter read. Pure; see [`PerfRead`].
-///
-/// Note these are *lifetime* totals, not per-interval deltas, and the value is
-/// published as an absolute cumulative counter. That is precisely why no
-/// multiplex scaling is applied here: the correction factor would be the
-/// lifetime ratio `time_enabled / time_running`, so an event that froze would
-/// have a numerator that keeps growing and a denominator that does not, and the
-/// published value would climb forever off a dead counter -- fabricating a
-/// steady rate out of nothing. Scaling is right for a bounded `perf stat`
-/// window; it is wrong for a monotonic published counter.
-pub fn classify_perf_read(
-    count: u64,
-    time_enabled: u64,
-    time_running: u64,
-    prev: Option<(u64, u64)>,
-) -> PerfRead {
-    if time_running == 0 {
-        return PerfRead::NeverRan;
-    }
-
-    if let Some((prev_enabled, prev_running)) = prev {
-        if time_running == prev_running && time_enabled > prev_enabled {
-            return PerfRead::Stalled(count);
-        }
-    }
-
-    PerfRead::Live(count)
-}
-
-pub struct CpuPerfCounters {
-    cpu: usize,
-    name: &'static str,
-    counters: Vec<PerfCounter>,
-}
-
 impl CpuPerfCounters {
-    pub fn new(cpu: usize, name: &'static str) -> Self {
+    pub fn new(name: &'static str, group: CpuGroup, metrics: Vec<&'static CounterGroup>) -> Self {
         Self {
-            cpu,
             name,
-            counters: Vec::new(),
+            group,
+            metrics,
+            reported: false,
         }
     }
 
-    pub fn push(
-        &mut self,
-        counter: perf_event::Counter,
-        group: &'static CounterGroup,
-    ) -> &mut Self {
-        self.counters.push(PerfCounter {
-            counter,
-            group,
-            prev: None,
-            reported: false,
-        });
+    fn cpu(&self) -> usize {
+        self.group.cpu()
+    }
 
-        self
+    /// Whether the group was reopened since the last call.
+    fn take_reopened(&mut self) -> bool {
+        self.group.take_reopened()
     }
 
     pub fn refresh(&mut self) {
-        for c in self.counters.iter_mut() {
-            // Read the scheduling info the counter was built to report, rather
-            // than discarding it. Without it, a counter that never got a PMU
-            // slot is indistinguishable from one that legitimately measured
-            // zero.
-            let Ok(cat) = c.counter.read_count_and_time() else {
-                continue;
-            };
+        let cpu = self.group.cpu();
 
-            let verdict = classify_perf_read(cat.count, cat.time_enabled, cat.time_running, c.prev);
-            c.prev = Some((cat.time_enabled, cat.time_running));
+        // The read carries the scheduling times the leader was built to
+        // report. Without them, a group that never got a PMU slot is
+        // indistinguishable from one that legitimately measured zero.
+        let Some(read) = self.group.read() else {
+            // A pinned leader that could not be placed is in `ERROR`, and
+            // its group read returns no data.
+            if self.group.read_failing() && !self.reported {
+                self.reported = true;
+                crate::agent::sampler_status::note_perf_unavailable(
+                    self.name,
+                    "the hardware counter group cannot be read: a pinned \
+                     counter that could not be placed on the PMU",
+                );
+            }
+            return;
+        };
 
-            match verdict {
-                PerfRead::NeverRan => {
-                    if !c.reported {
-                        c.reported = true;
-                        crate::agent::sampler_status::note_perf_unavailable(
-                            self.name,
-                            "hardware counters were never scheduled onto the PMU \
-                             (time_running = 0): no free counter, or no usable PMU",
-                        );
-                    }
+        match read.judgement {
+            // Not published: "no free PMU counter" is not a measurement of
+            // zero. No multiplex scaling is applied to what is published:
+            // these are lifetime totals published as cumulative counters,
+            // and scaling by `time_enabled / time_running` would climb off a
+            // dead counter.
+            Judgement::NeverRan => {
+                if !self.reported {
+                    self.reported = true;
+                    crate::agent::sampler_status::note_perf_unavailable(
+                        self.name,
+                        "hardware counters were never scheduled onto the PMU \
+                         (time_running = 0): no free counter, or no usable PMU",
+                    );
                 }
-                PerfRead::Stalled(value) => {
-                    if !c.reported {
-                        c.reported = true;
-                        crate::agent::sampler_status::note_perf_unavailable(
-                            self.name,
-                            "hardware counters stopped advancing while still enabled: \
-                             the counter was descheduled and its series has gone flat",
-                        );
-                    }
-
-                    let _ = c.group.set(self.cpu, value);
-                }
-                PerfRead::Live(value) => {
-                    let _ = c.group.set(self.cpu, value);
+                return;
+            }
+            // Still a true count of what was observed, so it is published.
+            Judgement::Stalled => {
+                if !self.reported {
+                    self.reported = true;
+                    crate::agent::sampler_status::note_perf_unavailable(
+                        self.name,
+                        "hardware counters stopped advancing while still enabled: \
+                         the counter was descheduled and its series has gone flat",
+                    );
                 }
             }
+            // `Retired` carries the final counts of a group the kernel
+            // stopped (CPU offline); the reopened group continues from them.
+            Judgement::Live | Judgement::Retired => {}
+        }
+
+        for (metric, value) in self.metrics.iter().zip(read.values) {
+            let _ = metric.set(cpu, *value);
         }
     }
 }
 
+#[derive(Default)]
 pub struct PerfCounters {
-    name: &'static str,
-    inner: HashMap<usize, CpuPerfCounters>,
+    inner: Vec<CpuPerfCounters>,
 }
 
 impl PerfCounters {
-    pub fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            inner: HashMap::new(),
-        }
+    pub fn new() -> Self {
+        Self { inner: Vec::new() }
     }
 
-    pub fn push(&mut self, cpu: usize, counter: perf_event::Counter, group: &'static CounterGroup) {
-        let name = self.name;
-        let counters = self
-            .inner
-            .entry(cpu)
-            .or_insert(CpuPerfCounters::new(cpu, name));
-        counters.push(counter, group);
+    pub fn push(&mut self, counters: CpuPerfCounters) {
+        self.inner.push(counters);
     }
 
     fn spawn_multi(
@@ -397,7 +346,8 @@ impl PerfCounters {
                 pt_pending.load(Ordering::SeqCst)
             );
 
-            for (cpu, mut counters) in self.inner.into_iter() {
+            for mut counters in self.inner.into_iter() {
+                let cpu = counters.cpu();
                 trace!("launching perf thread for cpu {}", cpu);
 
                 let psync = SyncPrimitive::new();
@@ -420,6 +370,17 @@ impl PerfCounters {
                             psync.wait_trigger();
 
                             counters.refresh();
+
+                            // Taking a CPU offline drops every thread's
+                            // affinity to it: pin again once its group is
+                            // reopened.
+                            if counters.take_reopened()
+                                && !core_affinity::set_for_current(core_affinity::CoreId {
+                                    id: cpu,
+                                })
+                            {
+                                debug!("failed to re-pin perf thread for core: {}", cpu);
+                            }
 
                             psync.notify();
                         }
@@ -449,7 +410,7 @@ impl PerfCounters {
         if !self.inner.is_empty() {
             debug!("using single-threaded perf counter collection");
 
-            let mut counters: Vec<_> = self.inner.into_values().collect();
+            let mut counters = self.inner;
 
             let psync = SyncPrimitive::new();
             let psync2 = psync.clone();
@@ -493,8 +454,90 @@ impl PerfCounters {
     }
 }
 
+/// Point a BPF perf event array's entry for `cpu` at `counter`. Replacing an
+/// entry drops the array's reference to the event it held.
+fn set_perf_event_fd(name: &str, map: &impl MapCore, cpu: usize, counter: &perf_event::Counter) {
+    let fd = counter.as_raw_fd();
+    if let Err(e) = map.update(
+        &((cpu as u32).to_ne_bytes()),
+        &(fd.to_ne_bytes()),
+        MapFlags::ANY,
+    ) {
+        debug!("{name}: could not set CPU{cpu}'s perf event fd: {e}");
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Event {
     Hardware(perf_event::events::Hardware),
+}
+
+/// Open one CPU's perf event group: the first event is the leader, the rest
+/// are attached to it, and the group is enabled.
+///
+/// One group per CPU, not one independent event per (event, CPU). The kernel
+/// schedules a group all-or-nothing: either every member gets a counter or
+/// none do. Opened independently, a sampler whose events outnumber the free
+/// counters gets some of them placed and the rest never scheduled. For
+/// `cpu_perf` that means `cycles` counts and `instructions` does not, and the IPC computed downstream is fabricated
+/// rather than missing. This mirrors what `cpu_branch`, `cpu_l3`, `cpu_dtlb`
+/// and `cpu_frequency` do.
+///
+/// Only the leader is `pinned`, which applies to the group through it. The
+/// leader's `read_format` (with `GROUP`) defines the group read; the members
+/// keep the builder's default `TOTAL_TIME_ENABLED | TOTAL_TIME_RUNNING`, which
+/// a detached member's own read uses.
+fn open_perf_group(
+    name: &str,
+    cpu: usize,
+    events: &[Event],
+) -> std::io::Result<Vec<perf_event::Counter>> {
+    if events.is_empty() {
+        return Err(std::io::Error::other("no perf events to open"));
+    }
+
+    let mut counters: Vec<perf_event::Counter> = Vec::with_capacity(events.len());
+
+    for event in events {
+        // Bound as an owned local: the setters take `&mut self` and return
+        // `&mut Self`, so chaining straight off `builder()` would borrow a
+        // temporary that dies at the end of the statement.
+        let mut builder = event.builder();
+        builder
+            .one_cpu(cpu)
+            .any_pid()
+            .exclude_hv(false)
+            .exclude_kernel(false);
+
+        let built = match counters.first_mut() {
+            Some(leader) => builder.build_with_group(leader),
+            None => builder
+                .pinned(true)
+                .read_format(
+                    ReadFormat::TOTAL_TIME_ENABLED
+                        | ReadFormat::TOTAL_TIME_RUNNING
+                        | ReadFormat::GROUP,
+                )
+                .build(),
+        };
+
+        match built {
+            Ok(counter) => counters.push(counter),
+            Err(e) => {
+                debug!(
+                    "{name}: could not open the full perf event group on CPU{cpu}, \
+                     taking none of it: {e}"
+                );
+                return Err(e);
+            }
+        }
+    }
+
+    if let Some(leader) = counters.first_mut() {
+        leader.enable_group()?;
+    }
+
+    Ok(counters)
 }
 
 impl Event {
@@ -1085,34 +1128,37 @@ where
                 self.perf_events.len()
             );
 
-            let mut perf_counters = PerfCounters::new(self.name);
+            let mut perf_counters = PerfCounters::new();
 
             // One perf event GROUP per CPU, not one independent event per
-            // (event, CPU).
-            //
-            // The kernel schedules a group all-or-nothing: either every member
-            // gets a counter or none do. Opened independently, a sampler whose
-            // events outnumber the free counters gets some of them placed and
-            // the rest pinned-but-never-scheduled, reading a frozen value
-            // forever. For `cpu_perf` that means `cycles` counts and
-            // `instructions` does not, and the IPC computed downstream is
-            // fabricated rather than missing — a wrong answer where a group
-            // gives no answer. Half a sampler is worse than none.
-            //
-            // This mirrors what `cpu_branch`, `cpu_l3`, `cpu_dtlb` and
-            // `cpu_frequency` already do; those open a leader and attach the
-            // rest with `build_with_group`. The BPF-builder path was the one
-            // that did not. `ReadFormat::GROUP` below reads as if it did — it
-            // only sets the read buffer's layout, and with no leader every
-            // event was its own singleton group.
-            //
-            // Only the leader carries `pinned`/`read_format`: they are group
-            // properties, applied to the whole group through it.
+            // (event, CPU); see `open_perf_group`.
+            let events: Vec<Event> = self.perf_events.iter().map(|(_, e, _)| e.inner).collect();
+            let metrics: Vec<&'static CounterGroup> =
+                self.perf_events.iter().map(|(_, _, m)| *m).collect();
+
+            // The BPF program reads each counter through a perf event array,
+            // keyed by CPU. A reopened group has new fds. The groups share
+            // one set of duplicated fds of these maps and use it to point
+            // each array entry at a reopened group's new fds. Replacing an
+            // entry drops the array's reference to the old event.
             let maps: Vec<&libbpf_rs::Map<'_>> = self
                 .perf_events
                 .iter()
                 .map(|(name, _, _)| skel.map(name))
                 .collect();
+            let handles: Option<Arc<[libbpf_rs::MapHandle]>> = maps
+                .iter()
+                .map(|map| libbpf_rs::MapHandle::try_from(*map))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Arc::from)
+                .inspect_err(|e| {
+                    warn!(
+                        "{}: could not duplicate a perf event array fd, so a CPU's \
+                         counters are not read by BPF after it goes offline and back: {e}",
+                        self.name
+                    )
+                })
+                .ok();
 
             // The CPUs this sampler may claim counters on. With a
             // `reserved_pmu_cpus` mask the reservation covers only part of the
@@ -1120,74 +1166,41 @@ where
             // without one this is every CPU, as before.
             let allowed = crate::agent::pmu::allowed_cpus(self.name, (0..cpus).collect());
 
-            for &cpu in allowed.iter() {
-                let mut leader: Option<perf_event::Counter> = None;
-                let mut members: Vec<perf_event::Counter> = Vec::new();
-                let mut complete = true;
+            // A sampler with no `.perf_event()` calls opens no groups.
+            let perf_cpus: &[usize] = if events.is_empty() { &[] } else { &allowed };
 
-                for (_, event, _) in self.perf_events.iter() {
-                    // Bound as an owned local: the setters take `&mut self` and
-                    // return `&mut Self`, so chaining straight off `builder()`
-                    // would borrow a temporary that dies at the end of the
-                    // statement.
-                    let mut builder = event.inner.builder();
-                    builder
-                        .one_cpu(cpu)
-                        .any_pid()
-                        .exclude_hv(false)
-                        .exclude_kernel(false);
-                    if leader.is_none() {
-                        builder.pinned(true).read_format(
-                            ReadFormat::TOTAL_TIME_ENABLED
-                                | ReadFormat::TOTAL_TIME_RUNNING
-                                | ReadFormat::GROUP,
-                        );
-                    }
-
-                    let built = match leader.as_mut() {
-                        Some(leader) => builder.build_with_group(leader),
-                        None => builder.build(),
-                    };
-
-                    match built {
-                        Ok(counter) => {
-                            if leader.is_none() {
-                                leader = Some(counter);
-                            } else {
-                                members.push(counter);
-                            }
-                        }
-                        Err(e) => {
-                            debug!(
-                                "{}: could not open the full perf event group on CPU{cpu}, \
-                                 taking none of it: {e}",
-                                self.name
-                            );
-                            complete = false;
-                            break;
-                        }
-                    }
-                }
+            for &cpu in perf_cpus {
+                let name = self.name;
+                let opener_events = events.clone();
+                let opener: Opener<Vec<perf_event::Counter>> =
+                    Box::new(move |cpu| open_perf_group(name, cpu, &opener_events));
 
                 // Anything short of the whole group is dropped rather than
-                // published half-measured; the counters close with the Vec.
-                let Some(mut leader) = leader.filter(|_| complete) else {
+                // published half-measured.
+                let Ok(mut group) = CpuGroup::open(name, cpu, opener) else {
                     continue;
                 };
 
-                let _ = leader.enable_group();
-
-                for (i, counter) in std::iter::once(leader).chain(members).enumerate() {
-                    let fd = counter.as_raw_fd();
-
-                    let _ = maps[i].update(
-                        &((cpu as u32).to_ne_bytes()),
-                        &(fd.to_ne_bytes()),
-                        MapFlags::ANY,
-                    );
-
-                    perf_counters.push(cpu, counter, self.perf_events[i].2);
+                match handles.clone() {
+                    Some(handles) => {
+                        group = group.on_open(Box::new(move |cpu, counters| {
+                            for (map, counter) in handles.iter().zip(counters) {
+                                set_perf_event_fd(name, map, cpu, counter);
+                            }
+                        }));
+                    }
+                    None => {
+                        // Set once, and not re-pointed after a reopen; see
+                        // the warning above.
+                        if let Some(counters) = group.members() {
+                            for (map, counter) in maps.iter().zip(counters) {
+                                set_perf_event_fd(name, *map, cpu, counter);
+                            }
+                        }
+                    }
                 }
+
+                perf_counters.push(CpuPerfCounters::new(name, group, metrics.clone()));
             }
 
             // Boot-fixed population bound, same rationale as
@@ -1815,75 +1828,5 @@ mod run_stat_tests {
     fn nothing_is_a_reading_when_no_program_info_was_read() {
         assert!(!run_stat_is_reading(true, false, 0));
         assert!(!run_stat_is_reading(false, false, 0));
-    }
-}
-
-#[cfg(test)]
-mod perf_read_tests {
-    use super::{classify_perf_read, PerfRead};
-
-    /// A working counter on a healthy PMU: fully scheduled for the whole
-    /// window. Measured shape on bare metal (Threadripper 1950X): count 3.5e9,
-    /// time_enabled == time_running.
-    #[test]
-    fn fully_scheduled_counter_is_live() {
-        assert_eq!(
-            classify_perf_read(3_500_068_433, 986_862_857, 986_862_857, None),
-            PerfRead::Live(3_500_068_433)
-        );
-    }
-
-    /// A `pinned` event that could not be placed. Measured shape for `cycles`
-    /// on both a KVM guest and bare metal: everything zero. Publishing this
-    /// would present "no free PMU counter" as a real measurement of zero.
-    #[test]
-    fn never_scheduled_counter_is_suppressed() {
-        assert_eq!(classify_perf_read(0, 0, 0, None), PerfRead::NeverRan);
-    }
-
-    /// time_running == 0 means never placed even if the event was enabled for a
-    /// long time and somehow carries a non-zero count.
-    #[test]
-    fn enabled_but_never_running_is_suppressed() {
-        assert_eq!(
-            classify_perf_read(1234, 1_000_000_000, 0, None),
-            PerfRead::NeverRan
-        );
-    }
-
-    /// A counter that worked and then died: time_enabled keeps advancing while
-    /// time_running is frozen. The count is still true, so it is published, but
-    /// the condition is reported.
-    #[test]
-    fn counter_that_stops_advancing_is_stalled() {
-        let prev = Some((1_000_000_000, 1_000_000_000));
-        assert_eq!(
-            classify_perf_read(42, 2_000_000_000, 1_000_000_000, prev),
-            PerfRead::Stalled(42)
-        );
-    }
-
-    /// Both clocks advancing is the normal case and must not be mistaken for a
-    /// stall, including when the count itself does not move (a genuinely idle
-    /// CPU retires nothing but the counter is still measuring).
-    #[test]
-    fn idle_but_scheduled_counter_is_live_not_stalled() {
-        let prev = Some((1_000_000_000, 1_000_000_000));
-        assert_eq!(
-            classify_perf_read(7, 2_000_000_000, 2_000_000_000, prev),
-            PerfRead::Live(7)
-        );
-    }
-
-    /// A guest whose PMU is advertised but does not count reports itself fully
-    /// scheduled while retiring 395 instructions per second. This rule cannot
-    /// detect that -- it is recorded here so the limitation is explicit rather
-    /// than assumed covered. Detecting it needs a busy-time reference (#1036).
-    #[test]
-    fn fake_vpmu_is_not_detected_by_time_alone() {
-        assert_eq!(
-            classify_perf_read(395, 1_027_487_719, 1_027_487_719, None),
-            PerfRead::Live(395)
-        );
     }
 }

@@ -54,6 +54,11 @@ mod bpf;
 
 pub mod pmu;
 
+// The group state machine builds and is tested on every platform; its
+// `perf_event::Counter` members and the online-CPU gate are Linux-only.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod perf_group;
+
 #[cfg(target_os = "linux")]
 use bpf::*;
 

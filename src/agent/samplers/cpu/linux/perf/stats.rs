@@ -12,8 +12,8 @@ use linkme::distributed_slice;
 /// own `refresh()` task calls `acquire()`/`finish()` — the sampler
 /// scheduler dispatches it serially, and the perf-read thread(s) it
 /// triggers only ever `set()` values, never touch the group. One group for
-/// both metrics: `CpuPerfCounters::refresh` reads cycles then instructions
-/// for one CPU in a single uninterrupted loop (both `.perf_event()` calls
+/// both metrics: `CpuPerfCounters::refresh` reads cycles and instructions
+/// for one CPU in a single group read (both `.perf_event()` calls
 /// merge into the same per-CPU `PerfCounters` entry — see
 /// `Builder::perf_event`), with no phase boundary between the two — the
 /// same "read together, no gap" shape as `cpu_dtlb`/`cpu_l3`/
