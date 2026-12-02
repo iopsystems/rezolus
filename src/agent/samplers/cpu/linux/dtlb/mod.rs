@@ -15,6 +15,7 @@
 
 const NAME: &str = "cpu_dtlb";
 
+use crate::agent::perf_group::CpuGroup;
 use crate::agent::*;
 
 use perf_event::events::Event;
@@ -129,6 +130,7 @@ impl DtlbInner {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct LowLevelEvent {
     event_type: u32,
     config: u64,
@@ -149,92 +151,122 @@ impl Event for LowLevelEvent {
 
 /// A struct that represents a CPU core and contains the DTLB counters
 struct Core {
-    /// perf events for this core
-    load_miss: perf_event::Counter,
-    store_miss: Option<perf_event::Counter>,
+    /// perf events for this core: load misses (leader), and store misses when
+    /// the processor has a separate store event and it opened
+    group: CpuGroup,
+    /// whether the group has the store miss member
+    store: bool,
     /// the core id
     id: usize,
 }
 
 impl Core {
+    /// A core whose CPU is offline at startup is left out. An opened group is
+    /// reopened after its CPU goes offline and back; see
+    /// `crate::agent::perf_group`.
     pub fn new(id: usize) -> Result<Self, ()> {
-        let (load_event, store_event) = if let Some(events) = get_events() {
-            events
-        } else {
+        let Some((load_event, store_event)) = get_events() else {
             return Err(());
         };
 
-        match perf_event::Builder::new(load_event)
-            .one_cpu(id)
-            .any_pid()
-            .exclude_hv(false)
-            .exclude_kernel(false)
-            .pinned(true)
-            .read_format(
-                ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
-            )
-            .build()
-        {
-            Ok(mut load_miss) => {
-                // Store event is optional (ARM doesn't have a separate store event)
-                let store_miss = if let Some(store_evt) = store_event {
-                    match perf_event::Builder::new(store_evt)
-                        .one_cpu(id)
-                        .any_pid()
-                        .exclude_hv(false)
-                        .exclude_kernel(false)
-                        .build_with_group(&mut load_miss)
-                    {
-                        Ok(counter) => Some(counter),
-                        Err(e) => {
-                            debug!("failed to enable the dtlb_store_miss counter on CPU{id}: {e}");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                match load_miss.enable_group() {
-                    Ok(_) => Ok(Core {
-                        load_miss,
-                        store_miss,
+        // The store event is optional (ARM doesn't have a separate store
+        // event), and a CPU whose store event does not open still measures
+        // load misses. Which members the group has is fixed here, so a
+        // reopened group publishes the same metrics.
+        if let Some(store_event) = store_event {
+            let opener = Box::new(move |id| open_group(id, load_event, Some(store_event)));
+            match CpuGroup::open(NAME, id, opener) {
+                Ok(group) => {
+                    return Ok(Core {
+                        group,
+                        store: true,
                         id,
-                    }),
-                    Err(e) => {
-                        error!("failed to enable the perf group on CPU{id}: {e}");
-                        Err(())
-                    }
+                    })
+                }
+                // An offline CPU: the load-only group would fail the same way.
+                Err(e) if e.raw_os_error() == Some(libc::ENODEV) => return Err(()),
+                Err(e) => {
+                    debug!(
+                        "could not open the DTLB load and store miss group on CPU{id}, \
+                         trying load misses alone: {e}"
+                    );
                 }
             }
-            Err(e) => {
-                debug!("failed to enable the dtlb_load_miss counter on CPU{id}: {e}");
-                Err(())
-            }
+        }
+
+        let opener = Box::new(move |id| open_group(id, load_event, None));
+        match CpuGroup::open(NAME, id, opener) {
+            Ok(group) => Ok(Core {
+                group,
+                store: false,
+                id,
+            }),
+            Err(_) => Err(()),
         }
     }
 
     pub fn refresh(&mut self) {
-        if let Ok(group) = self.load_miss.read_group() {
-            if let Some(load) = group.get(&self.load_miss) {
-                let load_val = load.value();
+        let Some(read) = self.group.read() else {
+            return;
+        };
 
-                // Check if we have separate load/store events (Intel) or combined (AMD/ARM)
-                if let Some(ref store_counter) = self.store_miss {
-                    // Intel: use labeled metrics for load and store
-                    let _ = CPU_DTLB_MISS_LOAD.set(self.id, load_val);
-
-                    if let Some(store) = group.get(store_counter) {
-                        let store_val = store.value();
-                        let _ = CPU_DTLB_MISS_STORE.set(self.id, store_val);
-                    }
-                } else {
-                    // AMD/ARM: use unlabeled metric for combined misses
-                    let _ = CPU_DTLB_MISS.set(self.id, load_val);
-                }
+        // Separate load/store events (Intel) or combined (AMD/ARM)
+        match (self.store, read.values) {
+            (true, [load, store]) => {
+                // Intel: use labeled metrics for load and store
+                let _ = CPU_DTLB_MISS_LOAD.set(self.id, *load);
+                let _ = CPU_DTLB_MISS_STORE.set(self.id, *store);
             }
+            (false, [load]) => {
+                // AMD/ARM: use unlabeled metric for combined misses
+                let _ = CPU_DTLB_MISS.set(self.id, *load);
+            }
+            _ => {}
         }
     }
+
+    /// Whether the counters were reopened since the last call.
+    fn take_reopened(&mut self) -> bool {
+        self.group.take_reopened()
+    }
+}
+
+/// Open the DTLB counter group on one CPU: load misses leads, store misses
+/// (when given) is attached, and the group is enabled.
+fn open_group(
+    id: usize,
+    load_event: LowLevelEvent,
+    store_event: Option<LowLevelEvent>,
+) -> std::io::Result<Vec<perf_event::Counter>> {
+    let mut load_miss = perf_event::Builder::new(load_event)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .pinned(true)
+        .read_format(
+            ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
+        )
+        .build()
+        .inspect_err(|e| debug!("failed to enable the dtlb_load_miss counter on CPU{id}: {e}"))?;
+
+    let store_miss = match store_event {
+        Some(store_event) => Some(
+            perf_event::Builder::new(store_event)
+                .one_cpu(id)
+                .any_pid()
+                .exclude_hv(false)
+                .exclude_kernel(false)
+                .build_with_group(&mut load_miss)?,
+        ),
+        None => None,
+    };
+
+    load_miss.enable_group().inspect_err(|e| {
+        error!("failed to enable the perf group on CPU{id}: {e}");
+    })?;
+
+    Ok(std::iter::once(load_miss).chain(store_miss).collect())
 }
 
 fn get_events() -> Option<(LowLevelEvent, Option<LowLevelEvent>)> {
@@ -395,6 +427,14 @@ fn spawn_threads_multi() -> Result<(Vec<JoinHandle<()>>, Vec<SyncPrimitive>), st
                     psync.wait_trigger();
 
                     core.refresh();
+
+                    // Taking a CPU offline drops every thread's affinity to
+                    // it: pin again once its counters are reopened.
+                    if core.take_reopened()
+                        && !core_affinity::set_for_current(core_affinity::CoreId { id: core.id })
+                    {
+                        debug!("failed to re-pin perf thread for core: {}", core.id);
+                    }
 
                     psync.notify();
                 }

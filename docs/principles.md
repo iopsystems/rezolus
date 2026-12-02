@@ -779,12 +779,12 @@ them. `cpu/perf` shares the same shape one level down, through BPF's own
 `src/agent/bpf/builder.rs`, bracketed in `AsyncBpf::refresh`, not
 sampler-specific thread code) — its `cpu_cycles`/`cpu_instructions` merge
 into one group because `CpuPerfCounters::refresh` reads both, per CPU, in
-one continuous loop with no phase boundary, the same reasoning, not the
+one group read with no phase boundary, the same reasoning, not the
 `cpu_usage` three-separate-BPF-map case. All five get
 `set_member_bound(possible_cpus())`, same rationale as `CpuCounters::new`.
 None of the five has a discard path in steady state: a single core's or
 domain's failed/stalled perf read is individually, normally fallible (see
-`classify_perf_read`), not a bulk sweep failure, so the group unconditionally
+`perf_group::judge`), not a bulk sweep failure, so the group unconditionally
 `finish()`es — the same ruling already established for the GPU/drivehealth
 device-sweep archetype.
 

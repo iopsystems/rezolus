@@ -116,11 +116,19 @@ static __always_inline bool read_counter(void* map, u64* value) {
 // Credit the counter's advance since this CPU's last switch to `cgroup_id`.
 // The count is the kernel's 64-bit `perf_event` count, which already folds the
 // hardware counter's narrower width, so the u64 difference is the delta.
+//
+// A count below the baseline means the event was replaced: userspace reopens
+// a CPU's group after the CPU went offline and came back, and the new event
+// counts from zero. Only `cycles` (the pinned leader) fails to read while the
+// old group is stopped; `instructions` keeps returning the old event's final
+// count, so its baseline is that count until the first read of the new event.
+// Crediting nothing for that one switch is right; the difference would
+// underflow to ~2^64.
 static __always_inline void credit(void* prev_map, u32 prev_idx, u64 now, void* counters,
                                    u32 cgroup_id) {
     u64* prev = bpf_map_lookup_elem(prev_map, &prev_idx);
 
-    if (prev && *prev != NO_BASELINE) {
+    if (prev && *prev != NO_BASELINE && now >= *prev) {
         cgroup_add(counters, cgroup_id, now - *prev);
     }
 }

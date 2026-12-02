@@ -9,6 +9,7 @@
 
 const NAME: &str = "cpu_l3";
 
+use crate::agent::perf_group::{cpu_online, CpuGroup};
 use crate::agent::*;
 
 use perf_event::events::Event;
@@ -113,6 +114,7 @@ impl CpuL3Inner {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct LowLevelEvent {
     event_type: u32,
     config: u64,
@@ -134,9 +136,8 @@ impl Event for LowLevelEvent {
 /// A struct that contains the perf counters for each L3 cache as well as the
 /// list of all CPUs in that L3 domain.
 struct L3Cache {
-    /// perf events for this cache
-    access: perf_event::Counter,
-    miss: perf_event::Counter,
+    /// perf events for this cache: access (leader), miss
+    group: CpuGroup,
     /// all cores which share this cache
     shared_cores: Vec<usize>,
 }
@@ -151,6 +152,13 @@ enum OpenError {
 }
 
 impl L3Cache {
+    /// The counters are uncore events: the kernel migrates them to another
+    /// CPU of the domain when the one they are on goes offline, so they
+    /// survive anything short of the whole domain going offline. When it
+    /// does, the group is reopened on the first CPU of the domain that is
+    /// online; see `crate::agent::perf_group`. On Intel, an uncore box with
+    /// no online CPU refuses the open with `EINVAL`, and the retry repeats
+    /// until one is online.
     pub fn new(shared_cores: Vec<usize>) -> Result<Self, OpenError> {
         let cpu = *shared_cores.first().expect("empty l3 domain");
 
@@ -161,62 +169,91 @@ impl L3Cache {
             return Err(OpenError::NoEvents);
         };
 
-        match perf_event::Builder::new(access_event)
-            .one_cpu(cpu)
-            .any_pid()
-            .exclude_hv(false)
-            .exclude_kernel(false)
-            .pinned(true)
-            .read_format(
-                ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
-            )
-            .build()
-        {
-            Ok(mut access) => {
-                match perf_event::Builder::new(miss_event)
-                    .one_cpu(cpu)
-                    .any_pid()
-                    .exclude_hv(false)
-                    .exclude_kernel(false)
-                    .build_with_group(&mut access)
-                {
-                    Ok(miss) => match access.enable_group() {
-                        Ok(_) => Ok(L3Cache {
-                            access,
-                            miss,
-                            shared_cores,
-                        }),
-                        Err(e) => {
-                            error!("failed to enable the perf group on CPU{cpu}: {e}");
-                            Err(OpenError::Perf(e))
-                        }
-                    },
-                    Err(e) => {
-                        debug!("failed to create L3 miss counter on CPU{cpu}: {e}");
-                        Err(OpenError::Perf(e))
-                    }
-                }
-            }
-            Err(e) => {
-                debug!("failed to create L3 access counter on CPU{cpu}: {e}");
-                Err(OpenError::Perf(e))
-            }
+        let cores = shared_cores.clone();
+        let opener = Box::new(move |_: usize| open_group(&cores, access_event, miss_event));
+        // Worth an attempt once any CPU of the domain is online.
+        let cores = shared_cores.clone();
+        let gate = Box::new(move |_: usize| cores.iter().any(|&c| cpu_online(c)));
+
+        match CpuGroup::new(NAME, cpu, opener, gate) {
+            Ok(group) => Ok(L3Cache {
+                group,
+                shared_cores,
+            }),
+            Err(e) => Err(OpenError::Perf(e)),
         }
     }
 
     pub fn refresh(&mut self) {
-        if let Ok(group) = self.access.read_group() {
-            if let (Some(access), Some(miss)) = (group.get(&self.access), group.get(&self.miss)) {
-                let access = access.value();
-                let miss = miss.value();
+        let Some(read) = self.group.read() else {
+            return;
+        };
 
-                for cpu in &self.shared_cores {
-                    let _ = CPU_L3_ACCESS.set(*cpu, access);
-                    let _ = CPU_L3_MISS.set(*cpu, miss);
-                }
+        if let [access, miss] = read.values {
+            for cpu in &self.shared_cores {
+                let _ = CPU_L3_ACCESS.set(*cpu, *access);
+                let _ = CPU_L3_MISS.set(*cpu, *miss);
             }
         }
     }
+
+    /// Whether the counters were reopened since the last call.
+    fn take_reopened(&mut self) -> bool {
+        self.group.take_reopened()
+    }
+}
+
+/// Open the L3 counter group on the first online CPU of the domain: access
+/// leads, miss is attached, and the group is enabled. Only `ENODEV` (that CPU
+/// is offline) moves on to the next CPU; any other error is returned as is.
+fn open_group(
+    cores: &[usize],
+    access_event: LowLevelEvent,
+    miss_event: LowLevelEvent,
+) -> std::io::Result<Vec<perf_event::Counter>> {
+    let mut last_error = std::io::Error::other("empty l3 domain");
+
+    for &cpu in cores {
+        match open_group_on(cpu, access_event, miss_event) {
+            Ok(counters) => return Ok(counters),
+            Err(e) if e.raw_os_error() == Some(libc::ENODEV) => last_error = e,
+            Err(e) => return Err(e),
+        }
+    }
+
+    Err(last_error)
+}
+
+fn open_group_on(
+    cpu: usize,
+    access_event: LowLevelEvent,
+    miss_event: LowLevelEvent,
+) -> std::io::Result<Vec<perf_event::Counter>> {
+    let mut access = perf_event::Builder::new(access_event)
+        .one_cpu(cpu)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .pinned(true)
+        .read_format(
+            ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
+        )
+        .build()
+        .inspect_err(|e| debug!("failed to create L3 access counter on CPU{cpu}: {e}"))?;
+
+    let miss = perf_event::Builder::new(miss_event)
+        .one_cpu(cpu)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .build_with_group(&mut access)
+        .inspect_err(|e| debug!("failed to create L3 miss counter on CPU{cpu}: {e}"))?;
+
+    access.enable_group().inspect_err(|e| {
+        error!("failed to enable the perf group on CPU{cpu}: {e}");
+    })?;
+
+    Ok(vec![access, miss])
 }
 
 fn l3_domains() -> Result<Vec<Vec<usize>>, std::io::Error> {
@@ -504,13 +541,9 @@ fn spawn_threads_multi() -> anyhow::Result<(Vec<JoinHandle<()>>, Vec<SyncPrimiti
         let pt_pending = pt_pending.clone();
 
         perf_threads.push(std::thread::spawn(move || {
-            if !core_affinity::set_for_current(core_affinity::CoreId {
-                id: cache.shared_cores[0],
-            }) {
-                warn!(
-                    "failed to pin perf thread for core: {}",
-                    cache.shared_cores[0]
-                );
+            let core = first_online(&cache.shared_cores);
+            if !core_affinity::set_for_current(core_affinity::CoreId { id: core }) {
+                warn!("failed to pin perf thread for core: {core}");
             }
 
             pt_pending.fetch_sub(1, Ordering::Relaxed);
@@ -519,6 +552,17 @@ fn spawn_threads_multi() -> anyhow::Result<(Vec<JoinHandle<()>>, Vec<SyncPrimiti
                 psync.wait_trigger();
 
                 cache.refresh();
+
+                // The thread loses its affinity when the CPU it is pinned to
+                // goes offline; it is pinned again, to the domain's first
+                // online CPU, only after a reopen, which follows the whole
+                // domain going offline.
+                if cache.take_reopened() {
+                    let core = first_online(&cache.shared_cores);
+                    if !core_affinity::set_for_current(core_affinity::CoreId { id: core }) {
+                        debug!("failed to re-pin perf thread for core: {core}");
+                    }
+                }
 
                 psync.notify();
             }
@@ -536,6 +580,15 @@ fn spawn_threads_multi() -> anyhow::Result<(Vec<JoinHandle<()>>, Vec<SyncPrimiti
     debug!("all perf threads launched");
 
     Ok((perf_threads, perf_sync))
+}
+
+/// The domain's first online CPU, or its first CPU when none reads online.
+fn first_online(cores: &[usize]) -> usize {
+    cores
+        .iter()
+        .copied()
+        .find(|&c| cpu_online(c))
+        .unwrap_or(cores[0])
 }
 
 #[cfg(test)]

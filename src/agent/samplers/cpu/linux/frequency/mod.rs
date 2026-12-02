@@ -13,6 +13,8 @@
 
 const NAME: &str = "cpu_frequency";
 
+use crate::agent::perf_group::CpuGroup;
+
 use crate::agent::*;
 
 use perf_event::events::x86::{Msr, MsrId};
@@ -120,115 +122,88 @@ impl FrequencyInner {
 /// A struct that represents a physical core and contains the counters necessary
 /// for calculating running frequency
 struct Core {
-    /// perf events for this core
-    aperf: perf_event::Counter,
-    mperf: perf_event::Counter,
-    tsc: perf_event::Counter,
+    /// perf events for this core: tsc (leader), aperf, mperf
+    group: CpuGroup,
     /// the core id
     id: usize,
 }
 
 impl Core {
+    /// A core whose CPU is offline at startup is left out. An opened group is
+    /// reopened after its CPU goes offline and back; see
+    /// `crate::agent::perf_group`.
     pub fn new(id: usize) -> Result<Self, ()> {
-        let aperf_event = match Msr::new(MsrId::APERF) {
-            Ok(msr) => msr,
-            Err(e) => {
-                debug!("failed to initialize aperf msr: {e}");
-                return Err(());
-            }
-        };
-
-        let mperf_event = match Msr::new(MsrId::MPERF) {
-            Ok(msr) => msr,
-            Err(e) => {
-                debug!("failed to initialize mperf msr: {e}");
-                return Err(());
-            }
-        };
-
-        let tsc_event = match Msr::new(MsrId::TSC) {
-            Ok(msr) => msr,
-            Err(e) => {
-                debug!("failed to initialize tsc msr: {e}");
-                return Err(());
-            }
-        };
-
-        match perf_event::Builder::new(tsc_event)
-            .one_cpu(id)
-            .any_pid()
-            .exclude_hv(false)
-            .exclude_kernel(false)
-            .pinned(true)
-            .read_format(
-                ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
-            )
-            .build()
-        {
-            Ok(mut tsc) => {
-                match perf_event::Builder::new(aperf_event)
-                    .one_cpu(id)
-                    .any_pid()
-                    .exclude_hv(false)
-                    .exclude_kernel(false)
-                    .build_with_group(&mut tsc)
-                {
-                    Ok(aperf) => {
-                        match perf_event::Builder::new(mperf_event)
-                            .one_cpu(id)
-                            .any_pid()
-                            .exclude_hv(false)
-                            .exclude_kernel(false)
-                            .build_with_group(&mut tsc)
-                        {
-                            Ok(mperf) => match tsc.enable_group() {
-                                Ok(_) => Ok(Core {
-                                    aperf,
-                                    mperf,
-                                    tsc,
-                                    id,
-                                }),
-                                Err(e) => {
-                                    error!("failed to enable the perf group on CPU{id}: {e}");
-                                    Err(())
-                                }
-                            },
-                            Err(e) => {
-                                debug!("failed to enable the mperf counter on CPU{id}: {e}");
-                                Err(())
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        debug!("failed to enable the aperf counter on CPU{id}: {e}");
-                        Err(())
-                    }
-                }
-            }
-            Err(e) => {
-                debug!("failed to enable the tsc counter on CPU{id}: {e}");
-                Err(())
-            }
+        match CpuGroup::open(NAME, id, Box::new(open_group)) {
+            Ok(group) => Ok(Core { group, id }),
+            Err(_) => Err(()),
         }
     }
 
     pub fn refresh(&mut self) {
-        if let Ok(group) = self.tsc.read_group() {
-            if let (Some(aperf), Some(mperf), Some(tsc)) = (
-                group.get(&self.aperf),
-                group.get(&self.mperf),
-                group.get(&self.tsc),
-            ) {
-                let aperf = aperf.value();
-                let mperf = mperf.value();
-                let tsc = tsc.value();
+        let Some(read) = self.group.read() else {
+            return;
+        };
 
-                let _ = CPU_APERF.set(self.id, aperf);
-                let _ = CPU_MPERF.set(self.id, mperf);
-                let _ = CPU_TSC.set(self.id, tsc);
-            }
+        if let [tsc, aperf, mperf] = read.values {
+            let _ = CPU_APERF.set(self.id, *aperf);
+            let _ = CPU_MPERF.set(self.id, *mperf);
+            let _ = CPU_TSC.set(self.id, *tsc);
         }
     }
+
+    /// Whether the counters were reopened since the last call.
+    fn take_reopened(&mut self) -> bool {
+        self.group.take_reopened()
+    }
+}
+
+/// Open the frequency counter group on one CPU: tsc leads, aperf and mperf
+/// are attached, and the group is enabled.
+fn open_group(id: usize) -> std::io::Result<Vec<perf_event::Counter>> {
+    let msr = |msr_id, name: &str| {
+        Msr::new(msr_id).inspect_err(|e| debug!("failed to initialize {name} msr: {e}"))
+    };
+    let aperf_event = msr(MsrId::APERF, "aperf")?;
+    let mperf_event = msr(MsrId::MPERF, "mperf")?;
+    let tsc_event = msr(MsrId::TSC, "tsc")?;
+
+    let log = |counter: &'static str| {
+        move |e: &std::io::Error| debug!("failed to enable the {counter} counter on CPU{id}: {e}")
+    };
+
+    let mut tsc = perf_event::Builder::new(tsc_event)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .pinned(true)
+        .read_format(
+            ReadFormat::TOTAL_TIME_ENABLED | ReadFormat::TOTAL_TIME_RUNNING | ReadFormat::GROUP,
+        )
+        .build()
+        .inspect_err(log("tsc"))?;
+
+    let aperf = perf_event::Builder::new(aperf_event)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .build_with_group(&mut tsc)
+        .inspect_err(log("aperf"))?;
+
+    let mperf = perf_event::Builder::new(mperf_event)
+        .one_cpu(id)
+        .any_pid()
+        .exclude_hv(false)
+        .exclude_kernel(false)
+        .build_with_group(&mut tsc)
+        .inspect_err(log("mperf"))?;
+
+    tsc.enable_group().inspect_err(|e| {
+        error!("failed to enable the perf group on CPU{id}: {e}");
+    })?;
+
+    Ok(vec![tsc, aperf, mperf])
 }
 
 fn logical_cores() -> Result<Vec<usize>, std::io::Error> {
@@ -325,6 +300,14 @@ fn spawn_threads_multi() -> Result<(Vec<JoinHandle<()>>, Vec<SyncPrimitive>), st
                     psync.wait_trigger();
 
                     core.refresh();
+
+                    // Taking a CPU offline drops every thread's affinity to
+                    // it: pin again once its counters are reopened.
+                    if core.take_reopened()
+                        && !core_affinity::set_for_current(core_affinity::CoreId { id: core.id })
+                    {
+                        debug!("failed to re-pin perf thread for core: {}", core.id);
+                    }
 
                     psync.notify();
                 }
