@@ -238,7 +238,8 @@ impl LiveSession {
     /// recording thread, whose recording reports `stopped`. Must be called
     /// inside a Tokio runtime.
     pub(crate) fn for_test(path: &Path, stopped: Option<String>) -> Self {
-        let reader = Arc::new(LiveReader::open(path, None, BufferPool::new(64 << 20)).unwrap());
+        let reader =
+            Arc::new(LiveReader::open_written_here(path, None, BufferPool::new(64 << 20)).unwrap());
         Self {
             url: "http://agent.test:4241/".parse().unwrap(),
             info: AgentInfo {
@@ -358,6 +359,45 @@ mod tests {
     /// a write open of, then exits.
     const REFUSED_OPEN_ENV: &str = "REZOLUS_TEST_REFUSED_OPEN";
 
+    /// The path of the `-wal` beside the archive at `path`.
+    fn wal_of(path: &Path) -> std::path::PathBuf {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        std::path::PathBuf::from(wal)
+    }
+
+    /// Make an `ArchiveMut::open` of the archive at `path` from another
+    /// process, and check it was refused and the live `-wal` survived it.
+    /// The other process is this test binary run again on
+    /// [`a_live_reader_keeps_the_writers_locks`], with [`REFUSED_OPEN_ENV`]
+    /// naming the archive; it prints `REFUSED <bool>`, and a run that prints
+    /// nothing (the test renamed, so the filter matches no test) fails.
+    fn assert_refused_elsewhere(path: &Path) {
+        let wal = wal_of(path);
+        assert!(wal.exists(), "the writer has a -wal");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "viewer::live::tests::a_live_reader_keeps_the_writers_locks",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(REFUSED_OPEN_ENV, path)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let marker = stdout
+            .lines()
+            .find_map(|l| l.find("REFUSED ").map(|at| &l[at..]))
+            .unwrap_or_else(|| panic!("the other process made no open: {stdout}"));
+        assert_eq!(
+            marker.trim(),
+            "REFUSED true",
+            "the other process's write open was accepted"
+        );
+        assert!(wal.exists(), "the refused open deleted the live -wal");
+    }
+
     /// Opening and refreshing a [`LiveReader`] on an archive this process
     /// writes leaves the writer's SQLite locks in place, so another
     /// process's `ArchiveMut::open` is refused at SQLite's lock and the live
@@ -366,48 +406,67 @@ mod tests {
     /// other process's open then passes SQLite's lock, is refused by the
     /// writer lock, and its close checkpoints and deletes the `-wal`.
     ///
-    /// The other process is this test binary run again on this test, with
-    /// [`REFUSED_OPEN_ENV`] naming the archive.
+    /// Run with [`REFUSED_OPEN_ENV`] set, this test is the other process of
+    /// [`assert_refused_elsewhere`].
     #[test]
     fn a_live_reader_keeps_the_writers_locks() {
         if let Ok(path) = std::env::var(REFUSED_OPEN_ENV) {
             let refused = dendro::archive::ArchiveMut::open(Path::new(&path)).is_err();
-            assert!(refused, "a write open of a live archive was accepted");
+            println!("REFUSED {refused}");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("live.dendro");
-        let mut wal = path.as_os_str().to_os_string();
-        wal.push("-wal");
-        let wal = std::path::PathBuf::from(wal);
         let mut buffer = buffer(&path);
         record(&mut buffer, 0..3);
         let live = LiveReader::open_written_here(&path, None, BufferPool::new(64 << 20)).unwrap();
         record(&mut buffer, 3..6);
         live.refresh().unwrap();
-        assert!(wal.exists(), "the writer has a -wal");
-
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "viewer::live::tests::a_live_reader_keeps_the_writers_locks",
-                "--test-threads=1",
-            ])
-            .env(REFUSED_OPEN_ENV, &path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(
-            status.success(),
-            "the other process's write open was accepted"
-        );
-        assert!(wal.exists(), "the refused open deleted the live -wal");
+        assert_refused_elsewhere(&path);
 
         // Rows committed after the other process's open are read back.
         record(&mut buffer, 6..9);
         live.refresh().unwrap();
         assert_eq!(live.time_range_ns(), Some((ANCHOR, ANCHOR + 8 * SECOND)));
+    }
+
+    /// Save as Report in live mode copies the live archive through SQLite:
+    /// the report holds the rows still in the `-wal`, and the writer keeps
+    /// its locks, as [`a_live_reader_keeps_the_writers_locks`] checks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_live_save_as_report_keeps_the_writers_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.dendro");
+        let mut buffer = buffer(&path);
+        record(&mut buffer, 0..6);
+        let session = LiveSession::for_test(&path, None);
+        let state = super::super::state::AppState::new(
+            session.reader(),
+            ::dashboard::TemplateRegistry::empty(),
+        );
+        state.install_live(session);
+        let state = Arc::new(state);
+
+        let response = super::super::actions::save_with_selection(
+            axum::extract::State(Arc::clone(&state)),
+            r#"{"entries":[],"trim_columns":false}"#.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut recordings = ::rez::reader::RezReader::open_recordings_from_bytes(
+            bytes.to_vec(),
+            BufferPool::new(64 << 20),
+        )
+        .unwrap();
+        assert_eq!(recordings.len(), 1);
+        let (_, report) = recordings.remove(0);
+        assert_eq!(report.time_range_ns(), Some((ANCHOR, ANCHOR + 5 * SECOND)));
+
+        assert_refused_elsewhere(&path);
+        drop(buffer);
     }
 
     /// The archive a child of

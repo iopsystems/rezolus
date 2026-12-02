@@ -775,26 +775,36 @@ reader.
 
 dendro's `docs/journal/2026-11-18-storage-audit.md` confirmed two
 findings that dendro leaves unfixed on its current SQLite format until the
-single-file container ships (owner's disposition, 2026-11-19). REZOLUS-57
-checked every rezolus path that opens an archive while a writer may be
-live.
+single-file container ships (the audit's "Disposition" section). This
+section records a check of every rezolus path that opens an archive while a
+writer may be live.
 
 **Finding 1** (a `std::fs` open and close of an archive in the process that
 writes it drops the writer's POSIX locks; another process's refused
-`ArchiveMut::open` then deletes the live `-wal`). Fixed in rezolus: the one
-path that did this was the live viewer (`view http://...`), whose
-`LiveReader` reopened its own archive through
-`RezReader::open_recordings`, which reads the header with `std::fs`. It now
-opens through `RezReader::open_recordings_written_here`, SQLite only. Test:
-`a_live_reader_keeps_the_writers_locks` in `src/viewer/live.rs`; with the
-old open it fails because the `-wal` is deleted. `record` and hindsight
-touch their output only through metriken-recorder's writer, dendro's
-`Archive::open` (hindsight's `/status` and dumps) and `std::fs::metadata`,
-none of which closes a descriptor on the file. The edits drop their readers
-before `ArchiveMut::open` and publish after the write handle is closed.
-An edit run against a running `record` or hindsight archive is refused at
-SQLite's lock while the writer keeps it; the test's second process makes
-that refused open against a running hindsight writer.
+`ArchiveMut::open` then deletes the live `-wal`). Fixed in rezolus. The
+paths that did this were both in the live viewer (`view http://...`), which
+writes its archive in the same process:
+
+- Its `LiveReader` reopened the archive through
+  `RezReader::open_recordings`, which reads the header with `std::fs`. It
+  now opens through `RezReader::open_recordings_written_here`, SQLite only.
+  Test: `a_live_reader_keeps_the_writers_locks` in `src/viewer/live.rs`.
+- Save as Report read the live archive with `std::fs::read`
+  (`src/viewer/report_save.rs`). It now builds the report from a sealed copy
+  made through SQLite (`live_copy` in `src/viewer/actions.rs`), as the live
+  Save does. The copy also holds the commits still in the `-wal`, which the
+  main file alone did not. Test:
+  `a_live_save_as_report_keeps_the_writers_locks`.
+
+Both tests make the refused `ArchiveMut::open` from a second process and
+fail with the old code. `record` and hindsight touch their output only
+through metriken-recorder's writer, dendro's `Archive::open` (hindsight's
+`/status` and dumps) and `std::fs::metadata`, none of which closes a
+descriptor on the file. The edits drop their readers before
+`ArchiveMut::open` and publish after the write handle is closed. An edit
+run against a running archive is refused at SQLite's lock while the writer
+keeps it; the tests' second process makes that refused open against a dendro
+writer in the test process (`HindsightBuffer`).
 
 **Finding 2** (dendro's read open falls back to `immutable=1` when it
 cannot create the `-shm` sidecar, and an `immutable=1` handle reads pages a
