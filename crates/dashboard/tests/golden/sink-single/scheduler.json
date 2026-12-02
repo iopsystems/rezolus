@@ -317,7 +317,7 @@
                   "value_label": null
                 }
               },
-              "promql_query": "sum(irate(scheduler_context_switch[5m]))",
+              "promql_query": "sum(irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))",
               "width": "full"
             }
           ]

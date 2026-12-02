@@ -123,16 +123,16 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     if multi_cpu {
         switches.plot_promql(
             Plot::counter("Context Switch", "cswitch", Unit::Rate),
-            "sum(irate(scheduler_context_switch[5m]))".to_string(),
+            "sum(irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))".to_string(),
         );
         switches.plot_promql(
             Plot::counter("Context Switch (Per-CPU)", "cswitch-per-cpu", Unit::Rate),
-            "sum by (id) (irate(scheduler_context_switch[5m]))".to_string(),
+            "sum by (id) (irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))".to_string(),
         );
     } else {
         switches.plot_promql_full(
             Plot::counter("Context Switch", "cswitch", Unit::Rate),
-            "sum(irate(scheduler_context_switch[5m]))".to_string(),
+            "sum(irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))".to_string(),
         );
     }
 
