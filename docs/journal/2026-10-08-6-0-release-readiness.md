@@ -1,10 +1,13 @@
 # Rezolus 6.0.0: release readiness
 
-**Status: OPEN.** Plan opened 2026-10-08, updated 2026-11-12. `Cargo.toml` is
-at `6.0.0-alpha.139`; no `v6.*` tag exists and the latest release is v5.31.0.
+**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-02. At 52186192
+`Cargo.toml` was at `6.0.0-alpha.178`; no `v6.*` tag exists and the latest release is v5.33.1.
+Every GO criterion's status at 52186192 is under "Status at 6.0.0-alpha.178"
+below.
 This entry lists what has to be true before 6.0.0 is tagged and in what order,
 and records the decisions taken on 2026-10-08, 2026-10-12, 2026-11-05,
-2026-11-06 and 2026-11-12. On 2026-10-12
+2026-11-06, 2026-11-12 and 2026-12-01 (decision 18's conditions confirmed
+2026-12-02). On 2026-10-12
 6.x became `.dendro`-only for writing, decision 1 was withdrawn (an agent
 older than 5.21.0 is refused), and 6.0.0 now waits for metriken path steps 4
 to 7, the viewer move included. On 2026-11-05 and 2026-11-06 (decisions 8
@@ -14,7 +17,9 @@ made to wait for three Prometheus ingestion fixes and for systemslab to read
 and record `.dendro`. On 2026-11-12 (decisions 15 to 17) Prometheus series
 became stored as the exporter serves them, replacing decision 13's renaming,
 an endpoint lost mid-run stopped changing `record`'s exit status, and the
-RPM upgrade fix joined the release. The parent issue is #1224.
+RPM upgrade fix joined the release. On 2026-12-01 (decision 18) tagging was
+held until dendro's single-file container is settled. The parent issue is
+#1224, closed.
 
 Related entries in other repositories, opened the same day:
 
@@ -29,6 +34,91 @@ Related entries in other repositories, opened the same day:
   `docs/journal/2026-10-08-dendro-recording.md`: getting each load generator
   into the same archive as the agent.
 
+## Status at 6.0.0-alpha.178 (2026-12-01)
+
+Checked at upstream/main 52186192. Each row is one GO criterion from the
+list at the end of this entry; the last two rows are decision 18's.
+
+| GO criterion | Status | Evidence |
+|---|---|---|
+| Fixture tests pass in CI | Passed on the fork's Linux debug jobs; not shown in upstream CI | `tests/released_archives.rs` runs in `cargo.yml`'s `test` step (`cargo test --workspace --exclude viewer --tests --bins`). The fork's run 46772827691 at 52186192 passed it on `build-ubuntu-22.04-debug` and `build-ubuntu-24.04-debug`, and on `build-macos-latest-debug` and `build-ubuntu-26.04-debug` before those were cancelled. It also passed locally on macOS (aarch64). See "CI" below |
+| Endpoint detection; agents older than 5.21.0 refused, with tests | Met | metriken-recorder `detect`; `src/recorder/agent_probe.rs` tests `an_unstreamable_agent_is_refused_by_version_pointing_at_a_5x_recorder`, `an_agent_without_a_stream_is_refused_by_version`, `predates_stream_compares_the_release` |
+| No 6.x mode writes `.rez`, parquet or raw | Met | Every row of the inventory below is removed or writes `.dendro` (#1554, #1657, #1758, #1760) |
+| No `RezArchive`, `StreamRecorderV3`, `MsgpackToParquet`, `ArrowWriter`, `copy_recordings_into` outside tests | Met | `git grep` over `src/`, `crates/viewer`, `crates/report-save` finds `ArrowWriter` only inside `mod tests` (`crates/report-save/src/lib.rs:436`, `src/parquet_tools/ab_tarball.rs:131`, `src/parquet_tools/combined_parquet.rs:447`) and in decision 12's staging writer (`combined_parquet.rs:369`), and none of the other four |
+| Callers that ask `record` for parquet or `.rez` record `.dendro` | Met | The in-repository callers since #1446; systemslab's runner since iopsystems/systemslab#6853 |
+| metriken path step 4 released, rezolus on it | Met | `Cargo.lock`: metriken-recorder 0.16.0 |
+| Prometheus ingestion fixes, stored as served | Met | #1689; `Cargo.lock`: metriken-storage 0.14.2, metriken-query 0.52.2 |
+| systemslab reads schema 5, float kinds, histogram scale; runner records `.dendro` | Met | Decision 14's 2026-12-01 status |
+| RPM upgrade keeps units enabled and running | Met | #1692 |
+| hindsight explains its startup refusal and creates nothing | Met | `tests/hindsight_dump.rs` |
+| `site/docs/usage.html` uses `alias =` | Open, by plan | Its config example still has `source = "rezolus"` and `source = "my-service"`; the plan puts the change in the release PR, because the site deploys from main |
+| Upgrade page and documentation fixes merged | Open | The static viewer bundle's README (`.github/workflows/release.yml:267-271`) says a `.rez`, `.parquet` or `.parquet.ab.tar` is refused; since #1760 the static viewer converts a `.rez` or single-source `.parquet` of up to 640 MiB on load. The rest describe current behaviour: `site/docs/upgrade.html`, `site/docs/usage.html`, `site/docs/architecture.html`, `config/hindsight.toml`, `src/mcp/skill/SKILL.md`, `docs/usage.md`; `export_query` and `--export-dir` appear only in `docs/backlog.md` and a test of the flag's refusal |
+| Homebrew formula at the release, or bump automation fixed | Met | The tap's `Formula/rezolus.rb` is at 5.33.1, the latest stable tag; its only open PR is a dependabot bump of its actions |
+| dendro's single-file container adopted or rejected (decision 18) | Open | Not specified; read, query and space against schema 5 not measured |
+| A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
+
+### CI
+
+The fork's run at 52186192 (brayniac/rezolus 46772827691, from syncing
+the fork's `main`) passed every step, smoketest and sampler health
+included, on `build-ubuntu-22.04-debug` and `build-ubuntu-24.04-debug`, and
+the `check`, `clippy`, `clippy-deny`, `rustfmt`, `audit`,
+`test-developer-mode` and `wasm-viewer` jobs. `build-ubuntu-24.04-release`
+ended with exit 143 (SIGTERM) during its build step after 11 minutes, and
+fail-fast cancelled the macOS, 26.04 and 22.04 release jobs and the macOS
+and 26.04 debug jobs. The fork's run at 04ade616 (2026-11-18) failed in
+`build-ubuntu-26.04-release` after 55 minutes with no step recorded;
+GitHub's annotation says the hosted runner lost communication with the
+server. What sent the SIGTERM at 52186192 is not known. The release builds,
+and the doctests, smoketest and sampler health steps on macOS and 26.04,
+are not shown at 52186192.
+
+Upstream, the Actions API lists one run in total created between
+2026-10-31 and 2026-11-29, and none of the 40 most recent pull requests
+merged into `main` (#1703 to #1763, from forks and from same-repository
+branches) shows a check. That listing is incomplete: in the same period
+v5.30.0, v5.31.0, v5.32.0 and v5.33.0 were tagged and released by
+`github-actions[bot]`, which only the `Tag Release` and `Release`
+workflows do, yet no run for them is listed. Runs are listed again from
+2026-11-30 (dependabot's f9772ade into `main`; `release/5.x` on
+2026-12-01). Whether pull requests into `main` ran CI in November is
+therefore not known from the API. No pull request has merged into `main`
+since runs reappeared; the next one shows whether its checks run and are
+listed. The repository's `ci-status` ruleset requires `verify all tests
+pass`, the macOS, 22.04 and 24.04 debug build jobs, `check`, `setup`, `audit`, clippy, rustfmt and
+`wasm-viewer` on `main`, and lets the repository admin role bypass it.
+
+### Confidence items outside the GO criteria
+
+- Histogram reads of a released archive are untested: the 5.29.2 fixtures
+  came from a macOS agent (Plan, Compatibility). systemslab has a Linux 6.0
+  recording with BPF histograms (iopsystems/systemslab#6869), which does not
+  cover an archive a 5.x release wrote.
+- dendro's storage audit (dendro `docs/journal/2026-11-18-storage-audit.md`)
+  confirmed two findings that its owner left unfixed on the current
+  format, by the disposition of 2026-11-19. In finding 1, a writer's
+  process closes a descriptor on the archive and a refused `ArchiveMut::open`
+  in another process then deletes the live `-wal`. In finding 2, the
+  `immutable=1` fallback reads corrupt data while another user's writer is
+  active. The live viewer meets finding 1's first condition: its process
+  holds the temporary archive's writer, and each reopen calls
+  `RezReader::open_recordings`, which reaches `dendro::archive::sniff`
+  through `Container::of_path`. The second condition needs another process
+  to open that temporary archive for writing. The other paths are not
+  checked.
+- dendro's single-file container
+  (`docs/journal/2026-11-18-single-file-log-container.md`; the probe met G1
+  on APFS, ext4 and xfs, and G2 once the writer sets its own preallocation,
+  since G2 as written failed on default-mounted xfs; nothing is designed or
+  built) would be a new schema version.
+  6.0 reads schemas 4 and 5, so it would refuse those archives. Decision 18
+  makes 6.0.0 wait for the container to be settled.
+- metriken-recorder's GO check 6 (CPU and peak RSS of `record` and
+  `hindsight` against the recorder before the library) was never run.
+  Decision 10 waived the 24-hour run and decision 11 deferred the
+  measurement harness; neither names check 6, and whether it blocks 6.0.0
+  is not decided. No recorder cost figure exists for 6.0.
+
 ## Where 6.0 stands
 
 Every mode that writes an archive defaults to `.dendro`: `record`, the
@@ -39,7 +129,8 @@ Save as Report from a dendro source. `view` (server and WASM), `mcp` and every
 until metriken path step 2). Parquet is read through
 `metriken_query::ParquetReader`. Changed 2026-10-26 by #1554: 6.x opens
 `.dendro` only, and refuses `.rez`, parquet and `.parquet.ab.tar` with the
-`recording upgrade` command that converts them.
+`recording upgrade` command that converts them. Changed 2026-11-24 by #1760:
+the viewers convert a `.rez` or `.parquet` to `.dendro` when it is opened.
 
 Measured on 2026-10-08:
 
@@ -194,7 +285,7 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
     recording of the 2026-10-08 measurement are deferred, so no test reads a
     parquet written by a release.
 12. **The `ArrowWriter` criterion excludes the conversion stage.**
-    `src/parquet_tools/combined_parquet.rs:392` writes a staging parquet
+    `src/parquet_tools/combined_parquet.rs:392` (`:369` at 52186192) writes a staging parquet
     while converting a 5.x combined parquet to `.dendro`, and writes no
     output parquet.
 
@@ -264,6 +355,21 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
     (metriken-query 0.50). The pin moves to a rezolus main commit in
     systemslab; until then this criterion is not met.
 
+    Status 2026-12-01: met. iopsystems/systemslab#6855 (2026-11-13) moved
+    the reader's pin to rezolus 8e3ebd96, on metriken-storage 0.13,
+    metriken-query 0.50 and dendro 0.7.1, and iopsystems/systemslab#7002
+    (2026-11-30) moved it to rezolus 9961bc9e, on metriken-storage 0.14.2,
+    metriken-query 0.52.2 and dendro 0.8.3, the versions rezolus main
+    locks. The runner picks `.dendro` for any rezolus from 6.0, prereleases
+    included (`MIN_DENDRO_ONLY_VERSION`, systemslab
+    `crates/runner/src/metrics.rs:587`), and since
+    iopsystems/systemslab#6856 a job's `start-metrics` step fails when a 6.0
+    recorder exits at startup, where before it reported success and the job
+    had no metrics. systemslab v169.0.0 contains #6855; v170.0.0 contains
+    #6855, #6856 and #7002. Not yet shown: a lab job recording `.dendro` on a test host
+    (systemslab's own phase 1 criterion), and that the production server
+    runs v170.0.0 or later.
+
 ## Decisions (2026-11-12)
 
 15. **Prometheus series are stored as the exporter serves them**
@@ -301,6 +407,26 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
     which also repairs the upgrade from a 5.x package. Tested in an Amazon
     Linux 2023 guest with a control that reproduced the bug. `release/5.x`
     keeps the old scriptlets; a backport is not decided.
+
+## Decisions (2026-12-01)
+
+18. **NO-GO for tagging 6.0.0 at 6.0.0-alpha.178. 6.0.0 waits for dendro's
+    single-file container to be settled**, by the owner's decision. dendro
+    `docs/journal/2026-11-18-single-file-log-container.md` proposes
+    replacing the SQLite container with one append-only file, which would
+    be a new schema version. 6.0 reads schemas 4 and 5, so if the container
+    shipped in a later 6.x, 6.0 readers (systemslab's pinned reader
+    included) would refuse the new archives. The owner prefers to settle it
+    before 6.0.0: the container is specified, tested, and judged on write,
+    read and query speed and on space efficiency.
+
+    Confirmed by the owner on 2026-12-02:
+    - If the container is adopted, 6.0.0 ships on it: dendro,
+      metriken-storage and rezolus move to it and systemslab's reader pin
+      follows, which reopens decision 14. If it is not, the reason is
+      recorded here and 6.0.0 ships on schema 5.
+    - 6.0.0 also waits for a full `cargo-build` run that passes at the
+      commit to be tagged (see "CI" under the 2026-12-01 status).
 
 ## Plan
 
@@ -394,7 +520,8 @@ step 2 removes these and states the refusals: `record -o x.rez`, `.parquet`,
 `--separate` are refused with a pointer to a 5.x recorder (5.27.0 or later) or
 `rezolus recording upgrade --to dendro`; hindsight refuses an `output` not
 ending in `.dendro` at startup. The table below is the inventory as taken; the
-Save as Report and `recording` rows after it are still open.
+Save as Report and `recording` rows after it were open then and have been done
+since #1554, #1758 and #1760.
 
 | Writer | Where | Writes |
 |---|---|---|
@@ -616,8 +743,9 @@ reader.
   parquet, and the last copies `.rez` into `.rez`. The one use allowed is
   `ArrowWriter` staging a 5.x combined parquet while it is converted to
   `.dendro` (decision 12). `rez_v3_rewrite::upgrade_tar_to_v3` and
-  `rez_v3_writer::ManifestSeed` are not on the list, because 6.x still uses
-  them (below, "Out of scope").
+  `rez_v3_writer::ManifestSeed` are not on the list, because 6.x still used
+  them (below, "Out of scope"); neither remains in `src` or `crates` at
+  52186192.
 - Every caller listed under "Callers that ask `record` for parquet or `.rez`"
   records `.dendro`.
 - metriken path step 4 is released and rezolus is on it (decision 8).
@@ -626,9 +754,8 @@ reader.
   rezolus is on them. Done 2026-11-12 (#1689).
 - systemslab reads dendro schema 5 with decision 13's float kinds and
   decision 15's histogram scale, and its runner records `.dendro`, merged
-  (decision 14). The runner and the `.dendro` reader are merged
-  (iopsystems/systemslab#6853); the reader's rezolus pin is not yet on
-  metriken-storage 0.13 and metriken-query 0.50.
+  (decision 14). Done 2026-11-13 (iopsystems/systemslab#6853 and #6855;
+  the pin is on rezolus 9961bc9e since #7002).
 - An RPM upgrade keeps the units enabled and running (decision 17). Done
   2026-11-12 (#1692).
 - hindsight says why it refuses an agent at startup and creates nothing
@@ -640,6 +767,9 @@ reader.
 - The upgrade page and the documentation fixes above are merged.
 - The Homebrew formula is at the release being tagged, or the tap's bump
   automation is fixed so the tag produces one PR that is merged.
+- dendro's single-file container is settled: adopted or rejected, with the
+  reason recorded (decision 18). If it is adopted, 6.0.0 ships on it.
+- A full `cargo-build` run passes at the commit to be tagged (decision 18).
 
 ## Out of scope for 6.0.0
 
@@ -657,7 +787,8 @@ reader.
   `rez_v3_writer::ManifestSeed` (`src/recorder/mod.rs:1786`,
   `src/hindsight/mod.rs:301`, `src/viewer/live.rs:165`). Storage keeps
   those, or rezolus replaces them first. Whether storage keeps the rest of
-  the writer for other users is metriken's decision.
+  the writer for other users is metriken's decision. At 52186192 rezolus
+  names neither `upgrade_tar_to_v3` nor `ManifestSeed`.
 
 Until 2026-10-12 this list began with "Moving the viewer into metriken crates
 (metriken entry, path step 7)", and said 6.0.0 ships from whichever side holds
