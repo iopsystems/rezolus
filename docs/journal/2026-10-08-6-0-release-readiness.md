@@ -1,12 +1,13 @@
 # Rezolus 6.0.0: release readiness
 
-**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-01. At 52186192
+**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-02. At 52186192
 `Cargo.toml` was at `6.0.0-alpha.178`; no `v6.*` tag exists and the latest release is v5.33.1.
 Every GO criterion's status at 52186192 is under "Status at 6.0.0-alpha.178"
 below.
 This entry lists what has to be true before 6.0.0 is tagged and in what order,
 and records the decisions taken on 2026-10-08, 2026-10-12, 2026-11-05,
-2026-11-06, 2026-11-12 and 2026-12-01. On 2026-10-12
+2026-11-06, 2026-11-12 and 2026-12-01 (decision 18's conditions confirmed
+2026-12-02). On 2026-10-12
 6.x became `.dendro`-only for writing, decision 1 was withdrawn (an agent
 older than 5.21.0 is refused), and 6.0.0 now waits for metriken path steps 4
 to 7, the viewer move included. On 2026-11-05 and 2026-11-06 (decisions 8
