@@ -351,6 +351,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The Scheduler section's Context Switches plots count only involuntary
+  switches.** The group is described as the involuntary context-switch rate,
+  but its queries summed the `kind="involuntary"` and `kind="voluntary"`
+  series of `scheduler_context_switch`. Releases from 5.18.0 through 5.33.1
+  and the 6.0 prereleases have this. A recording from an agent that predates
+  this change and sends its section template (6.0.0-alpha.62 on) shows the
+  summed rate unless viewed with `rezolus view --registry-templates`. (#1731)
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a

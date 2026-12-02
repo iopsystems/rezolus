@@ -159,14 +159,14 @@
                     "title": "Context Switch",
                     "id": "cswitch",
                     "unit": "rate",
-                    "query": "sum(irate(scheduler_context_switch[5m]))"
+                    "query": "sum(irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))"
                   },
                   {
                     "kind": "counter",
                     "title": "Context Switch (Per-CPU)",
                     "id": "cswitch-per-cpu",
                     "unit": "rate",
-                    "query": "sum by (id) (irate(scheduler_context_switch[5m]))"
+                    "query": "sum by (id) (irate(scheduler_context_switch{kind=\"involuntary\"}[5m]))"
                   }
                 ]
               }
