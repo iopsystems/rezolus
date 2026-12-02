@@ -54,7 +54,7 @@ list at the end of this entry; the last two rows are decision 18's.
 | Upgrade page and documentation fixes merged | Open | The static viewer bundle's README (`.github/workflows/release.yml:267-271`) says a `.rez`, `.parquet` or `.parquet.ab.tar` is refused; since #1760 the static viewer converts a `.rez` or single-source `.parquet` of up to 640 MiB on load. The rest describe current behaviour: `site/docs/upgrade.html`, `site/docs/usage.html`, `site/docs/architecture.html`, `config/hindsight.toml`, `src/mcp/skill/SKILL.md`, `docs/usage.md`; `export_query` and `--export-dir` appear only in `docs/backlog.md` and a test of the flag's refusal |
 | Homebrew formula at the release, or bump automation fixed | Met | The tap's `Formula/rezolus.rb` is at 5.33.1, the latest stable tag; its only open PR is a dependabot bump of its actions |
 | dendro's single-file container adopted or rejected (decision 18) | Open | Not specified; read, query and space against schema 5 not measured |
-| A full `cargo-build` run passes at the commit to be tagged (decision 18, proposed) | Open | See "CI" below |
+| A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
 
 ### CI
 
@@ -419,7 +419,7 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
     before 6.0.0: the container is specified, tested, and judged on write,
     read and query speed and on space efficiency.
 
-    Proposed here, not yet confirmed by the owner:
+    Confirmed by the owner on 2026-12-02:
     - If the container is adopted, 6.0.0 ships on it: dendro,
       metriken-storage and rezolus move to it and systemslab's reader pin
       follows, which reopens decision 14. If it is not, the reason is
@@ -767,10 +767,8 @@ reader.
 - The Homebrew formula is at the release being tagged, or the tap's bump
   automation is fixed so the tag produces one PR that is merged.
 - dendro's single-file container is settled: adopted or rejected, with the
-  reason recorded (decision 18). Whether 6.0.0 ships on it if adopted is
-  proposed, not confirmed.
-- A full `cargo-build` run passes at the commit to be tagged (decision 18,
-  proposed).
+  reason recorded (decision 18). If it is adopted, 6.0.0 ships on it.
+- A full `cargo-build` run passes at the commit to be tagged (decision 18).
 
 ## Out of scope for 6.0.0
 
