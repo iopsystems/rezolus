@@ -56,7 +56,7 @@ list at the end of this entry; the two rows before the last are decision 18's.
 | Homebrew formula at the release, or bump automation fixed | Met | The tap's `Formula/rezolus.rb` is at 5.33.1, the latest stable tag; its only open PR is a dependabot bump of its actions |
 | dendro's single-file container adopted or rejected (decision 18) | Open | Not specified; read, query and space against schema 5 not measured |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
-| dendro storage audit finding 2 removed or fixed | Open | See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed |
+| dendro storage audit finding 2 removed or fixed | Open | See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
 
 ### CI
 
@@ -816,7 +816,7 @@ writer in the test process (`HindsightBuffer`).
 
 **Finding 2** (dendro's read open falls back to `immutable=1` when it
 cannot create the `-shm` sidecar, and an `immutable=1` handle reads pages a
-writer rewrites under it). Open; a GO criterion for 6.0.0 (below):
+writer rewrites under it). Open; a GO criterion for 6.0.0 (see "GO criteria for tagging 6.0.0" above):
 
 - dendro falls back only when no `-wal` exists (`Archive::open`, dendro
   0.8.3 `src/archive/sqlite.rs:1019-1031`). A running `record`, hindsight
@@ -841,8 +841,9 @@ writer rewrites under it). Open; a GO criterion for 6.0.0 (below):
 - Only the reader's view is affected; the edit writes the file correctly.
 - Not documented for users as a limitation (owner, 2026-12-02). Before
   6.0.0 it is removed, either by the single-file container, which has no
-  `immutable=1` fallback (dendro's copy-forward of v4 and v5 files still
-  reads through the old open), or by the audit's proposed fix on the current
+  `immutable=1` fallback (dendro's container entry requires its copy-forward
+  from v4 and v5 files to fall back to `immutable=1` only on a read-only
+  filesystem), or by the audit's proposed fix on the current
   format: fall back to `immutable=1` only when the filesystem is read-only
   (`statvfs` `ST_RDONLY`). That fix refuses a reader that cannot create the
   `-shm` on a writable filesystem, such as another user reading a finished

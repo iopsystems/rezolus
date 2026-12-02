@@ -133,8 +133,9 @@ impl RezReader {
     ) -> Result<LabeledRecordings, Box<dyn std::error::Error>> {
         use metriken_storage::file_id::FileId;
         use metriken_storage::{Catalog, DendroCatalog, Reopen};
-        // The body of metriken-storage's `ArchiveReader::open_read_groups`
-        // (0.14.2) without its `file_head` read; keep the two in step.
+        // The body of metriken-storage's `ArchiveReader::open_read_groups_overlaid`
+        // (0.14.2; `open_read_groups` with no overlay) without its
+        // `file_head` read; keep the two in step.
         // As `open_read_groups` does: noted before the catalog opens, so a
         // file swapped in between is refused on a table's first read.
         let reopen: Reopen = {
