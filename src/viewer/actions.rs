@@ -731,14 +731,17 @@ pub async fn save_with_selection(State(state): State<Arc<AppState>>, body: Strin
     // In live mode `parquet_path` is the live archive: hold its directory
     // until the report is built, so a reset meanwhile does not delete it.
     // Both are read under the session lock, which `install_live` holds while
-    // it changes them.
+    // it changes them. The hold is taken only when `parquet_path` is the
+    // session's archive: a load that finished after `install_live` leaves
+    // the session running beside another file.
     let (parquet_path, live_hold, sources) = {
         let session = state.live_session.lock();
-        (
-            state.parquet_path.read().clone(),
-            session.as_ref().map(|s| s.archive().1),
-            ReportSources::read(&state),
-        )
+        let parquet_path = state.parquet_path.read().clone();
+        let live_hold = session
+            .as_ref()
+            .filter(|s| Some(s.path()) == parquet_path.as_deref())
+            .map(|s| s.archive().1);
+        (parquet_path, live_hold, ReportSources::read(&state))
     };
     // Live mode sets `parquet_path` to its archive; with no file and no live
     // agent there is nothing to save.
@@ -771,7 +774,7 @@ pub async fn save_with_selection(State(state): State<Arc<AppState>>, body: Strin
     on_query_slot(&state, move |_| {
         let _hold = live_hold;
         // In live mode the report is built from a sealed copy of the live
-        // archive (`live_copy`), not from the file itself.
+        // archive (`live_copy`).
         let copy = match &_hold {
             Some(_) => match live_copy(&path) {
                 Ok(copy) => Some(copy),
