@@ -37,7 +37,7 @@ Related entries in other repositories, opened the same day:
 ## Status at 6.0.0-alpha.178 (2026-12-01)
 
 Checked at upstream/main 52186192. Each row is one GO criterion from the
-list at the end of this entry; the last two rows are decision 18's.
+list at the end of this entry; the two rows before the last are decision 18's.
 
 | GO criterion | Status | Evidence |
 |---|---|---|
@@ -56,6 +56,7 @@ list at the end of this entry; the last two rows are decision 18's.
 | Homebrew formula at the release, or bump automation fixed | Met | The tap's `Formula/rezolus.rb` is at 5.33.1, the latest stable tag; its only open PR is a dependabot bump of its actions |
 | dendro's single-file container adopted or rejected (decision 18) | Open | Not specified; read, query and space against schema 5 not measured |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
+| dendro storage audit finding 2 removed or fixed | Open | See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
 
 ### CI
 
@@ -100,12 +101,13 @@ pass`, the macOS, 22.04 and 24.04 debug build jobs, `check`, `setup`, `audit`, c
   process closes a descriptor on the archive and a refused `ArchiveMut::open`
   in another process then deletes the live `-wal`. In finding 2, the
   `immutable=1` fallback reads corrupt data while another user's writer is
-  active. The live viewer meets finding 1's first condition: its process
-  holds the temporary archive's writer, and each reopen calls
-  `RezReader::open_recordings`, which reaches `dendro::archive::sniff`
-  through `Container::of_path`. The second condition needs another process
-  to open that temporary archive for writing. The other paths are not
-  checked.
+  active. Until 6.0.0-alpha.181 the live viewer met finding 1's first
+  condition: its process holds the temporary archive's writer, and each
+  reopen called `RezReader::open_recordings`, which reaches
+  `dendro::archive::sniff` through `Container::of_path`. Every path has now
+  been checked: the live viewer's two triggers of finding 1 are fixed, and
+  finding 2 is open for in-place edits of a finished archive another user
+  reads (see "dendro storage audit findings 1 and 2" below).
 - dendro's single-file container
   (`docs/journal/2026-11-18-single-file-log-container.md`; the probe met G1
   on APFS, ext4 and xfs, and G2 once the writer sets its own preallocation,
@@ -770,6 +772,85 @@ reader.
 - dendro's single-file container is settled: adopted or rejected, with the
   reason recorded (decision 18). If it is adopted, 6.0.0 ships on it.
 - A full `cargo-build` run passes at the commit to be tagged (decision 18).
+- dendro storage audit finding 2 cannot corrupt a reader's view of an
+  archive edited in place: removed by the single-file container or fixed in
+  dendro (below, "dendro storage audit findings 1 and 2").
+
+## dendro storage audit findings 1 and 2 (2026-12-02)
+
+dendro's `docs/journal/2026-11-18-storage-audit.md` confirmed two
+findings that dendro leaves unfixed on its current SQLite format until the
+single-file container ships (the audit's "Disposition" section). This
+section records a check of every rezolus path that opens an archive while a
+writer may be live.
+
+**Finding 1** (a `std::fs` open and close of an archive in the process that
+writes it drops the writer's POSIX locks; another process's refused
+`ArchiveMut::open` then deletes the live `-wal`). Fixed in rezolus. The
+paths that did this were both in the live viewer (`view http://...`), which
+writes its archive in the same process:
+
+- Its `LiveReader` reopened the archive through
+  `RezReader::open_recordings`, which reads the header with `std::fs`. It
+  now opens through `RezReader::open_recordings_written_here`, SQLite only.
+  Test: `a_live_reader_keeps_the_writers_locks` in `src/viewer/live.rs`.
+- Save as Report read the live archive with `std::fs::read`
+  (`src/viewer/report_save.rs`). It now builds the report from a sealed copy
+  made through SQLite (`live_copy` in `src/viewer/actions.rs`), as the live
+  Save does. The copy also holds the commits still in the `-wal`, which the
+  main file alone did not. Test:
+  `a_live_save_as_report_keeps_the_writers_locks`.
+
+Both tests make the refused `ArchiveMut::open` from a second process. The
+first fails with the old code at its `-wal` check. The second fails with the
+old code because the report built from the main file alone has no rows
+(500), and fails at its `-wal` check when a `std::fs` read of the archive is
+added before the copy. `record` and hindsight touch their output only
+through metriken-recorder's writer, dendro's `Archive::open` (hindsight's
+`/status` and dumps) and `std::fs::metadata`, none of which closes a
+descriptor on the file. The edits drop their readers before
+`ArchiveMut::open` and publish after the write handle is closed. An edit
+run against a running archive is refused at SQLite's lock while the writer
+keeps it; the tests' second process makes that refused open against a dendro
+writer in the test process (`HindsightBuffer`).
+
+**Finding 2** (dendro's read open falls back to `immutable=1` when it
+cannot create the `-shm` sidecar, and an `immutable=1` handle reads pages a
+writer rewrites under it). Open; a GO criterion for 6.0.0 (see "GO criteria for tagging 6.0.0" above):
+
+- dendro falls back only when no `-wal` exists (`Archive::open`, dendro
+  0.8.3 `src/archive/sqlite.rs:1019-1031`). A running `record`, hindsight
+  buffer or live view always has one, so a reader without write access to
+  the directory, such as another user following a root-owned hindsight
+  buffer, reads through the `-wal` or is refused. Test:
+  `a_reader_without_write_access_reads_a_live_archive_through_its_wal`,
+  which simulates the other user with `chmod` and checks that the main file
+  alone (what `immutable=1` reads) ends before the last row the reader
+  found.
+- What remains: a reader that cannot create files in the directory opens a
+  finished archive (no `-wal`) and gets an `immutable=1` handle. If anyone
+  with write access then edits that file in place (`recording annotate`, `recording check
+  --annotate`, `recording upgrade FILE` of a schema 5 archive, MCP
+  `add_event`, `remove_events`, `run_checks` with `annotate=true`), the
+  edit's close checkpoints into the file and the reader can return corrupt
+  data or errors until it reopens. Nothing in rezolus can detect the reader,
+  since an `immutable=1` handle takes no locks. Writers that put a new file
+  in place (`record`, hindsight, an in-place `filter`, the schema 4
+  `upgrade`, every `-o` edit) are not affected: the reader keeps the old
+  file.
+- Only the reader's view is affected; the edit writes the file correctly.
+- Not documented for users as a limitation (owner, 2026-12-02). Before
+  6.0.0 it is removed, either by the single-file container, which has no
+  `immutable=1` fallback (dendro's container entry requires its copy-forward
+  from v4 and v5 files to fall back to `immutable=1` only on a read-only
+  filesystem), or by the audit's proposed fix on the current
+  format: fall back to `immutable=1` only when the filesystem is read-only
+  (`statvfs` `ST_RDONLY`). That fix refuses a reader that cannot create the
+  `-shm` on a writable filesystem, such as another user reading a finished
+  archive in a root-owned directory; whether that cost is acceptable is
+  decided with it. Tracked with DENDRO-1.
+- This case was not reproduced in rezolus; it follows from the audit's
+  probe and from reading rezolus's edit paths.
 
 ## Out of scope for 6.0.0
 

@@ -2,7 +2,7 @@
 //! and detach, live agent connect and reset, save). Live-mode recording is
 //! in `live.rs`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -710,13 +710,7 @@ pub async fn save_capture(State(state): State<Arc<AppState>>) -> Response {
     };
     let result = tokio::task::spawn_blocking(move || {
         let _hold = hold;
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dest = dir.path().join("capture.dendro");
-        crate::hindsight::buffer::dump(
-            &path,
-            &dest,
-            &crate::hindsight::state::TimeRange::new(None, None),
-        )?;
+        let (_dir, dest) = live_copy(&path)?;
         std::fs::read(&dest).map_err(|e| e.to_string())
     })
     .await;
@@ -737,14 +731,17 @@ pub async fn save_with_selection(State(state): State<Arc<AppState>>, body: Strin
     // In live mode `parquet_path` is the live archive: hold its directory
     // until the report is built, so a reset meanwhile does not delete it.
     // Both are read under the session lock, which `install_live` holds while
-    // it changes them.
+    // it changes them. The hold is taken only when `parquet_path` is the
+    // session's archive: a load that finished after `install_live` leaves
+    // the session running beside another file.
     let (parquet_path, live_hold, sources) = {
         let session = state.live_session.lock();
-        (
-            state.parquet_path.read().clone(),
-            session.as_ref().map(|s| s.archive().1),
-            ReportSources::read(&state),
-        )
+        let parquet_path = state.parquet_path.read().clone();
+        let live_hold = session
+            .as_ref()
+            .filter(|s| Some(s.path()) == parquet_path.as_deref())
+            .map(|s| s.archive().1);
+        (parquet_path, live_hold, ReportSources::read(&state))
     };
     // Live mode sets `parquet_path` to its archive; with no file and no live
     // agent there is nothing to save.
@@ -776,10 +773,41 @@ pub async fn save_with_selection(State(state): State<Arc<AppState>>, body: Strin
     };
     on_query_slot(&state, move |_| {
         let _hold = live_hold;
-        let (result, filename) = build_report(&sources, &path, &payload, &selection_json, range);
+        // In live mode the report is built from a sealed copy of the live
+        // archive (`live_copy`).
+        let copy = match &_hold {
+            Some(_) => match live_copy(&path) {
+                Ok(copy) => Some(copy),
+                Err(e) => {
+                    return finalize_build(Err(e), "rezolus-report.dendro", parquet_attachment)
+                }
+            },
+            None => None,
+        };
+        let path = copy
+            .as_ref()
+            .map_or(path.as_path(), |(_, copied)| copied.as_path());
+        let (result, filename) = build_report(&sources, path, &payload, &selection_json, range);
         finalize_build(result, filename, parquet_attachment)
     })
     .await
+}
+
+/// A sealed copy of the live archive at `path`, in a new temporary
+/// directory that is removed when the returned `TempDir` drops. This
+/// process writes the live archive, so it is read through SQLite only
+/// (`hindsight::buffer::dump`): a `std::fs` open and close of it would
+/// release the writer's POSIX locks (dendro's storage audit, finding 1),
+/// and its main file alone lacks the commits still in its `-wal`.
+fn live_copy(path: &Path) -> Result<(tempfile::TempDir, PathBuf), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dest = dir.path().join("live.dendro");
+    crate::hindsight::buffer::dump(
+        path,
+        &dest,
+        &crate::hindsight::state::TimeRange::new(None, None),
+    )?;
+    Ok((dir, dest))
 }
 
 /// The data a report is built from, read from the state at one time.

@@ -351,6 +351,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **Save as Report in live mode (`rezolus view http://...`) includes the
+  rows not yet checkpointed, and the live view keeps its archive's `-wal`
+  when another process opens the archive for writing.** The report was built
+  from the live archive's main file alone, so it left out the newest rows,
+  or failed early in a session. Every refresh of the live view, and Save as
+  Report, opened and closed the archive file directly, which released the
+  viewer's SQLite locks on it; a refused write open from another process
+  could then delete the live `-wal`, losing the rows written after that
+  point. The 6.0 prereleases have this.
 - **The Scheduler section's Context Switches plots count only involuntary
   switches.** The group is described as the involuntary context-switch rate,
   but its queries summed the `kind="involuntary"` and `kind="voluntary"`

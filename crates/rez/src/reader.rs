@@ -118,6 +118,44 @@ impl RezReader {
         dendro_only(path)?;
         Ok(labeled(ArchiveReader::open_read_groups(path, pool)?))
     }
+
+    /// [`open_recordings`](Self::open_recordings) for an archive this
+    /// process writes. Only SQLite opens the file, so this process's POSIX
+    /// locks on it, the writer's included, are kept. `open_recordings` reads
+    /// the header with `std::fs` first, and closing that descriptor releases
+    /// them (dendro storage audit, finding 1).
+    ///
+    /// The file is not checked to be a dendro archive first; dendro's open
+    /// refuses anything else, with a less specific message.
+    pub fn open_recordings_written_here(
+        path: &Path,
+        pool: Arc<BufferPool>,
+    ) -> Result<LabeledRecordings, Box<dyn std::error::Error>> {
+        use metriken_storage::file_id::FileId;
+        use metriken_storage::{Catalog, DendroCatalog, Reopen};
+        // The body of metriken-storage's `ArchiveReader::open_read_groups_overlaid`
+        // (0.14.2; `open_read_groups` with no overlay) without its
+        // `file_head` read; keep the two in step.
+        // As `open_read_groups` does: noted before the catalog opens, so a
+        // file swapped in between is refused on a table's first read.
+        let reopen: Reopen = {
+            let path = path.to_path_buf();
+            let opened = FileId::of(&path);
+            Arc::new(move || {
+                if opened.is_some() && FileId::of(&path) != opened {
+                    return Err(format!(
+                        "{} was replaced after it was opened",
+                        path.display()
+                    ));
+                }
+                Ok(Box::new(DendroCatalog::open(&path)?) as Box<dyn Catalog>)
+            })
+        };
+        let catalog = DendroCatalog::open(path)?;
+        Ok(labeled(ArchiveReader::flatten_read_groups(
+            ArchiveReader::from_catalog(Box::new(catalog), Some(reopen), pool, None)?,
+        )))
+    }
 }
 
 impl RezReader {
