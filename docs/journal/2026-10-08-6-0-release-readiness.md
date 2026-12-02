@@ -104,8 +104,10 @@ pass`, the macOS, 22.04 and 24.04 debug build jobs, `check`, `setup`, `audit`, c
   holds the temporary archive's writer, and each reopen calls
   `RezReader::open_recordings`, which reaches `dendro::archive::sniff`
   through `Container::of_path`. The second condition needs another process
-  to open that temporary archive for writing. The other paths are not
-  checked.
+  to open that temporary archive for writing. Every path is now checked:
+  the live viewer's two triggers of finding 1 are fixed, and finding 2
+  remains for in-place edits of a finished archive another user reads (see
+  "Known limitations: dendro storage audit findings 1 and 2" below).
 - dendro's single-file container
   (`docs/journal/2026-11-18-single-file-log-container.md`; the probe met G1
   on APFS, ext4 and xfs, and G2 once the writer sets its own preallocation,
