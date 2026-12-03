@@ -9,10 +9,11 @@ import { readFileSync } from 'node:fs';
 // so every positive value left the plot. The vendored ECharts 6.1.0 leaves the
 // 0 out of the extent instead, and returns [1, 10] only when every value is 0,
 // so the tests below check the option the chart builds rather than relying on
-// the extent ECharts computes. The chart now sets the axis min to the
-// decade floor of the smallest positive value drawn, draws values of 0 or
-// less at that floor marked as clamped (true value in value[2]), and shows a
-// notice when it has no positive value. Linear charts are unchanged.
+// the extent ECharts computes. The chart sets the axis min to the decade
+// floor of the smallest positive value drawn, draws values of 0 or less at
+// that floor marked as clamped (true value in value[2]), and shows a notice
+// when it has no positive value. Linear charts build the options they built
+// before the change.
 const support = await import('./support/percentile_option.mjs');
 const { capturedOption, serialise, bandColumns, times, T0, N } = support;
 
@@ -112,9 +113,9 @@ test('(c) all values 0: the chart shows a notice instead of an axis', () => {
 });
 
 test('(d) a linear-axis percentile chart builds the same option as before the change', () => {
-    // fixtures/linear_percentile_options.json was written by running this
-    // branch's scatter.js from before the log-axis change on the same inputs
-    // (support/percentile_option.mjs).
+    // fixtures/linear_percentile_options.json was written by running
+    // scatter.js at 754d8371 (before the log-axis change) on the same inputs
+    // (support/percentile_option.mjs); see fixtures/README.md.
     const fixture = JSON.parse(readFileSync(new URL('./fixtures/linear_percentile_options.json', import.meta.url)));
     const band = serialise(capturedOption(configureScatterChart, support.linearBand()).option);
     const scatter = serialise(capturedOption(configureScatterChart, support.linearScatter()).option);
@@ -229,6 +230,35 @@ test('band render: a 0 in the uncertainty band\'s lower edge is drawn from the f
     const edges = unc[0].data.map((d) => (Array.isArray(d) ? d : d?.value)?.[1]).filter((v) => v != null);
     assert.ok(edges.length > 0);
     for (const v of edges) assert.ok(v >= 1e6, `uncertainty edge ${v} at or above the floor`);
+});
+
+// Latency charts set range { min: 0, max: 1e11 } (histogram_latency). With a
+// value over range.max the band render parks values: one above the max in the
+// OOB band and one below range.min at range.min.
+const LATENCY = { ...LOG, range: { min: 0, max: 1e11 } };
+
+test('band render with the OOB band active: a -Infinity median is not drawn, and a negative median keeps its raw value', () => {
+    const p50 = [5e6, -Infinity, -5, 8e6, 1e7, 2e7, 4e6, 6e6];
+    const max = p50.map((v, i) => (i === 3 ? 5e11 : 2e7));
+    const { option, chart } = bandOption([p50], LATENCY, { max });
+    assert.ok(chart._oobAxisMax > 1e11, 'OOB band active');
+    assert.equal(option.yAxis.min, 1e6);
+    const line = medianLine(option, 'p50');
+    const y = (d) => (Array.isArray(d) ? d : d?.value)?.[1];
+    assert.ok(!(y(line.data[1]) > 0), `-Infinity is not drawn (y ${y(line.data[1])})`);
+    assert.equal(line.data[1]?.itemStyle, undefined, '-Infinity is not marked clamped');
+    assert.deepEqual(line.data[2].value, [at(2), 1e6, -5], 'raw value of the negative median');
+});
+
+test('dots with the OOB band active: a -Infinity is drawn as 5.33.1 drew it, in the OOB band', () => {
+    const p50 = [5e6, -Infinity, 0, 8e6, 1e7, 2e7, 4e6, 5e11];
+    const { option, chart } = capturedOption(configureScatterChart, { data: [times(), p50], format: LATENCY });
+    const dots = option.series.find((s) => s.type === 'scatter' && s.name === 'p50');
+    const pointAt = (j) => dots.data.find((d) => (Array.isArray(d) ? d : d.value)[0] === at(j));
+    const oobCenter = 10 ** (Math.log10(1e11) + 0.15);
+    assert.ok(chart._oobAxisMax > 1e11, 'OOB band active');
+    assert.equal(pointAt(1).value[1], oobCenter);
+    assert.deepEqual(pointAt(2).value, [at(2), 1e6, 0], 'the 0 is still at the floor');
 });
 
 // ── through the vendored ECharts ────────────────────────────────────────────

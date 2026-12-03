@@ -1,8 +1,8 @@
 // Builds the ECharts option a percentile chart's configure passes to
 // setOption, with a stub echart that records it. Shared by
-// log_axis_zero.test.mjs and the script that wrote
-// fixtures/linear_percentile_options.json from the code before the log-axis
-// change, so both build from the same inputs.
+// log_axis_zero.test.mjs and the regeneration steps for
+// fixtures/linear_percentile_options.json in fixtures/README.md, so both
+// build from the same inputs.
 
 globalThis.document = globalThis.document || {
     documentElement: { getAttribute: () => null },

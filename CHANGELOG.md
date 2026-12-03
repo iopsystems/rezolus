@@ -51,10 +51,11 @@
   empty axis from 1 to 10. The axis now starts at the power of ten at or below
   the smallest positive value, a value of 0 or less is drawn there as a red
   out-of-range point whose tooltip gives the true value, and a chart with no
-  positive value shows a notice in place of the axis. `null`, `NaN` and
-  `-Infinity` are still not drawn. When a log-axis chart is zoomed, a value of
-  0 or less no longer sets the axis minimum. Linear-axis charts are unchanged.
-  Backported from 6.0 (#1783) in #1788.
+  positive value shows a notice in place of the axis. `null` and `NaN` are
+  still not drawn. When a log-axis chart is zoomed, a value of 0 or less no
+  longer sets the axis minimum. Linear-axis charts are unchanged. In compare
+  mode each percentile is drawn as its own line chart, which still leaves a 0
+  out. Backported from 6.0 (#1783) in #1788.
 
 ## [5.33.1] - 2026-12-01
 

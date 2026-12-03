@@ -52,6 +52,8 @@ test('(d) null and NaN go last, below -Infinity', () => {
     assert.deepEqual(got.slice(2).sort(), ['nan', 'nul']);
 });
 
+// 5.x builds no row of this shape (metriken-charts uses it for a ±Infinity
+// gap); the test pins the comparator's use of value[2] when value[1] is null.
 test('(e) a line row with value[1] null and value[2] Infinity sorts first', () => {
     const rows = [row('a', 100), row('inf', null, Infinity), row('b', 50)];
     assert.deepEqual(order(rows), ['inf', 'a', 'b']);

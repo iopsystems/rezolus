@@ -137,6 +137,9 @@ function renderPercentileBands(chart) {
             oob = computeOobBand(range, logScale);
             const place = (v) => {
                 if (v == null || Number.isNaN(v)) return v;
+                // A log axis draws no -Infinity; placing it at range.min would
+                // put it at the log floor below.
+                if (logScale && v === -Infinity) return v;
                 if (v > range.max) return oob.oobCenter;
                 if (range.min != null && v < range.min) return range.min;
                 return v;
@@ -175,10 +178,12 @@ function renderPercentileBands(chart) {
         chart._logAxisMin = scan.floor;
         if (scan.nonPositive) {
             const floor = scan.floor;
-            medianRaws = renderCols.map((s) => {
+            // The raw value comes from the source column: a negative median
+            // placed at range.min above keeps its own value.
+            medianRaws = renderCols.map((s, k) => {
                 const raw = new Array(s.median.length).fill(null);
                 for (let i = 0; i < s.median.length; i++) {
-                    if (Number.isFinite(s.median[i]) && s.median[i] <= 0) raw[i] = s.median[i];
+                    if (Number.isFinite(s.median[i]) && s.median[i] <= 0) raw[i] = cols[k].median[i];
                 }
                 return raw;
             });
@@ -484,7 +489,7 @@ export function configureScatterChart(chart) {
             if (s.type !== 'scatter') continue;
             for (const item of s.data) {
                 if (item && item.value && item.value[2] != null
-                    && !(logFloor != null && item.value[2] <= 0)) {
+                    && !(logFloor != null && Number.isFinite(item.value[2]) && item.value[2] <= 0)) {
                     item.value[1] = oobCenter;
                 }
             }

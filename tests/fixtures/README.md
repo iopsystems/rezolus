@@ -83,5 +83,6 @@ built for a linear-axis percentile chart, decimated (band) and native-resolution
 are `linearBand()` and `linearScatter()` in `tests/support/percentile_option.mjs`.
 `tests/log_axis_zero.test.mjs` asserts that the current code builds the same
 options, so the log-axis change leaves linear charts alone. To regenerate it,
-import that support module and a pre-change `scatter.js`, and write
+import that support module and `scatter.js` at 754d8371 (`git archive 754d8371
+src/viewer/assets/lib`), and write
 `{ band, scatter }`, each `serialise(capturedOption(configureScatterChart, ...).option)`.
