@@ -1,7 +1,10 @@
 # Viewer display-mode decimation (min/max envelope + drill-down)
 
 - **Opened:** 2026-07-13 (arc began ~2026-07-08; the interim revert shipped as v5.16.1).
-- **Status:** IN REVIEW — **PR #1006** (iopsystems/rezolus, draft until browser-verified).
+- **Status:** SHIPPED — **PR #1006** merged 2026-07-15 (`0980cfbe`). Browser-verified
+  2026-07-15 by hand (file compare mode and live mode); the automated live-path test and the
+  WASM-runtime parity test were not done (see "Browser verification" below). (Updated
+  2026-12-03: this line said "in review" after the merge.)
   Depends on **metriken #115** (merged, `bba87e2`) → **metriken-query 0.12.0** (published to
   crates.io via #116). Row-group prerequisite shipped separately in **#1003** (`372f6a63`).
 - **Design record:** the design lived in the working session; this entry absorbs it. No

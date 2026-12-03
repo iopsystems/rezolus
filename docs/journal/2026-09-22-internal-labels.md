@@ -1,8 +1,9 @@
 # Internal labels: the `__` rule, and what the incarnation id is called
 
 - **Opened:** 2026-09-22
-- **Status:** **OPEN — steps 1–5 shipped, step 6 (retention of the index) in
-  review.** Step 1 is metriken-query 0.25.0 (iopsystems/metriken#151,
+- **Status:** **SHIPPED — steps 1–6.** Step 6 (retention of the index) is
+  #1281, corrected in #1299; see "Retention of the index" below. (Updated
+  2026-12-03: this line said step 6 was in review after both had merged.) Step 1 is metriken-query 0.25.0 (iopsystems/metriken#151,
   released in #152); step 2 is the rezolus consumers switching to its
   predicates; step 4 is #1277 on metriken-core 0.3.2 / metriken 0.11.1; step
   5 is #1280 on metriken-query 0.26.0. The audit is in
