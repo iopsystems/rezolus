@@ -388,6 +388,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   correlations use the same calculation, and leave out a pair whose overlap
   is under half of both series; its record's `schema_version` is 7.
 
+- **In an archive that opens as one combined view, every recording's
+  sections are drawn over the whole run.** A recording that covered part of
+  the run, such as a JVM recording converted from JFR next to a host
+  recording, had its charts, time-range bar and selections span only its own
+  rows, so its x-axis did not line up with the other recordings' sections and
+  a gap inside it filled the middle of the chart. Its charts now share the
+  run's time axis and show blank space where it has no rows; built-in and
+  KPI template sections alike. A/B comparisons and recordings shown beside
+  one are drawn as before. The 6.0 prereleases have this. The chart axis
+  needs metriken-charts with `time_range`.
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built
