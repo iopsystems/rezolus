@@ -178,6 +178,21 @@ export const stepAtLeast = (interval, target) => {
     return Number((Math.ceil(target / native) * native).toFixed(6));
 };
 
+// Pin `plot`'s time axis to the window `range` it was queried over
+// (`time_range`, which the chart modules draw in place of the data's extent)
+// when the plot is scoped to one recording of a combined archive: that
+// recording may cover only part of the run, and its points stop where its
+// rows do, so without it the chart's axis would span only those rows. Any
+// other plot's axis spans its data, as before.
+export const pinTimeRange = (plot, range) => {
+    if (Array.isArray(plot.scope) && plot.scope.length > 0
+        && Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start) {
+        plot.time_range = [range.start, range.end];
+    } else {
+        delete plot.time_range;
+    }
+};
+
 export const defaultRangeFor = (meta) => {
     const start = _rangeOverride ? _rangeOverride.start : meta.minTime;
     const end = _rangeOverride ? _rangeOverride.end : meta.maxTime;
@@ -1223,6 +1238,8 @@ const createDataApi = ({
         const run = async ({ plot, queries }) => {
             const matrix = (fetch) => runCgroupVariants(queries, fetch);
             const scope = plot.scope ?? null;
+            // The window every fetch below queries (defaultRangeFor).
+            const queried = defaultRangeFor(metadata);
             // A chart of several cgroup queries is fetched as matrices: each
             // display query is bucketed on its own and may be served from a
             // cached tile of another width, so their timestamps can differ.
@@ -1264,6 +1281,7 @@ const createDataApi = ({
                 plot.boxplot = null;
             }
             if (superseded()) return;
+            pinTimeRange(plot, queried);
             // A held-back chart that came back empty stays hidden until the
             // final drop removes it.
             if (!(plot.pending === 'hidden' && !plotHasData(plot))) plot.pending = false;
