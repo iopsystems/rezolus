@@ -1,10 +1,13 @@
 # The row endpoint's value is schemas, not encodes
 
 - **Opened:** 2026-09-16
-- **Status:** **OPEN — producer side in review** (iopsystems/rezolus#1237:
-  `rez::wire`, `StreamRecorderV3::stage_rows`, `GET /metrics/rows`). The
-  recorder that consumes it is not built yet. The premise correction below is
-  the load-bearing result and is measured.
+- **Status:** **OPEN — producer side shipped** (iopsystems/rezolus#1237,
+  merged 2026-09-16: `rez::wire`, `StreamRecorderV3::stage_rows`,
+  `GET /metrics/rows`). (Updated 2026-12-03: `StreamRecorderV3` has since been
+  removed with the `.rez` writer; the agent still serves `/metrics/rows`,
+  `src/agent/exposition/http/mod.rs:120`, and the recorder consumes
+  `/metrics/stream` instead.) No recorder consumes `/metrics/rows`. The premise correction below is
+  the main result, and it is measured.
 - **Result:** **2.6x smaller bodies**, measured end to end over 60 consecutive
   scrapes on real hardware — from a schema policy change, not from the encode
   saving the plan proposed (which measured net-negative).

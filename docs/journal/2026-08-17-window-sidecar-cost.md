@@ -1,9 +1,11 @@
 # Acquisition-window sidecars — why they triple the columns, and what to do
 
 - **Opened:** 2026-08-17
-- **Status:** OPEN — design, pre-build. The recorder-side change is ready to
-  land on its own; the two agent-side changes are specified but one open
-  measurement gates the performance claim.
+- **Status:** OPEN — proposals 2 (window the region read) and 3 (bound the
+  counter sweep to possible CPUs) shipped in #1070 (`d069ba0d`). Proposal 1
+  (emit sidecars only for metrics that have a window) is open, in
+  metriken-storage's `table_to_batch`. (Updated 2026-12-03: this line said
+  "design, pre-build" after #1070 merged.)
 - **Arc:** closes out the largest item left by
   [recorder resource footprint](2026-08-13-recorder-resource-footprint.md),
   which named per-metric window sidecars as the structural root cause behind
