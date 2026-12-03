@@ -1200,6 +1200,17 @@ impl Header {
     }
 }
 
+/// The span from the earliest start to the latest end of `ranges`, in ns;
+/// `None` when none has a range.
+pub fn union_time_range_ns(
+    ranges: impl IntoIterator<Item = Option<(u64, u64)>>,
+) -> Option<(u64, u64)> {
+    ranges
+        .into_iter()
+        .flatten()
+        .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+}
+
 /// One recording of a combined source.
 #[derive(Clone, Debug, Default)]
 pub struct Member {
@@ -1278,6 +1289,10 @@ pub struct Scope {
     /// What selects the recording's series in a listing; see
     /// [`scope_matchers`].
     pub matchers: Vec<Matcher>,
+    /// What the recording's sections report as their header. Its time
+    /// range is every recording's together in a scope of
+    /// [`build_combined_context`](crate::dashboard::build_combined_context),
+    /// so each section is drawn over the whole run.
     pub header: Header,
     pub metadata: HashMap<String, String>,
     /// The archive the combined source reads, when the shell has it: the

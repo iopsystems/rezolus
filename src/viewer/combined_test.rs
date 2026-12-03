@@ -1745,3 +1745,127 @@ fn errata_ride_on_the_plots_of_the_affected_recording_in_both_viewers() {
     // Only h1's instance (the first, at the bare route): h2's agent is fixed.
     assert_eq!(with_errata, vec!["/network".to_string()], "{routes:?}");
 }
+
+/// One run whose recordings cover different parts of it: `h1` every tick,
+/// `h2` ticks 4 and 5 only, `h3` ticks 0 to 2 and 7 to 9 (a gap between),
+/// and the service `svc` (with [`svc_template`]) ticks 3 to 5.
+fn partial_coverage(dir: &Path) -> PathBuf {
+    let path = dir.join("partial.dendro");
+    let template = svc_template();
+    let all: Vec<u64> = (0..TICKS).collect();
+    rez::fixtures::one_run_at(
+        &path,
+        &[
+            (
+                Recording {
+                    labels: &[("source", "rezolus"), ("host", "h1")],
+                    metadata: &[("source", "rezolus")],
+                    cpus: 1,
+                    busy_ns: 250_000_000,
+                    counter: None,
+                },
+                &all,
+            ),
+            (
+                Recording {
+                    labels: &[("source", "rezolus"), ("host", "h2")],
+                    metadata: &[("source", "rezolus")],
+                    cpus: 1,
+                    busy_ns: 250_000_000,
+                    counter: None,
+                },
+                &[4, 5],
+            ),
+            (
+                Recording {
+                    labels: &[("source", "rezolus"), ("host", "h3")],
+                    metadata: &[("source", "rezolus")],
+                    cpus: 1,
+                    busy_ns: 250_000_000,
+                    counter: None,
+                },
+                &[0, 1, 2, 7, 8, 9],
+            ),
+            (
+                Recording {
+                    labels: &[("source", "svc"), ("host", "h4")],
+                    metadata: &[("source", "svc"), ("service_queries", &template)],
+                    cpus: 0,
+                    busy_ns: 0,
+                    counter: Some(("svc_requests", 40)),
+                },
+                &[3, 4, 5],
+            ),
+        ],
+    );
+    path
+}
+
+/// Every section of a combined archive, built-in and KPI template alike,
+/// spans the run (the first tick of any recording to the last), not its own
+/// recording's rows: its header's `start_time`/`end_time` are the run's, and
+/// the page draws its charts over them. A recording's queries over the run
+/// still return points only where it has rows. The same in both viewers.
+#[test]
+fn every_section_of_a_combined_archive_spans_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = partial_coverage(dir.path());
+    let state = view(&path, &[]);
+    assert!(state.captures.get_by_id("experiment").is_none());
+    let mut reg = viewer::WasmCaptureRegistry::new();
+    reg.attach("baseline", std::fs::read(&path).unwrap(), "partial.dendro")
+        .unwrap();
+    reg.init_templates("baseline", "[]").unwrap();
+
+    let ms = |tick: u64| (ANCHOR + tick * 1_000_000_000) as f64 / 1e6;
+    let (run_start, run_end) = (ms(0), ms(TICKS - 1));
+    let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1.0;
+
+    let meta = state.sections_metadata();
+    assert!(near(&meta["start_time"], run_start), "{}", meta["start_time"]);
+    assert!(near(&meta["end_time"], run_end), "{}", meta["end_time"]);
+
+    let routes: Vec<String> = meta["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["route"].as_str().unwrap().to_string())
+        .filter(|r| r != "/query" && !r.starts_with("/source/"))
+        .collect();
+    for want in ["/cpu", "/cpu@h2", "/cpu@h3", "/service/svc"] {
+        assert!(routes.iter().any(|r| r == want), "{want}: {routes:?}");
+    }
+    for route in &routes {
+        let server = section(&state, route);
+        let wasm: serde_json::Value =
+            serde_json::from_str(&reg.get_section("baseline", &route[1..]).unwrap()).unwrap();
+        for (shell, view) in [("server", &server), ("wasm", &wasm)] {
+            assert!(
+                near(&view["start_time"], run_start) && near(&view["end_time"], run_end),
+                "{shell} {route}: {} .. {}, want {run_start} .. {run_end}",
+                view["start_time"],
+                view["end_time"],
+            );
+        }
+    }
+
+    // h2's own query over the run reads only its two ticks.
+    let cpu = section(&state, "/cpu@h2");
+    let (_, busy) = plot_queries(&cpu)
+        .into_iter()
+        .find(|(id, _)| id == "busy-pct")
+        .unwrap();
+    let scope = uuids_of(&path, "host", "h2");
+    let opts = metriken_query::QueryOptions::default()
+        .with_scope(dashboard::combined::scope_of(&scope));
+    let start = ANCHOR as f64 / 1e9;
+    let result = state
+        .baseline_data()
+        .query_range_opts(&busy, start, start + (TICKS - 1) as f64, 1.0, &opts)
+        .unwrap();
+    let QueryResult::Matrix { result, .. } = result else {
+        panic!("{busy}: not a matrix");
+    };
+    let times: Vec<f64> = result[0].values.iter().map(|(t, _)| t - start).collect();
+    assert_eq!(times, [5.0], "{busy}");
+}

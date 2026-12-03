@@ -401,8 +401,9 @@ pub fn kpi_error_is_notable(e: &metriken_query::QueryError) -> bool {
 /// - A recording with neither is a simple capture's `/source/<name>` entry.
 ///
 /// Every route but the query explorer and `/source/` renders against
-/// [`Scoped`]: the recording's catalog, its own header (interval, source,
-/// version and time range), and each plot's [`Plot::scope`] set to the
+/// [`Scoped`]: the recording's catalog, its own header (interval, source
+/// and version) with the time range of every recording together, and each
+/// plot's [`Plot::scope`] set to the
 /// uuids of the recording's sources, which are also under
 /// [`combined::SCOPE_KEY`] in the view's metadata. A recording without
 /// source uuids ([`combined::source_uuids`]) has no scope; its queries are
@@ -435,6 +436,10 @@ pub fn build_combined_context(
         members.iter().map(|m| m.series_labels.clone()).collect();
     let matchers = combined::scope_matchers(&series_labels);
     let mut notices = Vec::new();
+    // Every section's header spans the recordings together, so a recording
+    // that covers part of the run is drawn on the run's time axis, with
+    // blank space where it has no rows.
+    let span = combined::union_time_range_ns(members.iter().map(|m| m.header.time_range_ns));
 
     struct Part {
         scope: Scope,
@@ -449,7 +454,10 @@ pub fn build_combined_context(
             let scope = Scope {
                 sources: member.sources.clone(),
                 matchers,
-                header: member.header.clone(),
+                header: combined::Header {
+                    time_range_ns: span,
+                    ..member.header.clone()
+                },
                 metadata: member.metadata.clone(),
                 catalog: catalog.clone(),
             };

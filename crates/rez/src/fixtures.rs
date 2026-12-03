@@ -276,6 +276,22 @@ pub fn one_run(path: &Path, recordings: &[Recording<'_>]) {
     write_dendro(path, &sources, None, Finish::Finalized);
 }
 
+/// A finalized dendro archive at `path` holding `recordings`, a source each,
+/// written as [`one_run`] writes them but each only at its own ticks
+/// (seconds from [`ANCHOR`], ascending): one run whose recordings cover
+/// different parts of it.
+pub fn one_run_at(path: &Path, recordings: &[(Recording<'_>, &[u64])]) {
+    let sources: Vec<Source> = recordings
+        .iter()
+        .map(|(r, ticks)| Source {
+            labels: map(r.labels),
+            metadata: map(r.metadata),
+            rows: ticks.iter().map(|&t| one_run_row(r, t)).collect(),
+        })
+        .collect();
+    write_dendro(path, &sources, None, Finish::Finalized);
+}
+
 fn one_run_row(r: &Recording<'_>, t: u64) -> (Snapshot, u64) {
     let ts = ANCHOR + t * 1_000_000_000;
     let window = Some(Window::new(ts - 1_000_000, ts));
