@@ -6,7 +6,7 @@ import { ChartsState } from '../charts/chart.js';
 import { ChartView } from '../ui/chart_view.js';
 import { CompareChartWrapper } from '../viewer_core.js';
 import { compareToggle } from '../ui/chart_controls.js';
-import { executePromQLRangeQuery, applyResultToPlot, buildEffectiveQuery, getRangeOverride, plotOwnOpts, CAPTURE_BASELINE, CAPTURE_EXPERIMENT } from '../data.js';
+import { executePromQLRangeQuery, queryWindow, pinTimeRange, applyResultToPlot, buildEffectiveQuery, getRangeOverride, plotOwnOpts, CAPTURE_BASELINE, CAPTURE_EXPERIMENT } from '../data.js';
 import { runCgroupVariants } from '../features/cgroup_selection.js';
 import { notify, showSaveModal } from '../ui/overlays.js';
 import { isHistogramPlot } from '../charts/metric_types.js';
@@ -967,11 +967,13 @@ const chartLoaderMixin = (store, component) => ({
                 // with a query per cgroup group runs each of them.
                 const queries = entry.cgroup_queries
                     || [{ query: entry.promql_query, label: null }];
+                const queried = await queryWindow();
                 const result = await runCgroupVariants(queries, (q) => executePromQLRangeQuery(
                     buildEffectiveQuery({ ...spec, promql_query: q }) || q,
                     undefined, undefined, 'grid', entry.scope || null));
                 if (result) {
                     applyResultToPlot(spec, result);
+                    pinTimeRange(spec, queried);
                 }
                 const hasData = result?.status === 'success' && result?.data?.result?.length > 0;
                 if (!hasData) spec.unavailable = true;

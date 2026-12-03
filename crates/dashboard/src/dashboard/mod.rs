@@ -451,13 +451,12 @@ pub fn build_combined_context(
         .iter()
         .zip(matchers)
         .map(|(member, matchers)| {
-            let scope = Scope {
+            // The recording's own header while its KPIs are probed, so the
+            // probe step fits its own span (`probe_step`).
+            let mut scope = Scope {
                 sources: member.sources.clone(),
                 matchers,
-                header: combined::Header {
-                    time_range_ns: span,
-                    ..member.header.clone()
-                },
+                header: member.header.clone(),
                 metadata: member.metadata.clone(),
                 catalog: catalog.clone(),
             };
@@ -497,6 +496,7 @@ pub fn build_combined_context(
             });
             let simple = sources.into_iter().filter(|s| !s.is_rezolus).collect();
             drop(service_names);
+            scope.header.time_range_ns = span;
             Part {
                 scope,
                 template,

@@ -389,15 +389,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   is under half of both series; its record's `schema_version` is 7.
 
 - **In an archive that opens as one combined view, every recording's
-  sections are drawn over the whole run.** A recording that covered part of
-  the run, such as a JVM recording converted from JFR next to a host
-  recording, had its charts, time-range bar and selections span only its own
-  rows, so its x-axis did not line up with the other recordings' sections and
-  a gap inside it filled the middle of the chart. Its charts now share the
-  run's time axis and show blank space where it has no rows; built-in and
-  KPI template sections alike. A/B comparisons and recordings shown beside
-  one are drawn as before. The 6.0 prereleases have this. The chart axis
-  needs metriken-charts with `time_range`.
+  sections report the whole run's time range.** A recording that covered
+  part of the run, such as a service recording that started after the host
+  recording, had its time-range bar and selections span only its own rows.
+  Its charts (in the sections and in the Selection and Notebook views) are
+  now given the window they were queried over as `time_range`, so that they
+  share the run's time axis and show blank space where the recording has no
+  rows. The chart modules in metriken-charts 0.1.5, which this build uses,
+  ignore `time_range`, so the charts still span the recording's rows. A/B
+  comparisons and recordings shown beside one are unchanged. The 6.0
+  prereleases report the recording's own range.
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built

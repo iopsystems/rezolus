@@ -183,7 +183,7 @@ export const stepAtLeast = (interval, target) => {
 // when the plot is scoped to one recording of a combined archive: that
 // recording may cover only part of the run, and its points stop where its
 // rows do, so without it the chart's axis would span only those rows. Any
-// other plot's axis spans its data, as before.
+// other plot's axis spans its data.
 export const pinTimeRange = (plot, range) => {
     if (Array.isArray(plot.scope) && plot.scope.length > 0
         && Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start) {
@@ -1535,8 +1535,12 @@ const createDataApi = ({
         clearCaptureMemo(); // the capture list and every capture's range too
     };
 
+    // The window executePromQLRangeQuery queries when given no metadata.
+    const queryWindow = async () => defaultRangeFor(cachedMetadata || await fetchMetadata());
+
     return {
         executePromQLRangeQuery,
+        queryWindow,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1553,6 +1557,7 @@ const defaultDataApi = createDataApi();
 
 const {
     executePromQLRangeQuery,
+    queryWindow,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1575,6 +1580,7 @@ setChartHost({
 
 export {
     executePromQLRangeQuery,
+    queryWindow,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,

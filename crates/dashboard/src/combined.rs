@@ -1179,7 +1179,9 @@ fn skip_number(bytes: &[u8], i: usize) -> usize {
 // ── One recording of a combined source ──────────────────────────────────
 
 /// What a recording's own reader reports, kept for when it is read through
-/// a combined one: the header of each section its templates render.
+/// a combined one: the header of each section its templates render. A
+/// [`Scope`] may carry a wider time range than the recording's own; see
+/// [`Scope::header`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Header {
     pub interval: f64,
@@ -1485,7 +1487,7 @@ pub fn source_uuids(uuids: impl IntoIterator<Item = Option<String>>) -> Vec<Stri
 
 /// A combined source read as one recording of it: the catalog lists only
 /// series whose labels include every matcher, the header and metadata are
-/// the recording's, a range query reads only the recording's sources (its
+/// the scope's ([`Scope::header`], [`Scope::metadata`]), a range query reads only the recording's sources (its
 /// [`Scope::sources`], as the query's engine scope), and an instant query
 /// or a `columns` call, which take no scope, is restricted by
 /// [`restrict_query`]. A recording without source uuids has its range
