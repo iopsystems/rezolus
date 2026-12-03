@@ -51,7 +51,7 @@ pub fn command() -> Command {
         )
         .arg(
             clap::Arg::new("CONFIG")
-                .help("Path to the hindsight TOML config (e.g. config/hindsight.toml); see that file for interval/duration/source/output")
+                .help("Path to the hindsight TOML config (e.g. config/hindsight.toml); see that file for interval/duration/source/output; then every *.toml in <dir>/<stem>.d/ (e.g. /etc/rezolus/hindsight.d/) is merged over it, in file-name order")
                 .value_parser(value_parser!(PathBuf))
                 .action(clap::ArgAction::Set)
                 .required(true)
@@ -97,6 +97,10 @@ pub fn run(config: Config) {
 
     *LOG_DRAIN.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(configure_logging(config.log().level().to_tracing_level()));
+    info!(
+        "config files read, in order: {}",
+        crate::common::config_files::describe(config.files())
+    );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

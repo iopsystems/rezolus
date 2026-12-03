@@ -222,6 +222,16 @@ Linux packages place configuration under `/etc/rezolus/`:
 | Exporter (`rezolus-exporter`) | [exporter.toml](config/exporter.toml) | Running |
 | Hindsight (`rezolus-hindsight`) | [hindsight.toml](config/hindsight.toml) | Disabled |
 
+Each service reads its file, then every `*.toml` file in the matching
+directory, `/etc/rezolus/agent.d/`, `exporter.d/` or `hindsight.d/`, in
+byte-wise order of file name. Tables merge key by key, and a later file's
+value replaces an earlier one; arrays are replaced, not concatenated. The
+packaged `/etc/rezolus/<mode>.toml` sets nothing, and the reference configs
+linked above are installed at `/usr/share/doc/rezolus/examples/`. Put local
+settings in a file of your own in the `.d/` directory, for example
+`/etc/rezolus/agent.d/50-local.toml`. The packages install no file there, so
+an upgrade never prompts over it.
+
 Enable or disable samplers in the agent config and restart the agent to apply
 changes. Recorder/Hindsight intervals control how often they request samples;
 `general.ttl` and slower sampler-specific intervals bound freshness. Match the

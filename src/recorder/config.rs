@@ -335,6 +335,12 @@ impl RecordingConfig {
         };
 
         // Mode 1: --config file.toml
+        //
+        // Read alone, without the `<stem>.d/` drop-ins the agent, exporter
+        // and hindsight read (crate::common::config_files): the packages
+        // install no recorder config, so there is no package-owned file for
+        // local settings to sit beside, and a file written for one run should
+        // not pick up a directory that happens to sit next to it.
         if let Some(config_path) = args.get_one::<PathBuf>("CONFIG_FILE") {
             let contents = std::fs::read_to_string(config_path)
                 .map_err(|e| format!("failed to read config file: {e}"))?;

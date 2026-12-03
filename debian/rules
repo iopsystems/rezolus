@@ -37,6 +37,12 @@ override_dh_auto_install:
 	@mkdir -p debian/tmp/bin
 	cp -f "$(BINDIR)/rezolus" debian/tmp/bin/
 
+# dh_compress gzips files larger than 4 KiB under /usr/share/doc, which
+# includes examples/agent.toml. The /etc files name the examples by their
+# .toml names, so no .toml file is compressed.
+override_dh_compress:
+	dh_compress -X.toml
+
 override_dh_installsystemd:
 	dh_installsystemd -p rezolus --name=rezolus
 	dh_installsystemd -p rezolus --name=rezolus-exporter

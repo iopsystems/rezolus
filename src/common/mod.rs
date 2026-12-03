@@ -1,3 +1,4 @@
+pub mod config_files;
 pub mod description_merge;
 mod logging;
 mod soc;

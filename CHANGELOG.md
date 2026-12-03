@@ -32,6 +32,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- **Config drop-in directories for the agent, the exporter and hindsight.**
+  For a config file `<dir>/<stem>.toml`, each file in `<dir>/<stem>.d/` whose
+  name ends in `.toml` and does not start with `.` is read after it, in
+  byte-wise order of file name, for example `/etc/rezolus/agent.d/*.toml`.
+  Tables merge key by key, so a drop-in with `[samplers.cpu_perf]` keeps the
+  main file's other `[samplers.*]` sections; a later file's string, number,
+  boolean or array replaces the earlier value whole. A missing directory is
+  not an error; a drop-in that cannot be read, including a symlink to a
+  missing file, is. A parse error names the file and line; a type error names
+  the key and lists the files read. At log level `info` (the default) the
+  startup log lists the files read, in order. `rezolus record --config` does
+  not read drop-ins.
+  (#1001)
 - **The viewer shows known errata on the dashboard charts they affect.** A
   section chart whose query reads a metric with a known erratum for its
   recording's agent version (the table `describe-recording` uses) carries a
@@ -970,6 +983,23 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- **The packages install `/etc/rezolus/{agent,exporter,hindsight}.toml` as
+  files that set nothing, and create empty `agent.d/`, `exporter.d/` and
+  `hindsight.d/` beside them.** The fully commented reference configs move
+  to `/usr/share/doc/rezolus/examples/`. Local settings belong in a file of
+  your own in the `.d/` directory, which the package never installs into, so
+  later upgrades stop prompting (deb) or writing `.rpmnew` files (rpm) for
+  them. On a host where the old main file was edited, this upgrade prompts
+  one last time (dpkg; rpm writes `.rpmnew` and keeps yours): keep your
+  file, then move its settings into `<mode>.d/`, for example
+  `/etc/rezolus/agent.d/50-local.toml`, and install the package's version
+  (`<mode>.toml.dpkg-dist` or `<mode>.toml.rpmnew`) as the main file. An
+  unedited file is replaced; the only value that changes from 5.x is
+  hindsight's `output`, from `/var/lib/rezolus/rezolus.rez` to
+  `/var/lib/rezolus/rezolus.dendro`. (#1001)
+- **The exporter's and hindsight's default `source` is `127.0.0.1:4241`**,
+  the value the packaged configs have always set; it was `0.0.0.0:4241`,
+  which Linux connects to as the local host. (#1001)
 - **The viewers convert a `.rez` or `.parquet` recording when they open it.**
   `rezolus view` converts a `.rez` (v1, v2 or v3), a `.parquet` or a
   `.parquet.ab.tar`, given on the command line, uploaded or loaded from a

@@ -1,3 +1,17 @@
+# Rezolus hindsight reference configuration.
+#
+# Every setting below is documented with its default. The Linux packages
+# install this file as /usr/share/doc/rezolus/examples/hindsight.toml and install
+# /etc/rezolus/hindsight.toml as a file that sets nothing (config/etc/hindsight.toml).
+#
+# Rezolus reads the config file it is given, <dir>/<stem>.toml (here
+# hindsight.toml), then each file in <dir>/<stem>.d/ whose name ends in .toml
+# and does not start with ".", in byte-wise order of file name. Tables merge
+# key by key; a later file's string, number, boolean or array replaces the
+# earlier value whole. On a packaged install, put local settings in a file of
+# your own such as /etc/rezolus/hindsight.d/50-local.toml: the package installs
+# nothing in that directory, so an upgrade never replaces or prompts over it.
+
 [general]
 # Specify the sampling interval
 interval = "1s"

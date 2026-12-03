@@ -33,8 +33,7 @@ pub fn command() -> Command {
              re-exposes the metrics in Prometheus text format for a Prometheus/VictoriaMetrics\n\
              scraper to collect.\n\n\
              Configuration is a TOML file (the only argument). It sets the agent to read from\n\
-             ([general] source, default 0.0.0.0:4241 — the shipped config sets\n\
-             127.0.0.1:4241), the address to serve `/metrics` on\n\
+             ([general] source, default 127.0.0.1:4241), the address to serve `/metrics` on\n\
              ([general] listen, default 0.0.0.0:4242), and whether to expose full histogram\n\
              buckets vs. summary percentiles ([prometheus]).\n\n\
              Set [general] interval (default 1s) to match your Prometheus scrape interval:\n\
@@ -46,7 +45,7 @@ pub fn command() -> Command {
         )
         .arg(
             clap::Arg::new("CONFIG")
-                .help("Path to the exporter TOML config (e.g. config/exporter.toml); see that file for the [general]/[prometheus] keys")
+                .help("Path to the exporter TOML config (e.g. config/exporter.toml); see that file for the [general]/[prometheus] keys; then every *.toml in <dir>/<stem>.d/ (e.g. /etc/rezolus/exporter.d/) is merged over it, in file-name order")
                 .value_parser(value_parser!(PathBuf))
                 .action(clap::ArgAction::Set)
                 .required(true)
@@ -63,6 +62,10 @@ pub fn run(config: Config) {
     let config: Arc<Config> = config.into();
 
     let _log_drain = configure_logging(config.log().level().to_tracing_level());
+    info!(
+        "config files read, in order: {}",
+        crate::common::config_files::describe(config.files())
+    );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

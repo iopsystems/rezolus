@@ -22,8 +22,8 @@ can all read from it — locally or across the network.
 Individual samplers can be enabled, disabled, or retuned in the agent config.
 
 ```bash
-# edit the agent config
-sudo editor /etc/rezolus/agent.toml
+# local settings go in a drop-in; /etc/rezolus/agent.toml sets nothing
+sudo editor /etc/rezolus/agent.d/50-local.toml
 # restart to apply
 sudo systemctl restart rezolus
 ```
@@ -39,7 +39,10 @@ Set the exporter interval to match your scrape interval: too short and summary
 metrics won't cover the gap between scrapes; too long and metrics go stale.
 
 ```bash
-sudo editor /etc/rezolus/exporter.toml
+# local settings go in a drop-in; /etc/rezolus/exporter.toml sets nothing
+sudo editor /etc/rezolus/exporter.d/50-local.toml
+# the service runs as rezolus, so the file must be readable by it
+sudo chmod 644 /etc/rezolus/exporter.d/50-local.toml
 sudo systemctl restart rezolus-exporter
 ```
 
@@ -78,7 +81,10 @@ beside `output`, where a SIGHUP capture goes, and exits with status 1.
 Hindsight is **disabled by default**. Review the config before enabling it.
 
 ```bash
-sudo editor /etc/rezolus/hindsight.toml
+# local settings go in a drop-in; /etc/rezolus/hindsight.toml sets nothing
+sudo editor /etc/rezolus/hindsight.d/50-local.toml
+# the service runs as rezolus, so the file must be readable by it
+sudo chmod 644 /etc/rezolus/hindsight.d/50-local.toml
 sudo systemctl enable rezolus-hindsight
 sudo systemctl start rezolus-hindsight
 # save the buffer to a timestamped file beside the output path

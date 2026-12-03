@@ -1,0 +1,25 @@
+# Rezolus hindsight configuration, read by the rezolus-hindsight service:
+#   rezolus hindsight /etc/rezolus/hindsight.toml
+#
+# This file sets nothing, so every setting has its default. The package owns
+# this file. Put local settings in a file of your own under
+#   /etc/rezolus/hindsight.d/
+# for example /etc/rezolus/hindsight.d/50-local.toml. The package installs nothing
+# in that directory, so an upgrade never replaces or prompts over the files
+# there.
+#
+# Rezolus reads this file, then each file in hindsight.d/ whose name ends in
+# .toml and does not start with ".", in byte-wise order of file name. Tables
+# merge key by key; a later file's value (a string, number, boolean or array)
+# replaces the earlier value whole. At log level "info" (the default) the
+# startup log lists the files read.
+#
+# The reference config, with every setting and its default documented, is
+#   /usr/share/doc/rezolus/examples/hindsight.toml
+# (left out by installs that exclude documentation) and
+#   https://github.com/iopsystems/rezolus/blob/main/config/hindsight.toml
+# (main's copy; for your installed version, replace main with its tag,
+# such as v6.0.0)
+#
+# A file you create must be readable by the user the service runs as
+# (rezolus for the exporter and hindsight), for example mode 644.

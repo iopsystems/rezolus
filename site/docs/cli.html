@@ -405,7 +405,21 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <!-- Configuration -->
 <section class="mb-16">
 <h2 class="text-xl font-bold mb-4">Configuration</h2>
-<p class="text-base text-slate-500 dark:text-slate-400 mb-8">Each mode uses a TOML config file. Examples are in the <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">config/</code> directory.</p>
+<p class="text-base text-slate-500 dark:text-slate-400 mb-4">Each mode uses a TOML config file. The reference configs, with every setting and its default documented, are in the <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">config/</code> directory; the Linux packages install them as <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">/usr/share/doc/rezolus/examples/&lt;mode&gt;.toml</code>.</p>
+
+<h3 class="text-base font-bold mb-3">Drop-in directories</h3>
+<p class="text-base text-slate-500 dark:text-slate-400 mb-4">For a config file <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">&lt;dir&gt;/&lt;stem&gt;.toml</code>, the agent, the exporter and hindsight also read every file in <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">&lt;dir&gt;/&lt;stem&gt;.d/</code> whose name ends in <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">.toml</code> and does not start with <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">.</code>. They are read after the main file, in byte-wise order of file name. Tables merge key by key, so a drop-in that sets <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">[samplers.cpu_perf]</code> keeps the main file's other <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">[samplers.*]</code> sections and the section's other keys. A later file's string, number, boolean or array replaces the earlier value whole. A missing directory is not an error; a drop-in that cannot be read, including a symlink to a missing file, is. A parse error names the file and line; a type error names the key and lists the files read. At log level <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">info</code> (the default) the startup log lists the files read, in order. A file you create must be readable by the user the service runs as (<code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">rezolus</code> for the exporter and hindsight). <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">rezolus record --config</code> does not read drop-ins.</p>
+<p class="text-base text-slate-500 dark:text-slate-400 mb-4">The packages install <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">/etc/rezolus/agent.toml</code>, <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">exporter.toml</code> and <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">hindsight.toml</code> as files that set nothing, and create <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">agent.d/</code>, <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">exporter.d/</code> and <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">hindsight.d/</code> empty. Put local settings in a file of your own in the directory, for example:</p>
+<div class="bg-slate-900 text-slate-300 rounded-xl overflow-hidden mb-4">
+<div class="flex items-center px-4 py-2 bg-slate-800">
+<span class="text-xs font-mono opacity-50 uppercase tracking-widest">/etc/rezolus/agent.d/50-local.toml</span>
+</div>
+<div class="p-5 font-mono text-base leading-7">
+<div><span class="text-purple-400">[samplers.cpu_perf]</span></div>
+<div><span class="text-blue-400">enabled</span> = <span class="text-amber-400">false</span></div>
+</div>
+</div>
+<p class="text-base text-slate-500 dark:text-slate-400 mb-8">then restart the service (<code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">sudo systemctl restart rezolus</code>). The packages install no file in the <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">.d</code> directories, so an upgrade never replaces, prompts over, or writes <code class="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-sm">.rpmnew</code> files beside the files there.</p>
 
 <!-- Agent Config -->
 <h3 class="text-base font-bold mb-3">Agent</h3>
@@ -443,9 +457,9 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <div class="p-5 font-mono text-base leading-7">
 <div><span class="text-purple-400">[general]</span></div>
 <div><span class="text-blue-400">listen</span> = <span class="text-green-400">"0.0.0.0:4242"</span></div>
-<div><span class="text-blue-400">source</span> = <span class="text-green-400">"http://127.0.0.1:4241"</span></div>
+<div><span class="text-blue-400">source</span> = <span class="text-green-400">"127.0.0.1:4241"</span></div>
 <div class="mt-3"><span class="text-purple-400">[prometheus]</span></div>
-<div><span class="text-blue-400">histogram</span> = <span class="text-green-400">"summary"</span>  <span class="text-slate-600"># summary | histogram</span></div>
+<div><span class="text-blue-400">histograms</span> = <span class="text-amber-400">false</span>  <span class="text-slate-600"># true exposes every histogram bucket</span></div>
 </div>
 </div>
 
@@ -459,7 +473,7 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <div><span class="text-purple-400">[general]</span></div>
 <div><span class="text-blue-400">interval</span> = <span class="text-green-400">"1s"</span></div>
 <div><span class="text-blue-400">duration</span> = <span class="text-green-400">"1h"</span></div>
-<div><span class="text-blue-400">source</span> = <span class="text-green-400">"http://127.0.0.1:4241"</span></div>
+<div><span class="text-blue-400">source</span> = <span class="text-green-400">"127.0.0.1:4241"</span></div>
 <div><span class="text-blue-400">output</span> = <span class="text-green-400">"/var/lib/rezolus/hindsight.dendro"</span></div>
 <div><span class="text-blue-400">listen</span> = <span class="text-green-400">"0.0.0.0:4242"</span>  <span class="text-slate-600"># optional HTTP API</span></div>
 </div>

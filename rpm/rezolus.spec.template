@@ -52,13 +52,24 @@ exit 0
 %install
 mkdir -p %{buildroot}/usr/bin
 mkdir -p %{buildroot}/etc/rezolus
+mkdir -p %{buildroot}/etc/rezolus/agent.d
+mkdir -p %{buildroot}/etc/rezolus/exporter.d
+mkdir -p %{buildroot}/etc/rezolus/hindsight.d
+mkdir -p %{buildroot}/usr/share/doc/rezolus/examples
 mkdir -p %{buildroot}/usr/lib/systemd/system
 mkdir -p %{buildroot}/usr/share/rezolus
 
 install -m 755 %{_sourcedir}/target/release/rezolus %{buildroot}/usr/bin/
-install -m 644 %{_sourcedir}/config/agent.toml %{buildroot}/etc/rezolus/
-install -m 644 %{_sourcedir}/config/exporter.toml %{buildroot}/etc/rezolus/
-install -m 644 %{_sourcedir}/config/hindsight.toml %{buildroot}/etc/rezolus/
+# /etc/rezolus/<mode>.toml sets nothing; local settings go in <mode>.d/,
+# which the package creates empty and never installs a file into, so an
+# upgrade writes no .rpmnew files beside them. The reference configs are
+# documentation.
+install -m 644 %{_sourcedir}/config/etc/agent.toml %{buildroot}/etc/rezolus/
+install -m 644 %{_sourcedir}/config/etc/exporter.toml %{buildroot}/etc/rezolus/
+install -m 644 %{_sourcedir}/config/etc/hindsight.toml %{buildroot}/etc/rezolus/
+install -m 644 %{_sourcedir}/config/agent.toml %{buildroot}/usr/share/doc/rezolus/examples/
+install -m 644 %{_sourcedir}/config/exporter.toml %{buildroot}/usr/share/doc/rezolus/examples/
+install -m 644 %{_sourcedir}/config/hindsight.toml %{buildroot}/usr/share/doc/rezolus/examples/
 install -m 644 %{_sourcedir}/debian/rezolus.rezolus.service %{buildroot}/usr/lib/systemd/system/rezolus.service
 install -m 644 %{_sourcedir}/debian/rezolus.rezolus-exporter.service %{buildroot}/usr/lib/systemd/system/rezolus-exporter.service
 install -m 644 %{_sourcedir}/debian/rezolus.rezolus-hindsight.service %{buildroot}/usr/lib/systemd/system/rezolus-hindsight.service
@@ -68,6 +79,14 @@ install -m 644 %{_sourcedir}/debian/rezolus.rezolus-hindsight.service %{buildroo
 %config(noreplace) %attr(644, root, root) /etc/rezolus/agent.toml
 %config(noreplace) %attr(644, root, root) /etc/rezolus/exporter.toml
 %config(noreplace) %attr(644, root, root) /etc/rezolus/hindsight.toml
+%dir %attr(755, root, root) /etc/rezolus/agent.d
+%dir %attr(755, root, root) /etc/rezolus/exporter.d
+%dir %attr(755, root, root) /etc/rezolus/hindsight.d
+%dir %attr(755, root, root) /usr/share/doc/rezolus
+%dir %attr(755, root, root) /usr/share/doc/rezolus/examples
+%doc %attr(644, root, root) /usr/share/doc/rezolus/examples/agent.toml
+%doc %attr(644, root, root) /usr/share/doc/rezolus/examples/exporter.toml
+%doc %attr(644, root, root) /usr/share/doc/rezolus/examples/hindsight.toml
 %attr(644, root, root) /usr/lib/systemd/system/rezolus.service
 %attr(644, root, root) /usr/lib/systemd/system/rezolus-exporter.service
 %attr(644, root, root) /usr/lib/systemd/system/rezolus-hindsight.service

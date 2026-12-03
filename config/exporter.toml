@@ -1,4 +1,23 @@
+# Rezolus exporter reference configuration.
+#
+# Every setting below is documented with its default. The Linux packages
+# install this file as /usr/share/doc/rezolus/examples/exporter.toml and install
+# /etc/rezolus/exporter.toml as a file that sets nothing (config/etc/exporter.toml).
+#
+# Rezolus reads the config file it is given, <dir>/<stem>.toml (here
+# exporter.toml), then each file in <dir>/<stem>.d/ whose name ends in .toml
+# and does not start with ".", in byte-wise order of file name. Tables merge
+# key by key; a later file's string, number, boolean or array replaces the
+# earlier value whole. On a packaged install, put local settings in a file of
+# your own such as /etc/rezolus/exporter.d/50-local.toml: the package installs
+# nothing in that directory, so an upgrade never replaces or prompts over it.
+
 [general]
+# How often the exporter reads the agent, as a duration such as "1s" or
+# "500ms". Set it to the Prometheus scrape interval: the summary percentiles
+# are computed over this interval.
+# interval = "1s"
+
 # Specify the listen address for the Rezolus Exporter
 listen = "0.0.0.0:4242"
 
