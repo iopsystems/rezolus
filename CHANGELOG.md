@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+### Fixed
+
+- **PromQL `=~` and `!~` match a regular expression anchored at both ends.**
+  The query engine (metriken-query 0.33.6 and earlier) split the pattern on
+  `|` and compared each part with the label value literally, so in
+  `rezolus mcp query` and the viewer's query explorer
+  `cgroup_cpu_usage{name=~".*ssh.service"}` answered "Metric not found" and
+  `name!~"/system\\.slice/.*"` excluded nothing. Releases through 5.33.1 have
+  this. metriken-query is now 0.33.7. A query that relied on the old
+  comparison changes meaning: a `=` or `!=` value is compared whole, so
+  `{name="a|b"}`, which matched `a` or `b`, now matches only the value `a|b`
+  (use `name=~"a|b"`), and a `=~` or `!~` pattern of names containing `.` or
+  `+` is now read as a regex. The Cgroups section escapes each selected cgroup
+  name as a regex, so names containing `.` or a systemd `\x2d` still select
+  exactly that cgroup. (#1745)
+
 ## [5.33.1] - 2026-12-01
 
 ### Fixed
