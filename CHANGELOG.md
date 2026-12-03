@@ -364,6 +364,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A log y-axis no longer collapses when a series holds 0.** On a
+  percentile chart with a log y-axis, a value of 0 or less is drawn at the
+  decade floor of the smallest positive value, as a red dot whose tooltip
+  gives the true value, instead of pulling the axis down to 1–10; null, NaN
+  and -Infinity stay gaps, and a chart with no positive value shows a
+  notice. Zoomed log line and multi-series charts no longer let a
+  value of 0 or less set the axis minimum. Linear charts are unchanged.
+  (metriken-charts 0.1.7)
+
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built
@@ -1000,53 +1009,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - **The exporter's and hindsight's default `source` is `127.0.0.1:4241`**,
   the value the packaged configs have always set; it was `0.0.0.0:4241`,
   which Linux connects to as the local host. (#1001)
-- **The viewers convert a `.rez` or `.parquet` recording when they open it.**
-  `rezolus view` converts a `.rez` (v1, v2 or v3), a `.parquet` or a
-  `.parquet.ab.tar`, given on the command line, uploaded or loaded from a
-  URL, to a temporary `.dendro` with `recording upgrade`'s converter, and
-  removes it when the viewer exits (ctrl-c, SIGTERM, an error exit, a
-  panic, the TUI quitting). The static-site viewer converts a `.rez` or a single-source
-  `.parquet` of up to 640 MiB in the browser and shows a notice saying so;
-  Save as Report then writes a `.dendro`. Converting a v3 `.rez` in the
-  browser peaked at 4.5 to 5.2 times the file's size on files of 36 to
-  667 MiB (measured in node; other browsers were not measured), against
-  wasm32's 4 GiB, so a larger file is refused with
-  `rezolus recording upgrade FILE` before it is read, as are a combined 5.x
-  parquet file and a `.parquet.ab.tar`. Save as Report in the browser refuses an
-  archive over 400 MiB, converted or not. The upload picker offers `.rez` and `.parquet`
-  files. `mcp` and the `recording` tools still refuse these formats with
-  the upgrade command.
-- **An archive holds one source per uuid** (dendro 0.8, metriken-storage
-  0.14, metriken-query 0.52, metriken-exposition 0.28, metriken-recorder
-  0.16). A copy of a source the output already holds is kept under a fresh
-  uuid, with the first uuid of its chain of copies as its origin, and reads
-  as a copy of that source (dendro 0.8.3, metriken-storage 0.14.2). So two
-  copies of one recording (a file and a snapshot of it, or two snapshots or
-  hindsight dumps of one buffer) combine into one recording, gaps and
-  overlap included, which takes each metadata key (KPIs, systeminfo) from
-  the first input that holds it, except events, which are both inputs' (an
-  event with one id once, from the first input). A note names which of the
-  KPIs and systeminfo were edited differently and the input each is taken
-  from. With `--ab` each copy becomes its own arm, which is how to compare
-  two annotations of one recording. Save as Report saves a comparison of
-  two such files. One file given twice to `recording combine` is
-  refused. An archive a build before 6.0.0-alpha.169 wrote with two sources
-  under one uuid (a recording combined with a copy of it) reads as one
-  recording, and `recording snapshot`, `filter`, an edit into a new file,
-  `upgrade -o`, `combine` and Save as Report copy it the same way.
-- **Writing to an archive leaves an empty `<archive>-lock` file beside it**:
-  `record`, `recording upgrade` of a `.dendro` in place, and an in-place
-  `recording annotate`, `check --annotate` or MCP edit (`add_event`,
-  `remove_events`, `run_checks` with `annotate=true`). dendro takes an
-  advisory lock on that file so that two processes cannot write one archive;
-  the second is refused. The file holds no data, a copy does not need it, and
-  nothing removes it.
-- **A `drivehealth` or `memory_cgroup` read that finishes a full interval
-  or more after its dispatch is followed by an idle interval with no read.**
-  Otherwise the next read is due one interval after the previous dispatch.
-  `drivehealth`, `memory_cgroup` and the Linux `hw_sensors` sampler use the
-  same admission code (`BlockingWorker`, `src/agent/samplers/blocking.rs`) for
-  cadence, overlap and cancellation; each sampler has its own worker. (#1542)
+- **Chart tooltips list their rows by value, largest first.** Since
+  metriken-charts 0.1.6, tooltip rows are sorted by value instead of by
+  series name. Pinned series stay on top, rows with no value go last, and
+  ties keep name order. Per-CPU rows are no longer in CPU order, and in
+  compare mode the baseline and experiment rows swap where their values
+  cross. (metriken-charts 0.1.6)
 
 - **Every sampler that reads on a blocking worker admits a scrape arriving up
   to 50ms early**, as `gpu_intel_pmu`, `gpu_amd_sysfs` and `network_efa`
