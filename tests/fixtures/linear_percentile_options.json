@@ -1,0 +1,1189 @@
+{
+ "band": {
+  "grid": {
+   "left": 60,
+   "right": "17",
+   "top": "71",
+   "bottom": "24",
+   "containLabel": true
+  },
+  "xAxis": {
+   "type": "time",
+   "min": "dataMin",
+   "max": "dataMax",
+   "splitNumber": 5,
+   "axisLine": {
+    "show": false
+   },
+   "axisTick": {
+    "show": false
+   },
+   "axisLabel": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 10,
+    "formatter": {
+     "year": "{yyyy}",
+     "month": "{MMM}",
+     "day": "{d}",
+     "hour": "{HH}:{mm}",
+     "minute": "{HH}:{mm}",
+     "second": "{HH}:{mm}:{ss}",
+     "millisecond": "{hh}:{mm}:{ss}.{SSS}",
+     "none": "{hh}:{mm}:{ss}.{SSS}"
+    },
+    "showMaxLabel": false,
+    "hideOverlap": true
+   },
+   "splitLine": {
+    "show": true,
+    "lineStyle": {
+     "color": "",
+     "type": "dashed"
+    }
+   }
+  },
+  "tooltip": {
+   "trigger": "axis",
+   "confine": true,
+   "axisPointer": {
+    "type": "line",
+    "snap": true,
+    "animation": false,
+    "lineStyle": {
+     "color": "",
+     "opacity": 0.6,
+     "width": 1
+    },
+    "label": {
+     "backgroundColor": "",
+     "borderColor": "",
+     "color": "",
+     "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+     "fontSize": 10
+    }
+   },
+   "textStyle": {
+    "color": "",
+    "fontFamily": "\"Inter\", -apple-system, sans-serif",
+    "fontSize": 12
+   },
+   "backgroundColor": "",
+   "borderColor": "",
+   "borderWidth": 1,
+   "padding": [
+    12,
+    14
+   ],
+   "extraCssText": "background-color:  !important; box-shadow: 0 8px 24px ; border-radius: 8px;",
+   "formatter": "[function]"
+  },
+  "toolbox": {
+   "orient": "vertical",
+   "itemSize": 13,
+   "top": 15,
+   "right": -6,
+   "feature": {
+    "dataZoom": {
+     "yAxisIndex": "none",
+     "brushStyle": {
+      "color": "rgba(210, 219, 238, 0.2)"
+     },
+     "icon": {
+      "zoom": "path://",
+      "back": "path://"
+     }
+    }
+   }
+  },
+  "textStyle": {
+   "color": "",
+   "fontFamily": "\"Inter\", -apple-system, sans-serif"
+  },
+  "darkMode": true,
+  "backgroundColor": "transparent",
+  "color": [
+   "#1f77b4",
+   "#ff7f0e",
+   "#2ca02c",
+   "#d62728",
+   "#9467bd",
+   "#8c564b",
+   "#e377c2",
+   "#7f7f7f",
+   "#bcbd22",
+   "#17becf"
+  ],
+  "dataZoom": [
+   {
+    "type": "slider",
+    "show": false,
+    "xAxisIndex": 0,
+    "minSpan": 71.42857142857143,
+    "filterMode": "none"
+   }
+  ],
+  "yAxis": {
+   "type": "value",
+   "logBase": 10,
+   "scale": true,
+   "min": null,
+   "max": null,
+   "axisLine": {
+    "show": false
+   },
+   "axisTick": {
+    "show": false
+   },
+   "axisLabel": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 10,
+    "margin": 12,
+    "formatter": "[function]"
+   },
+   "splitLine": {
+    "lineStyle": {
+     "color": "",
+     "type": "dashed"
+    }
+   }
+  },
+  "legend": {
+   "show": true,
+   "right": "16",
+   "top": "42",
+   "icon": "circle",
+   "itemWidth": 8,
+   "itemHeight": 8,
+   "itemGap": 0,
+   "formatter": "[function]",
+   "textStyle": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 11,
+    "width": 56,
+    "borderColor": "transparent",
+    "borderWidth": 1,
+    "borderRadius": 3,
+    "padding": [
+     2,
+     4
+    ]
+   },
+   "data": [
+    {
+     "name": "p50",
+     "itemStyle": {
+      "borderColor": "transparent",
+      "borderWidth": 2
+     },
+     "textStyle": {
+      "color": "",
+      "backgroundColor": "transparent",
+      "borderColor": "transparent",
+      "borderWidth": 1,
+      "borderRadius": 3,
+      "padding": [
+       2,
+       4
+      ],
+      "width": 56
+     }
+    },
+    {
+     "name": "p99",
+     "itemStyle": {
+      "borderColor": "transparent",
+      "borderWidth": 2
+     },
+     "textStyle": {
+      "color": "",
+      "backgroundColor": "transparent",
+      "borderColor": "transparent",
+      "borderWidth": 1,
+      "borderRadius": 3,
+      "padding": [
+       2,
+       4
+      ],
+      "width": 56
+     }
+    }
+   ]
+  },
+  "series": [
+   {
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      0
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      0
+     ]
+    ],
+    "stack": "pct0 outer",
+    "symbol": "none",
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "lineStyle": {
+     "opacity": 0
+    },
+    "z": 5
+   },
+   {
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      10
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      14
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      6
+     ]
+    ],
+    "stack": "pct0 outer",
+    "symbol": "none",
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "lineStyle": {
+     "opacity": 0
+    },
+    "areaStyle": {
+     "color": "",
+     "opacity": 0.28
+    },
+    "z": 5
+   },
+   {
+    "name": "p50",
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      5
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      7
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      3
+     ]
+    ],
+    "symbol": "none",
+    "lineStyle": {
+     "color": "",
+     "width": 1.5
+    },
+    "itemStyle": {
+     "color": ""
+    },
+    "emphasis": {
+     "focus": "series"
+    },
+    "connectNulls": false,
+    "z": 7
+   },
+   {
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      0
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      0
+     ]
+    ],
+    "stack": "pct1 outer",
+    "symbol": "none",
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "lineStyle": {
+     "opacity": 0
+    },
+    "z": 1
+   },
+   {
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      20
+     ],
+     [
+      1700000001000,
+      24
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      28
+     ],
+     [
+      1700000004000,
+      30
+     ],
+     [
+      1700000005000,
+      22
+     ],
+     [
+      1700000006000,
+      26
+     ],
+     [
+      1700000007000,
+      24
+     ]
+    ],
+    "stack": "pct1 outer",
+    "symbol": "none",
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "lineStyle": {
+     "opacity": 0
+    },
+    "areaStyle": {
+     "color": "",
+     "opacity": 0.28
+    },
+    "z": 1
+   },
+   {
+    "name": "p99",
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      10
+     ],
+     [
+      1700000001000,
+      12
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      14
+     ],
+     [
+      1700000004000,
+      15
+     ],
+     [
+      1700000005000,
+      11
+     ],
+     [
+      1700000006000,
+      13
+     ],
+     [
+      1700000007000,
+      12
+     ]
+    ],
+    "symbol": "none",
+    "lineStyle": {
+     "color": "",
+     "width": 1.5
+    },
+    "itemStyle": {
+     "color": ""
+    },
+    "emphasis": {
+     "focus": "series"
+    },
+    "connectNulls": false,
+    "z": 3
+   }
+  ]
+ },
+ "scatter": {
+  "grid": {
+   "left": 60,
+   "right": "17",
+   "top": "71",
+   "bottom": "24",
+   "containLabel": false
+  },
+  "xAxis": {
+   "type": "time",
+   "min": "dataMin",
+   "max": "dataMax",
+   "splitNumber": 5,
+   "axisLine": {
+    "show": false
+   },
+   "axisTick": {
+    "show": false
+   },
+   "axisLabel": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 10,
+    "formatter": {
+     "year": "{yyyy}",
+     "month": "{MMM}",
+     "day": "{d}",
+     "hour": "{HH}:{mm}",
+     "minute": "{HH}:{mm}",
+     "second": "{HH}:{mm}:{ss}",
+     "millisecond": "{hh}:{mm}:{ss}.{SSS}",
+     "none": "{hh}:{mm}:{ss}.{SSS}"
+    },
+    "showMaxLabel": false,
+    "hideOverlap": true
+   },
+   "splitLine": {
+    "show": true,
+    "lineStyle": {
+     "color": "",
+     "type": "dashed"
+    }
+   }
+  },
+  "tooltip": {
+   "trigger": "axis",
+   "confine": true,
+   "axisPointer": {
+    "type": "line",
+    "snap": true,
+    "animation": false,
+    "lineStyle": {
+     "color": "",
+     "opacity": 0.6,
+     "width": 1
+    },
+    "label": {
+     "backgroundColor": "",
+     "borderColor": "",
+     "color": "",
+     "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+     "fontSize": 10
+    }
+   },
+   "textStyle": {
+    "color": "",
+    "fontFamily": "\"Inter\", -apple-system, sans-serif",
+    "fontSize": 12
+   },
+   "backgroundColor": "",
+   "borderColor": "",
+   "borderWidth": 1,
+   "padding": [
+    12,
+    14
+   ],
+   "extraCssText": "background-color:  !important; box-shadow: 0 8px 24px ; border-radius: 8px;",
+   "formatter": "[function]"
+  },
+  "toolbox": {
+   "orient": "vertical",
+   "itemSize": 13,
+   "top": 15,
+   "right": -6,
+   "feature": {
+    "dataZoom": {
+     "yAxisIndex": "none",
+     "brushStyle": {
+      "color": "rgba(210, 219, 238, 0.2)"
+     },
+     "icon": {
+      "zoom": "path://",
+      "back": "path://"
+     }
+    }
+   }
+  },
+  "textStyle": {
+   "color": "",
+   "fontFamily": "\"Inter\", -apple-system, sans-serif"
+  },
+  "darkMode": true,
+  "backgroundColor": "transparent",
+  "color": [
+   "",
+   "",
+   "",
+   "",
+   ""
+  ],
+  "legend": {
+   "show": true,
+   "right": "0",
+   "top": "42",
+   "icon": "circle",
+   "itemWidth": 8,
+   "itemHeight": 8,
+   "itemGap": 0,
+   "formatter": "[function]",
+   "textStyle": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 11,
+    "width": 56,
+    "borderColor": "transparent",
+    "borderWidth": 1,
+    "borderRadius": 3,
+    "padding": [
+     2,
+     4
+    ]
+   },
+   "data": [
+    {
+     "name": "p50",
+     "itemStyle": {
+      "borderColor": "transparent",
+      "borderWidth": 2
+     },
+     "textStyle": {
+      "color": "",
+      "backgroundColor": "transparent",
+      "borderColor": "transparent",
+      "borderWidth": 1,
+      "borderRadius": 3,
+      "padding": [
+       2,
+       4
+      ],
+      "width": 56
+     }
+    },
+    {
+     "name": "p99",
+     "itemStyle": {
+      "borderColor": "transparent",
+      "borderWidth": 2
+     },
+     "textStyle": {
+      "color": "",
+      "backgroundColor": "transparent",
+      "borderColor": "transparent",
+      "borderWidth": 1,
+      "borderRadius": 3,
+      "padding": [
+       2,
+       4
+      ],
+      "width": 56
+     }
+    }
+   ],
+   "tooltip": {
+    "show": true,
+    "formatter": "[function]"
+   }
+  },
+  "dataZoom": [
+   {
+    "type": "slider",
+    "show": false,
+    "xAxisIndex": 0,
+    "minSpan": 71.42857142857143,
+    "filterMode": "none"
+   }
+  ],
+  "yAxis": {
+   "type": "value",
+   "logBase": 10,
+   "scale": true,
+   "min": null,
+   "max": null,
+   "axisLine": {
+    "show": false
+   },
+   "axisTick": {
+    "show": false
+   },
+   "axisLabel": {
+    "color": "",
+    "fontFamily": "\"JetBrains Mono\", \"SF Mono\", monospace",
+    "fontSize": 10,
+    "margin": 12,
+    "formatter": "[function]"
+   },
+   "splitLine": {
+    "lineStyle": {
+     "color": "",
+     "type": "dashed"
+    }
+   }
+  },
+  "series": [
+   {
+    "name": "p50",
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      0,
+      null
+     ],
+     [
+      1700000001000,
+      0,
+      null
+     ],
+     [
+      1700000002000,
+      5,
+      null
+     ],
+     [
+      1700000003000,
+      0,
+      null
+     ],
+     [
+      1700000004000,
+      7,
+      null
+     ],
+     [
+      1700000005000,
+      0,
+      null
+     ],
+     [
+      1700000006000,
+      0,
+      null
+     ],
+     [
+      1700000007000,
+      3,
+      null
+     ]
+    ],
+    "showSymbol": false,
+    "lineStyle": {
+     "color": "",
+     "width": 1.5,
+     "opacity": 0.4
+    },
+    "itemStyle": {
+     "color": ""
+    },
+    "tooltip": {
+     "show": false
+    },
+    "z": 4,
+    "animation": false
+   },
+   {
+    "name": "p50",
+    "type": "scatter",
+    "data": [
+     [
+      1700000000000,
+      0,
+      null
+     ],
+     [
+      1700000001000,
+      0,
+      null
+     ],
+     [
+      1700000002000,
+      5,
+      null
+     ],
+     [
+      1700000003000,
+      0,
+      null
+     ],
+     [
+      1700000004000,
+      7,
+      null
+     ],
+     [
+      1700000005000,
+      0,
+      null
+     ],
+     [
+      1700000006000,
+      0,
+      null
+     ],
+     [
+      1700000007000,
+      3,
+      null
+     ]
+    ],
+    "symbolSize": 3,
+    "itemStyle": {
+     "color": ""
+    },
+    "z": 5,
+    "emphasis": {
+     "focus": "series",
+     "scale": false,
+     "itemStyle": {
+      "shadowBlur": 0,
+      "shadowColor": "transparent",
+      "borderWidth": 0
+     }
+    }
+   },
+   {
+    "name": "p99",
+    "type": "line",
+    "data": [
+     [
+      1700000000000,
+      10,
+      null
+     ],
+     [
+      1700000001000,
+      12,
+      null
+     ],
+     [
+      1700000002000,
+      0,
+      null
+     ],
+     [
+      1700000003000,
+      14,
+      null
+     ],
+     [
+      1700000004000,
+      15,
+      null
+     ],
+     [
+      1700000005000,
+      11,
+      null
+     ],
+     [
+      1700000006000,
+      13,
+      null
+     ],
+     [
+      1700000007000,
+      12,
+      null
+     ]
+    ],
+    "showSymbol": false,
+    "lineStyle": {
+     "color": "",
+     "width": 1.5,
+     "opacity": 0.4
+    },
+    "itemStyle": {
+     "color": ""
+    },
+    "tooltip": {
+     "show": false
+    },
+    "z": 2,
+    "animation": false
+   },
+   {
+    "name": "p99",
+    "type": "scatter",
+    "data": [
+     [
+      1700000000000,
+      10,
+      null
+     ],
+     [
+      1700000001000,
+      12,
+      null
+     ],
+     [
+      1700000002000,
+      0,
+      null
+     ],
+     [
+      1700000003000,
+      14,
+      null
+     ],
+     [
+      1700000004000,
+      15,
+      null
+     ],
+     [
+      1700000005000,
+      11,
+      null
+     ],
+     [
+      1700000006000,
+      13,
+      null
+     ],
+     [
+      1700000007000,
+      12,
+      null
+     ]
+    ],
+    "symbolSize": 3,
+    "itemStyle": {
+     "color": ""
+    },
+    "z": 3,
+    "emphasis": {
+     "focus": "series",
+     "scale": false,
+     "itemStyle": {
+      "shadowBlur": 0,
+      "shadowColor": "transparent",
+      "borderWidth": 0
+     }
+    }
+   },
+   {
+    "type": "line",
+    "name": "p50",
+    "stack": "band-0",
+    "showSymbol": false,
+    "symbol": "none",
+    "lineStyle": {
+     "opacity": 0
+    },
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "connectNulls": false,
+    "animationDuration": 0,
+    "z": 1,
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      4.5
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      6.3
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      2.7
+     ]
+    ],
+    "areaStyle": {
+     "opacity": 0
+    }
+   },
+   {
+    "type": "line",
+    "name": "p50",
+    "stack": "band-0",
+    "showSymbol": false,
+    "symbol": "none",
+    "lineStyle": {
+     "opacity": 0
+    },
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "connectNulls": false,
+    "animationDuration": 0,
+    "z": 1,
+    "data": [
+     [
+      1700000000000,
+      0
+     ],
+     [
+      1700000001000,
+      0
+     ],
+     [
+      1700000002000,
+      1
+     ],
+     [
+      1700000003000,
+      0
+     ],
+     [
+      1700000004000,
+      1.4000000000000012
+     ],
+     [
+      1700000005000,
+      0
+     ],
+     [
+      1700000006000,
+      0
+     ],
+     [
+      1700000007000,
+      0.6000000000000001
+     ]
+    ],
+    "areaStyle": {
+     "color": "",
+     "opacity": 0.18
+    }
+   },
+   {
+    "type": "line",
+    "name": "p99",
+    "stack": "band-1",
+    "showSymbol": false,
+    "symbol": "none",
+    "lineStyle": {
+     "opacity": 0
+    },
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "connectNulls": false,
+    "animationDuration": 0,
+    "z": 1,
+    "data": [
+     [
+      1700000000000,
+      9
+     ],
+     [
+      1700000001000,
+      10.8
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      12.6
+     ],
+     [
+      1700000004000,
+      13.5
+     ],
+     [
+      1700000005000,
+      9.9
+     ],
+     [
+      1700000006000,
+      11.700000000000001
+     ],
+     [
+      1700000007000,
+      10.8
+     ]
+    ],
+    "areaStyle": {
+     "opacity": 0
+    }
+   },
+   {
+    "type": "line",
+    "name": "p99",
+    "stack": "band-1",
+    "showSymbol": false,
+    "symbol": "none",
+    "lineStyle": {
+     "opacity": 0
+    },
+    "silent": true,
+    "tooltip": {
+     "show": false
+    },
+    "connectNulls": false,
+    "animationDuration": 0,
+    "z": 1,
+    "data": [
+     [
+      1700000000000,
+      2
+     ],
+     [
+      1700000001000,
+      2.4000000000000004
+     ],
+     [
+      1700000002000,
+      0
+     ],
+     [
+      1700000003000,
+      2.8000000000000025
+     ],
+     [
+      1700000004000,
+      3
+     ],
+     [
+      1700000005000,
+      2.200000000000001
+     ],
+     [
+      1700000006000,
+      2.5999999999999996
+     ],
+     [
+      1700000007000,
+      2.4000000000000004
+     ]
+    ],
+    "areaStyle": {
+     "color": "",
+     "opacity": 0.18
+    }
+   }
+  ]
+ }
+}

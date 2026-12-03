@@ -9,6 +9,15 @@
   through `rate()` or `irate()`. A bare selector still reads gauges.
   (metriken-query 0.33.3)
 
+- **A chart tooltip lists its rows by value, largest first.** Pinned rows
+  still come first, and the order applies within the pinned and unpinned
+  groups. A row clamped to the chart's range sorts by its raw value, rows with
+  no value (`null`, `NaN`) go last, and rows with equal values keep the
+  earlier name order. Per-CPU (`id=`) rows were listed in id order and now
+  sort by value like the rest, and compare-mode rows (baseline, experiment)
+  change places where their values cross. Backported from 6.0 (#1783) in
+  #1788.
+
 ### Fixed
 
 - **PromQL `=~` and `!~` match a regular expression anchored at both ends.**
@@ -36,6 +45,18 @@
   sample at that time, so a `rate()` or `irate()` chart or
   `rezolus mcp query` result lost its last point. Releases through 5.33.1
   have this. (metriken-query 0.33.5)
+
+- **A percentile chart on a log y-axis draws a value of 0 at the bottom of
+  the axis.** A 0 has no position on a log axis, so releases 5.30.0 through
+  5.33.1 left such a point out, and a chart whose values were all 0 drew an
+  empty axis from 1 to 10. The axis now starts at the power of ten at or below
+  the smallest positive value, a value of 0 or less is drawn there as a red
+  out-of-range point whose tooltip gives the true value, and a chart with no
+  positive value shows a notice in place of the axis. `null` and `NaN` are
+  still not drawn. When a log-axis chart is zoomed, a value of 0 or less no
+  longer sets the axis minimum. Linear-axis charts are unchanged. In compare
+  mode each percentile is drawn as its own line chart, which still leaves a 0
+  out. Backported from 6.0 (#1783) in #1788.
 
 ## [5.33.1] - 2026-12-01
 

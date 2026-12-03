@@ -146,6 +146,12 @@ export function buildBoxplotSeries(s, opts = {}) {
         // apart, as a caller's own lines do (insertGapNulls). Unset, they
         // span every gap.
         gapInterval = null,
+        // Per-point true values of median points the caller moved to draw
+        // them (null/undefined where it did not), such as a 0 drawn at a log
+        // axis floor. Such a point carries the true value as value[2], the
+        // clamped convention the tooltip reads, and a dot in `clampedColor`.
+        medianRaw = null,
+        clampedColor = '#f85149',
     } = opts;
     const gaps = (data) => (gapInterval > 0 ? insertGapNulls(data, gapInterval) : data);
 
@@ -242,6 +248,20 @@ export function buildBoxplotSeries(s, opts = {}) {
                 if (isStranded(interp, i, median.length)) {
                     median[i] = { value: median[i], symbol: 'circle', symbolSize: 4 };
                 }
+            }
+        }
+        if (medianRaw) {
+            for (let i = 0; i < median.length; i++) {
+                const raw = medianRaw[i];
+                if (raw == null) continue;
+                const point = Array.isArray(median[i]) ? median[i] : median[i].value;
+                if (point[1] == null) continue;
+                median[i] = {
+                    value: [point[0], point[1], raw],
+                    symbol: 'circle',
+                    symbolSize: 3,
+                    itemStyle: { color: clampedColor },
+                };
             }
         }
         out.push({

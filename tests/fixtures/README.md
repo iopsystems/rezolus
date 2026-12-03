@@ -74,3 +74,15 @@ separated from the bytes it guards, which is the same failure the warning is
 about. That is why the warning is duplicated into the JSON's own `_comment`
 field, so a raw fetch carries it too. If you genuinely must vendor, copy that
 field along with the bytes.
+
+## `linear_percentile_options.json`
+
+The ECharts options `configureScatterChart` (`src/viewer/assets/lib/charts/scatter.js`)
+built for a linear-axis percentile chart, decimated (band) and native-resolution
+(dots), before the log-axis change ported from metriken-charts 0.1.7. The inputs
+are `linearBand()` and `linearScatter()` in `tests/support/percentile_option.mjs`.
+`tests/log_axis_zero.test.mjs` asserts that the current code builds the same
+options, so the log-axis change leaves linear charts alone. To regenerate it,
+import that support module and `scatter.js` at 754d8371 (`git archive 754d8371
+src/viewer/assets/lib`), and write
+`{ band, scatter }`, each `serialise(capturedOption(configureScatterChart, ...).option)`.

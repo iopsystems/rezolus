@@ -100,6 +100,16 @@ export function getTooltipFormatter(valueFormatter, pinnedSet, chart, style) {
                 if (!aPinned && bPinned) return 1;
             }
 
+            // Largest value first, using the raw value (value[2]) when a row
+            // has one; rows with no value go last.
+            const aVal = a.value[2] != null ? a.value[2] : a.value[1];
+            const bVal = b.value[2] != null ? b.value[2] : b.value[1];
+            const aNone = aVal == null || Number.isNaN(aVal);
+            const bNone = bVal == null || Number.isNaN(bVal);
+            if (aNone !== bNone) return aNone ? 1 : -1;
+            if (!aNone && aVal !== bVal) return aVal > bVal ? -1 : 1;
+
+            // Ties keep name order.
             const aHasId = aName.startsWith('id=');
             const bHasId = bName.startsWith('id=');
 

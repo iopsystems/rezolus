@@ -880,6 +880,9 @@ export class Chart {
         const format = this.spec.opts.format || {};
         const option = this.echart.getOption();
         const isLog = option?.yAxis?.[0]?.type === 'log';
+        // A percentile chart on a log axis sets its own min and draws values of
+        // 0 or less there (scatter.js, util/log_axis.js).
+        const logMin = isLog ? (this._logAxisMin ?? null) : null;
 
         // When percentile series are pinned, rescale Y to pinned subset only.
         const hasPins = this.pinnedSet && this.pinnedSet.size > 0;
@@ -888,7 +891,7 @@ export class Chart {
         // If at default zoom and no pins active, restore original bounds
         if (this.chartsState.isDefaultZoom() && !(hasPins && labels)) {
             this.echart.setOption({
-                yAxis: { min: null, max: this._oobAxisMax ?? null }
+                yAxis: { min: logMin, max: this._oobAxisMax ?? null }
             });
             return;
         }
@@ -933,7 +936,10 @@ export class Chart {
                 const tMs = timeData[i] * 1000;
                 if (tMs < visibleMinMs) continue;
                 if (tMs > visibleMaxMs) break;
-                const y = valueData[i];
+                let y = valueData[i];
+                // On a log axis a value of 0 or less is drawn at the chart's
+                // floor, or not at all when it has none.
+                if (isLog && Number.isFinite(y) && y <= 0) y = logMin ?? NaN;
                 if (y !== null && y !== undefined && !isNaN(y)) {
                     if (y < yMin) yMin = y;
                     if (y > yMax) yMax = y;
@@ -1173,6 +1179,10 @@ export class Chart {
         // or infer from metric type/subtype before data arrives.
         const style = resolvedStyle(this.spec)
             || resolveStyle(this.spec.opts.type, this.spec.opts.subtype);
+
+        // Only the scatter configurators set a log floor; a chart that
+        // switches to another style must not keep the last one.
+        this._logAxisMin = null;
 
         // Clean up heatmap DOM legend bar when switching to a different chart type
         // (e.g. heatmap-mode toggle off). The legend lives inside chart.domNode
