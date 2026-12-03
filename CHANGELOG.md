@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Changed
+
+- **A query that reads a counter without `rate()` or `irate()` says so.**
+  `rezolus mcp query run.rez cpu_usage` and the same bare selector in the
+  viewer's query explorer failed with "Metric not found" for a metric the
+  recording holds; the error now names the metric as a counter to read
+  through `rate()` or `irate()`. A bare selector still reads gauges.
+  (metriken-query 0.33.3)
+
 ### Fixed
 
 - **PromQL `=~` and `!~` match a regular expression anchored at both ends.**
@@ -11,10 +20,22 @@
   this. metriken-query is now 0.33.7. A query that relied on the old
   comparison changes meaning: a `=` or `!=` value is compared whole, so
   `{name="a|b"}`, which matched `a` or `b`, now matches only the value `a|b`
-  (use `name=~"a|b"`), and a `=~` or `!~` pattern of names containing `.` or
-  `+` is now read as a regex. The Cgroups section escapes each selected cgroup
-  name as a regex, so names containing `.` or a systemd `\x2d` still select
-  exactly that cgroup. (#1745)
+  (use `name=~"a|b"`), `{name="a\\.b"}` (and `!=`), which matched `a.b`,
+  now matches only `a\.b`, and a `=~` or `!~` pattern of names containing
+  `.` or `+` is now read as a regex. In `histogram_percentiles`,
+  `histogram_quantiles`, `histogram_heatmap`, `histogram_mean`,
+  `histogram_count`, `histogram_sum` and `histogram_irate` (not
+  `histogram_quantile`), a selector's quoted value is taken without
+  unescaping (write `\.`, not `\\.`), and a `,` inside a pattern splits
+  it. The Cgroups section escapes each selected cgroup name as a regex, so
+  names containing `.` or a systemd `\x2d` still select exactly that
+  cgroup. (#1745)
+
+- **A query range's last point is no longer dropped.** The end of a range,
+  converted from seconds, could fall a few hundred nanoseconds before the
+  sample at that time, so a `rate()` or `irate()` chart or
+  `rezolus mcp query` result lost its last point. Releases through 5.33.1
+  have this. (metriken-query 0.33.5)
 
 ## [5.33.1] - 2026-12-01
 
