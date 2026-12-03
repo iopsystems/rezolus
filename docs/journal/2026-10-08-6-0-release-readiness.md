@@ -6,8 +6,8 @@ Every GO criterion's status at 52186192 is under "Status at 6.0.0-alpha.178"
 below.
 This entry lists what has to be true before 6.0.0 is tagged and in what order,
 and records the decisions taken on 2026-10-08, 2026-10-12, 2026-11-05,
-2026-11-06, 2026-11-12 and 2026-12-01 (decision 18's conditions confirmed
-2026-12-02). On 2026-10-12
+2026-11-06, 2026-11-12, 2026-12-01 and 2026-12-02 (decision 18's conditions
+confirmed; its container condition resolved by decision 19). On 2026-10-12
 6.x became `.dendro`-only for writing, decision 1 was withdrawn (an agent
 older than 5.21.0 is refused), and 6.0.0 now waits for metriken path steps 4
 to 7, the viewer move included. On 2026-11-05 and 2026-11-06 (decisions 8
@@ -18,8 +18,9 @@ and record `.dendro`. On 2026-11-12 (decisions 15 to 17) Prometheus series
 became stored as the exporter serves them, replacing decision 13's renaming,
 an endpoint lost mid-run stopped changing `record`'s exit status, and the
 RPM upgrade fix joined the release. On 2026-12-01 (decision 18) tagging was
-held until dendro's single-file container is settled. The parent issue is
-#1224, closed.
+held until dendro's single-file container is settled, and on 2026-12-02
+(decision 19) the container was adopted: 6.0.0 ships on dendro format v6. The
+parent issue is #1224, closed.
 
 Related entries in other repositories, opened the same day:
 
@@ -38,6 +39,7 @@ Related entries in other repositories, opened the same day:
 
 Checked at upstream/main 52186192. Each row is one GO criterion from the
 list at the end of this entry; the two rows before the last are decision 18's.
+The container row was updated on 2026-12-02 for decision 19.
 
 | GO criterion | Status | Evidence |
 |---|---|---|
@@ -54,9 +56,9 @@ list at the end of this entry; the two rows before the last are decision 18's.
 | `site/docs/usage.html` uses `alias =` | Open, by plan | Its config example still has `source = "rezolus"` and `source = "my-service"`; the plan puts the change in the release PR, because the site deploys from main |
 | Upgrade page and documentation fixes merged | Open | The static viewer bundle's README (`.github/workflows/release.yml:267-271`) says a `.rez`, `.parquet` or `.parquet.ab.tar` is refused; since #1760 the static viewer converts a `.rez` or single-source `.parquet` of up to 640 MiB on load. The rest describe current behaviour: `site/docs/upgrade.html`, `site/docs/usage.html`, `site/docs/architecture.html`, `config/hindsight.toml`, `src/mcp/skill/SKILL.md`, `docs/usage.md`; `export_query` and `--export-dir` appear only in `docs/backlog.md` and a test of the flag's refusal |
 | Homebrew formula at the release, or bump automation fixed | Met | The tap's `Formula/rezolus.rb` is at 5.33.1, the latest stable tag; its only open PR is a dependabot bump of its actions |
-| dendro's single-file container adopted or rejected (decision 18) | Open | Not specified; read, query and space against schema 5 not measured |
+| dendro's single-file container adopted or rejected (decision 18) | Open, decided; implementation pending | Adopted by decision 19 (2026-12-02): 6.0.0 ships on dendro format v6. Not yet specified, built or measured; the order is in decision 19 |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
-| dendro storage audit finding 2 removed or fixed | Open | See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
+| dendro storage audit finding 2 removed or fixed | Open; removed for v6 archives once v6 ships | Decision 19 adopts the container that removes it. See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
 
 ### CI
 
@@ -113,8 +115,9 @@ pass`, the macOS, 22.04 and 24.04 debug build jobs, `check`, `setup`, `audit`, c
   on APFS, ext4 and xfs, and G2 once the writer sets its own preallocation,
   since G2 as written failed on default-mounted xfs; nothing is designed or
   built) would be a new schema version.
-  6.0 reads schemas 4 and 5, so it would refuse those archives. Decision 18
-  makes 6.0.0 wait for the container to be settled.
+  6.0 reads schemas 4 and 5, so it would refuse those archives unless the
+  convert-on-open that decision 19 requires is built. Decision 18
+  makes 6.0.0 wait for the container to be settled; decision 19 adopts it.
 - metriken-recorder's GO check 6 (CPU and peak RSS of `record` and
   `hindsight` against the recorder before the library) was never run.
   Decision 10 waived the 24-hour run and decision 11 deferred the
@@ -429,6 +432,32 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
       recorded here and 6.0.0 ships on schema 5.
     - 6.0.0 also waits for a full `cargo-build` run that passes at the
       commit to be tagged (see "CI" under the 2026-12-01 status).
+
+    Resolved by decision 19 (2026-12-02): the container is adopted. The
+    `cargo-build` condition stands.
+
+## Decisions (2026-12-02)
+
+19. **dendro's single-file container (format v6) is adopted, and 6.0.0
+    ships on it** (owner, 2026-12-02). This resolves decision 18's
+    container condition.
+    - Every 6.x writer writes v6 only.
+    - A v4 or v5 `.dendro` is converted to v6 automatically when it is
+      opened, as a `.rez` is today. Today only the viewers convert a legacy
+      file on open; `record`, `hindsight`, `mcp` and the `recording`
+      subcommands refuse it and name `recording upgrade`. Which of them
+      convert a v4 or v5 file is not decided here and is settled when the
+      spec is written.
+    - Order: first the dendro spec is finalized; then a resilience proof
+      against every condition where v5 failed; then a performance and size
+      proof against v5, with acceptance thresholds; then metriken, rezolus
+      and systemslab adopt it.
+    - dendro storage audit finding 2 (a reader's view of an archive edited
+      in place) will be removed for v6 archives: the v6 reader is required
+      to have no `immutable=1` fallback. Only the v4 and v5 conversion
+      reads its source with one, on a read-only filesystem (see "dendro storage audit findings 1 and 2").
+    - Decision 14's systemslab reader pin is reopened by the move, as
+      decision 18 already said.
 
 ## Plan
 
@@ -769,12 +798,15 @@ reader.
 - The upgrade page and the documentation fixes above are merged.
 - The Homebrew formula is at the release being tagged, or the tap's bump
   automation is fixed so the tag produces one PR that is merged.
-- dendro's single-file container is settled: adopted or rejected, with the
-  reason recorded (decision 18). If it is adopted, 6.0.0 ships on it.
+- dendro's single-file container is settled (decision 18). Decided:
+  adopted, and 6.0.0 ships on dendro format v6 (decision 19). Met when v6
+  is implemented in dendro, metriken, rezolus and systemslab in the order
+  decision 19 sets, and a v4 or v5 `.dendro` converts on open.
 - A full `cargo-build` run passes at the commit to be tagged (decision 18).
 - dendro storage audit finding 2 cannot corrupt a reader's view of an
   archive edited in place: removed by the single-file container or fixed in
-  dendro (below, "dendro storage audit findings 1 and 2").
+  dendro (below, "dendro storage audit findings 1 and 2"). Decision 19
+  chooses removal by v6.
 
 ## dendro storage audit findings 1 and 2 (2026-12-02)
 
@@ -845,7 +877,8 @@ writer rewrites under it). Open; a GO criterion for 6.0.0 (see "GO criteria for 
   from v4 and v5 files to fall back to `immutable=1` only on a read-only
   filesystem), or by the audit's proposed fix on the current
   format: fall back to `immutable=1` only when the filesystem is read-only
-  (`statvfs` `ST_RDONLY`). That fix refuses a reader that cannot create the
+  (`statvfs` `ST_RDONLY`). Decision 19 chooses the container. The
+  `statvfs` fix refuses a reader that cannot create the
   `-shm` on a writable filesystem, such as another user reading a finished
   archive in a root-owned directory; whether that cost is acceptable is
   decided with it. Tracked with DENDRO-1.
