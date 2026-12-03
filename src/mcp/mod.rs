@@ -1715,6 +1715,12 @@ pub fn command() -> Command {
                      that one metric drives another — e.g. does CPU usage track memory growth.\n\n\
                      Both arguments are full PromQL expressions, not bare metric names; wrap\n\
                      counters in rate()/irate() as you would in a query.\n\n\
+                     Values are paired by time (each point at its nearest step of the query\n\
+                     grid), so two series covering different spans (two recordings of a\n\
+                     combined archive, a series with gaps) are compared only where both\n\
+                     have points. The output gives the pair count and the fraction of each\n\
+                     series' points it covers, and warns when that is under half of both. A\n\
+                     positive lag means the second series follows the first.\n\n\
                      EXAMPLE:\n    \
                      rezolus mcp analyze-correlation file.dendro \\\n        \
                      \"irate(cgroup_cpu_usage[1m])\" \"cgroup_memory_used\"",

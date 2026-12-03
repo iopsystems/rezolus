@@ -987,6 +987,13 @@ that one metric drives another — e.g. does CPU usage track memory growth.
 Both arguments are full PromQL expressions, not bare metric names; wrap
 counters in rate()/irate() as you would in a query.
 
+Values are paired by time (each point at its nearest step of the query
+grid), so two series covering different spans (two recordings of a
+combined archive, a series with gaps) are compared only where both
+have points. The output gives the pair count and the fraction of each
+series' points it covers, and warns when that is under half of both. A
+positive lag means the second series follows the first.
+
 EXAMPLE:
     rezolus mcp analyze-correlation file.dendro \
         "irate(cgroup_cpu_usage[1m])" "cgroup_memory_used"

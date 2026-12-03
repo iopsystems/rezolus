@@ -373,6 +373,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   value of 0 or less set the axis minimum. Linear charts are unchanged.
   (metriken-charts 0.1.7)
 
+- **`rezolus mcp analyze-correlation` (and the MCP `analyze_correlation`
+  tool) pairs the two series by time.** It paired the i-th value of one
+  series with the i-th value of the other, so when the series covered
+  different spans (two recordings of a combined archive, a series that starts
+  late or has a gap) it compared different seconds and could report a weak r
+  for series that track each other, with no warning. It now compares only
+  times at which both series have points, at every lag. The output gives the
+  pair count and the fraction of each series' points it covers, and warns
+  when that is under half of both. The reported lag also had the wrong sign
+  (a positive lag meant metric 1 followed metric 2, the reverse of what the
+  output says) and read 0 at a sampling interval under one second.
+  Releases from 5.4.0 and the 6.0 prereleases have this. `extract-features`
+  correlations use the same calculation, and leave out a pair whose overlap
+  is under half of both series; its record's `schema_version` is 7.
+
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built
@@ -476,7 +491,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   false, and its unlabeled metrics' `sampler` is `unattributed`. An agent
   recording that has neither identity layers, a `source` of `rezolus`, nor the
   `rezolus_rusage` sampler's metrics is read the same way. The record's
-  `schema_version` is 6 (#1292).
+  `schema_version` changes (#1292).
 - **`gpu_memory` from `gpu_intel_pmu` carries an acquisition window, and its
   group `gpu_intel_pmu_memory` lists only the GPUs that report VRAM.** In
   5.21.0 through 5.32.0 and the 6.0 prereleases, the sampler never bracketed

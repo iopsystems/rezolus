@@ -126,7 +126,7 @@ fn read_tools() -> Vec<Value> {
         },
         {
             "name": "analyze_correlation",
-            "description": "Analyze correlation between two metrics using PromQL",
+            "description": "Analyze correlation between two metrics using PromQL. Values are paired by time (each point at its nearest step of the query grid), so series covering different spans are compared only where both have points; the result gives the pair count and the fraction of each series it covers. A positive lag means metric2 follows metric1.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

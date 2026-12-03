@@ -542,7 +542,7 @@ mod tests {
     /// means engine behavior changed — re-review the new capture before
     /// re-pasting; don't just make the test pass.
     const GOLDEN: &str = r#"{
-  "schema_version": 6,
+  "schema_version": 7,
   "context": {
     "source": "rezolus",
     "duration_s": 120.0,
@@ -744,7 +744,7 @@ mod tests {
         "reason": "anomalous"
       }
     ],
-    "correlation_candidate_set": "all pairs among salient metrics (anomalous or regime-shifted) and top-consumer base metrics, excluding same-base-metric pairs, capped at 12 by salience",
+    "correlation_candidate_set": "all pairs among salient metrics (anomalous or regime-shifted) and top-consumer base metrics, excluding same-base-metric pairs, capped at 12 by salience; a pair whose time-joined points are under half of both series is left out",
     "total_pairs_tested": 0
   }
 }"#;
