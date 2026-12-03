@@ -1535,12 +1535,12 @@ const createDataApi = ({
         clearCaptureMemo(); // the capture list and every capture's range too
     };
 
-    // The window executePromQLRangeQuery queries when given no metadata.
-    const queryWindow = async () => defaultRangeFor(cachedMetadata || await fetchMetadata());
+    // The metadata executePromQLRangeQuery reads when given none.
+    const currentMetadata = async () => cachedMetadata || await fetchMetadata();
 
     return {
         executePromQLRangeQuery,
-        queryWindow,
+        currentMetadata,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1557,7 +1557,7 @@ const defaultDataApi = createDataApi();
 
 const {
     executePromQLRangeQuery,
-    queryWindow,
+    currentMetadata,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1580,7 +1580,7 @@ setChartHost({
 
 export {
     executePromQLRangeQuery,
-    queryWindow,
+    currentMetadata,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,

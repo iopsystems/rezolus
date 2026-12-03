@@ -1822,7 +1822,11 @@ fn every_section_of_a_combined_archive_spans_the_run() {
     let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1.0;
 
     let meta = state.sections_metadata();
-    assert!(near(&meta["start_time"], run_start), "{}", meta["start_time"]);
+    assert!(
+        near(&meta["start_time"], run_start),
+        "{}",
+        meta["start_time"]
+    );
     assert!(near(&meta["end_time"], run_end), "{}", meta["end_time"]);
 
     let routes: Vec<String> = meta["sections"]
@@ -1856,8 +1860,8 @@ fn every_section_of_a_combined_archive_spans_the_run() {
         .find(|(id, _)| id == "busy-pct")
         .unwrap();
     let scope = uuids_of(&path, "host", "h2");
-    let opts = metriken_query::QueryOptions::default()
-        .with_scope(dashboard::combined::scope_of(&scope));
+    let opts =
+        metriken_query::QueryOptions::default().with_scope(dashboard::combined::scope_of(&scope));
     let start = ANCHOR as f64 / 1e9;
     let result = state
         .baseline_data()

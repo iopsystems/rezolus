@@ -1487,8 +1487,9 @@ pub fn source_uuids(uuids: impl IntoIterator<Item = Option<String>>) -> Vec<Stri
 
 /// A combined source read as one recording of it: the catalog lists only
 /// series whose labels include every matcher, the header and metadata are
-/// the scope's ([`Scope::header`], [`Scope::metadata`]), a range query reads only the recording's sources (its
-/// [`Scope::sources`], as the query's engine scope), and an instant query
+/// the scope's ([`Scope::header`], [`Scope::metadata`]), a range query
+/// reads only the recording's sources (its [`Scope::sources`], as the
+/// query's engine scope), and an instant query
 /// or a `columns` call, which take no scope, is restricted by
 /// [`restrict_query`]. A recording without source uuids has its range
 /// queries restricted by [`restrict_query`] too.
