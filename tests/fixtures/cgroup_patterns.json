@@ -1,0 +1,25 @@
+{
+  "comment": "cgroupPattern(names) in src/viewer/assets/lib/features/cgroup_selector.js returns pattern (tests/cgroup_name_quoting.test.mjs); substituted into name=~\"...\" it selects exactly names among recorded, and name!~ excludes exactly them (src/mcp/mod.rs cgroup_patterns_select_exactly_their_names).",
+  "recorded": [
+    "/system.slice/systemd-cryptsetup@luks\\x2dabc.service",
+    "/system.slice/systemd-cryptsetup@luks-abc.service",
+    "/system.slice/ssh.service",
+    "/systemXslice/ssh.service",
+    "/system.slice/ssh.service/child",
+    "x/system.slice/ssh.service"
+  ],
+  "cases": [
+    {
+      "names": ["/system.slice/systemd-cryptsetup@luks\\x2dabc.service"],
+      "pattern": "/system\\\\.slice/systemd-cryptsetup@luks\\\\\\\\x2dabc\\\\.service"
+    },
+    {
+      "names": ["/system.slice/ssh.service"],
+      "pattern": "/system\\\\.slice/ssh\\\\.service"
+    },
+    {
+      "names": ["/system.slice/systemd-cryptsetup@luks\\x2dabc.service", "/system.slice/ssh.service"],
+      "pattern": "(/system\\\\.slice/systemd-cryptsetup@luks\\\\\\\\x2dabc\\\\.service|/system\\\\.slice/ssh\\\\.service)"
+    }
+  ]
+}

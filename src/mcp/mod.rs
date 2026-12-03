@@ -1654,6 +1654,170 @@ mod tests {
         r
     }
 
+    /// A .rez archive of `cgroup_cpu_usage` with one series per `name`.
+    fn cgroup_rez(dir: &std::path::Path, names: &[&str]) -> std::path::PathBuf {
+        let mut r = RezRecorder::new(
+            [("source".to_string(), "rezolus".to_string())]
+                .into_iter()
+                .collect(),
+            [("source".to_string(), "rezolus".to_string())]
+                .into_iter()
+                .collect(),
+            "rezolus".to_string(),
+        );
+        for i in 0..3u64 {
+            let ts = 1_000_000_000 * (i + 1);
+            let counters = names
+                .iter()
+                .enumerate()
+                .map(|(n, name)| {
+                    Counter::new(
+                        format!("cgroup_cpu_usage/{n}"),
+                        i * 1_000,
+                        [
+                            ("metric".to_string(), "cgroup_cpu_usage".to_string()),
+                            ("sampler".to_string(), "cpu_usage".to_string()),
+                            ("name".to_string(), name.to_string()),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    )
+                })
+                .collect();
+            r.ingest(&snap(ts, counters), ts);
+        }
+        let path = dir.join("cgroups.rez");
+        r.finalize(&path).unwrap();
+        path
+    }
+
+    /// The `name` of each series `query` returns, as `rezolus mcp query`
+    /// evaluates it (`run_query`).
+    fn names_of(path: &std::path::Path, query: &str) -> std::collections::BTreeSet<String> {
+        let reader = open_source(path).unwrap();
+        let (start, end) = reader.time_range().unwrap();
+        match reader.query_range(query, start, end, 1.0) {
+            Ok(QueryResult::Matrix { result }) => result
+                .iter()
+                .map(|s| s.metric.get("name").cloned().unwrap_or_default())
+                .collect(),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+
+    fn set(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// #1745: `=~` is an anchored regular expression; a pattern that is not
+    /// a list of names used to answer "Metric not found".
+    #[test]
+    fn a_regex_matcher_selects_by_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cgroup_rez(
+            dir.path(),
+            &["/system.slice/ssh.service", "/init.scope", "/user.slice"],
+        );
+        assert_eq!(
+            names_of(
+                &path,
+                "sum by (name) (irate(cgroup_cpu_usage{name=~\".*ssh.service\"}[5m]))"
+            ),
+            set(&["/system.slice/ssh.service"])
+        );
+        assert_eq!(
+            names_of(
+                &path,
+                "sum by (name) (irate(cgroup_cpu_usage{name=~\"/.*\\\\.s.*\"}[5m]))"
+            ),
+            set(&["/system.slice/ssh.service", "/init.scope", "/user.slice"])
+        );
+        // Anchored at both ends: a pattern matching part of a name does not
+        // select it.
+        assert_eq!(
+            names_of(
+                &path,
+                "sum by (name) (irate(cgroup_cpu_usage{name=~\"/init.scope|ssh\"}[5m]))"
+            ),
+            set(&["/init.scope"])
+        );
+    }
+
+    /// #1745: `!~` excludes by pattern; it used to exclude nothing for a
+    /// pattern that is not a list of names.
+    #[test]
+    fn a_negated_regex_matcher_excludes_by_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cgroup_rez(
+            dir.path(),
+            &[
+                "/system.slice/ssh.service",
+                "/system.slice/cron.service",
+                "/init.scope",
+            ],
+        );
+        assert_eq!(
+            names_of(
+                &path,
+                "sum by (name) (irate(cgroup_cpu_usage{name!~\"/system\\\\.slice/.*\"}[5m]))"
+            ),
+            set(&["/init.scope"])
+        );
+    }
+
+    /// The viewer's cgroup selection (`cgroupPattern`, whose output
+    /// tests/cgroup_name_quoting.test.mjs pins to the same fixture) selects
+    /// exactly the chosen names in the individual plots and excludes exactly
+    /// them from the aggregate, including a systemd `\x2d` name and names
+    /// containing `.`.
+    #[test]
+    fn cgroup_patterns_select_exactly_their_names() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/cgroup_patterns.json"
+        )))
+        .unwrap();
+        let strings = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s.as_str().unwrap().to_string())
+                .collect()
+        };
+        let recorded = strings(&fixture["recorded"]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = cgroup_rez(
+            dir.path(),
+            &recorded.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        for case in fixture["cases"].as_array().unwrap() {
+            let names: std::collections::BTreeSet<String> =
+                strings(&case["names"]).into_iter().collect();
+            let pattern = case["pattern"].as_str().unwrap();
+            assert_eq!(
+                names_of(
+                    &path,
+                    &format!("sum by (name) (irate(cgroup_cpu_usage{{name=~\"{pattern}\"}}[5m]))")
+                ),
+                names,
+                "=~ {pattern}"
+            );
+            let rest: std::collections::BTreeSet<String> = recorded
+                .iter()
+                .filter(|n| !names.contains(*n))
+                .cloned()
+                .collect();
+            assert_eq!(
+                names_of(
+                    &path,
+                    &format!("sum by (name) (irate(cgroup_cpu_usage{{name!~\"{pattern}\"}}[5m]))")
+                ),
+                rest,
+                "!~ {pattern}"
+            );
+        }
+    }
+
     #[test]
     fn open_source_reads_rez_and_parquet() {
         let dir = tempfile::tempdir().unwrap();

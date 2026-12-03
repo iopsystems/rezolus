@@ -2286,9 +2286,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-query"
-version = "0.33.1"
+version = "0.33.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "469535ef4f3052353b1b3b93f815301f3fc7c917aa82c8e21abb3c9d2c5d50f0"
+checksum = "4cbf1093fd0ae0f659650ba4450e3ca1771a2f24a4e601598ac148159aea18ad"
 dependencies = [
  "arrow",
  "bytes",
@@ -2298,23 +2298,26 @@ dependencies = [
  "metriken-segment",
  "parquet",
  "promql-parser",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tracing",
+ "twox-hash",
 ]
 
 [[package]]
 name = "metriken-segment"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5ceef9a7b408fecbbae2bf89923e3b3f5fe9b73b176c6adee8e87268efe97f1"
+checksum = "0a0ae5f0b97ef03d71e5c4f582b2c16e5860b828450a7157b07610657834d044"
 dependencies = [
  "arrow",
  "bytes",
  "histogram",
  "metriken",
  "parquet",
+ "rmp",
  "rmp-serde",
  "serde",
  "tracing",

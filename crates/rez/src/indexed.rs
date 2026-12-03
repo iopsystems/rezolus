@@ -307,10 +307,10 @@ impl ColumnRelabel for OccupantRelabel {
 
     /// A filter on keys the index supplies becomes a filter on the slots
     /// whose occupants match: `comm="redis"` asks the segment for
-    /// `id="3|17"`, and the reader applies `comm="redis"` to the relabelled
-    /// runs afterwards. Without this the segment would decode every column
-    /// of the metric — or, worse, match none, since a filter key absent from
-    /// the column's labels fails closed.
+    /// `id=~"3|17"` (the filter value `~3|17`), and the reader applies
+    /// `comm="redis"` to the relabelled runs afterwards. Without this the
+    /// segment would decode every column of the metric — or, worse, match
+    /// none, since a filter key absent from the column's labels fails closed.
     fn segment_filter(&self, _name: &str, filter: &Labels) -> Labels {
         let (ours, theirs): (BTreeMap<String, String>, BTreeMap<String, String>) = filter
             .inner
@@ -346,11 +346,13 @@ impl ColumnRelabel for OccupantRelabel {
             })
             .collect();
         // No slot can match: a value no `id` carries, so the segment answers
-        // nothing rather than everything.
+        // nothing rather than everything. Otherwise the slots as an anchored
+        // regex (`~3|17`): metriken-query 0.33.7 compares a plain value whole.
+        // Slots are decimal, so the alternation needs no escaping.
         let alternation = if slots.is_empty() {
             "(none)".to_string()
         } else {
-            slots.join("|")
+            format!("~{}", slots.join("|"))
         };
         out.inner.insert("id".to_string(), alternation);
         out
@@ -610,11 +612,11 @@ mod tests {
         let r = handover();
         assert_eq!(
             r.segment_filter("m", &lb(&[("comm", "valkey")])),
-            lb(&[("id", "3")])
+            lb(&[("id", "~3")])
         );
         assert_eq!(
             r.segment_filter("m", &lb(&[("comm", "~redis|nginx")])),
-            lb(&[("id", "3|4")])
+            lb(&[("id", "~3|4")])
         );
         assert_eq!(
             r.segment_filter("m", &lb(&[("comm", "postgres")])),
@@ -625,7 +627,7 @@ mod tests {
         // pinned is intersected.
         assert_eq!(
             r.segment_filter("m", &lb(&[("comm", "nginx"), ("id", "4"), ("host", "a")])),
-            lb(&[("id", "4"), ("host", "a")])
+            lb(&[("id", "~4"), ("host", "a")])
         );
         assert_eq!(
             r.segment_filter("m", &lb(&[("comm", "nginx"), ("id", "3")])),
@@ -636,5 +638,25 @@ mod tests {
             lb(&[("host", "a")]),
             "nothing of ours: unchanged"
         );
+    }
+
+    /// The filter `segment_filter` writes for two slots selects both slots'
+    /// columns, and no other, when the segment applies it.
+    #[test]
+    fn a_slot_filter_over_two_slots_matches_both_slots_columns() {
+        let r = handover();
+        let filter = r.segment_filter("m", &lb(&[("comm", "~redis|nginx")]));
+        for id in ["3", "4"] {
+            assert!(
+                lb(&[("id", id), ("metric_kind", "x")]).matches(&filter),
+                "slot {id} is excluded by {filter:?}"
+            );
+        }
+        for id in ["9", "34", "3|4"] {
+            assert!(
+                !lb(&[("id", id), ("metric_kind", "x")]).matches(&filter),
+                "slot {id} is matched by {filter:?}"
+            );
+        }
     }
 }
