@@ -26,6 +26,11 @@ import { DEFAULT_PERCENTILES } from './metric_types.js';
 import { configureQuantileHeatmap } from './quantile_heatmap.js';
 import { fetchQuantileSpectrumForPlot } from '../data.js';
 import { quantilesForKind } from './util/spectrum_quantiles.js';
+import {
+    scanLogValues,
+    logAxisNoticeText,
+    logAxisNoticeGraphic,
+} from './util/log_axis.js';
 
 // ── OOB (out-of-bounds / clamped) handling ───────────────────────────────────
 // Percentile charts cap the y-axis at format.range.max and park values above it
@@ -80,6 +85,23 @@ function oobSeparator(rangeMax, oobMax) {
     };
 }
 
+// The option for a log-axis percentile chart with no positive value to draw:
+// no series and no y-axis, and a centred notice saying why. Without it ECharts
+// draws an empty axis of 1 to 10.
+function logAxisNoticeOption(baseOption, yAxis, dataZoom, scan) {
+    return {
+        ...baseOption,
+        dataZoom,
+        yAxis: { ...yAxis, show: false },
+        series: [],
+        graphic: logAxisNoticeGraphic(logAxisNoticeText(scan), COLORS.fgMuted),
+    };
+}
+
+// Columns of a decoded percentile the band render draws (`outerOnly`, so not
+// lo/hi).
+const BAND_DRAWN_COLUMNS = ['min', 'median', 'max', 'uncLo', 'uncHi'];
+
 // Render decimated percentile columns (chart.spec.boxplot) as one median line
 // + min/max band per percentile. Used when the percentile data is a downsample
 // (zoomed out); the min/max band carries the second-to-second spread the
@@ -133,6 +155,49 @@ function renderPercentileBands(chart) {
         }
     }
 
+    const widest = cols.reduce((a, s) => (s.t.length > a.length ? s.t : a), cols[0]?.t || []);
+    const baseOption = getBaseOption();
+    const dataZoom = getDataZoomConfig(calculateMinZoomSpan(widest));
+
+    // Log axis: the axis min is the decade floor of the smallest positive
+    // value drawn, and a value of 0 or less is drawn at that floor (copies
+    // again; see above). A median moved there keeps its true value for the
+    // tooltip. See util/log_axis.js.
+    chart._logAxisMin = null;
+    let medianRaws = null;
+    if (logScale) {
+        const scan = scanLogValues(renderCols.flatMap((s) => BAND_DRAWN_COLUMNS.map((c) => s[c])));
+        if (scan.floor == null) {
+            applyChartOption(chart, logAxisNoticeOption(
+                baseOption, getBaseYAxisOption(logScale, unitSystem), dataZoom, scan));
+            return;
+        }
+        chart._logAxisMin = scan.floor;
+        if (scan.nonPositive) {
+            const floor = scan.floor;
+            medianRaws = renderCols.map((s) => {
+                const raw = new Array(s.median.length).fill(null);
+                for (let i = 0; i < s.median.length; i++) {
+                    if (Number.isFinite(s.median[i]) && s.median[i] <= 0) raw[i] = s.median[i];
+                }
+                return raw;
+            });
+            renderCols = renderCols.map((s) => {
+                const out = { ...s };
+                for (const c of BAND_DRAWN_COLUMNS) {
+                    const src = s[c];
+                    if (!src) continue;
+                    const dst = new Float64Array(src.length);
+                    for (let i = 0; i < src.length; i++) {
+                        dst[i] = Number.isFinite(src[i]) && src[i] <= 0 ? floor : src[i];
+                    }
+                    out[c] = dst;
+                }
+                return out;
+            });
+        }
+    }
+
     // Stack lower quantiles on top (matching the scatter-dots convention) so a
     // low percentile stays visible where it meets a higher one: cols are
     // ascending, so index 0 gets the highest zBase. Stride by 4 (a series spans
@@ -143,6 +208,7 @@ function renderPercentileBands(chart) {
         lineColor: SCATTER_PALETTE[i % SCATTER_PALETTE.length],
         outerOnly: true,
         zBase: (renderCols.length - 1 - i) * 4,
+        ...(medianRaws ? { medianRaw: medianRaws[i], clampedColor: COLORS.clamped } : {}),
     }));
 
     // OOB separator + shaded band, attached to the first band series.
@@ -152,20 +218,24 @@ function renderPercentileBands(chart) {
         echartsSeries[0].markArea = marks.markArea;
     }
 
-    const widest = cols.reduce((a, s) => (s.t.length > a.length ? s.t : a), cols[0].t);
-    const baseOption = getBaseOption();
+    const baseYAxis = getBaseYAxisOption(logScale, unitSystem);
+    if (chart._logAxisMin != null) baseYAxis.min = chart._logAxisMin;
     const option = {
         ...baseOption,
-        dataZoom: getDataZoomConfig(calculateMinZoomSpan(widest)),
+        dataZoom,
         yAxis: oob
-            ? oobYAxis(getBaseYAxisOption(logScale, unitSystem), oob.oobMax, range.max)
-            : getBaseYAxisOption(logScale, unitSystem),
+            ? oobYAxis(baseYAxis, oob.oobMax, range.max)
+            : baseYAxis,
         tooltip: {
             ...baseOption.tooltip,
+            // On a log axis the 'scatter' row style shows a clamped median's
+            // true value (value[2]) in the clamped colour. Rows with no
+            // value[2] render the same in either style.
             formatter: getTooltipFormatter(
                 unitSystem ? createAxisLabelFormatter(unitSystem) : (val) => val,
                 null,
                 chart,
+                logScale ? 'scatter' : undefined,
             ),
         },
         legend: buildOverlayLegendOption(labels),
@@ -288,6 +358,46 @@ export function configureScatterChart(chart) {
 
     const scatterColors = SCATTER_PALETTE;
 
+    // Log axis: as in renderPercentileBands, the axis min is the decade floor
+    // of the smallest positive value drawn (dots and uncertainty bands), and a
+    // value of 0 or less is drawn at the floor as a clamped dot that keeps its
+    // true value. See util/log_axis.js.
+    chart._logAxisMin = null;
+    let logFloor = null;
+    let seriesIntervals = chart.spec.series_intervals;
+    if (logScale) {
+        const intervalEdges = Array.isArray(seriesIntervals)
+            ? seriesIntervals.flatMap((iv) => (Array.isArray(iv)
+                ? [iv.map((e) => (Array.isArray(e) ? e[0] : null)), iv.map((e) => (Array.isArray(e) ? e[1] : null))]
+                : []))
+            : [];
+        // Scan the values where they are drawn: with range.max set, a value
+        // above it (+Infinity included) is drawn in the OOB band.
+        const oobAt = range?.max != null ? computeOobBand(range, logScale).oobCenter : null;
+        const asDrawn = (col) => (oobAt == null ? col : Array.from(col, (v) => (v > range.max ? oobAt : v)));
+        const scan = scanLogValues([...data.slice(1).map(asDrawn), ...intervalEdges]);
+        if (scan.floor == null) {
+            if (chart._pinCleanup) chart._pinCleanup();
+            chart._oobAxisMax = null;
+            applyChartOption(chart, logAxisNoticeOption(
+                baseOption,
+                getBaseYAxisOption(logScale, unitSystem),
+                getDataZoomConfig(calculateMinZoomSpan(timeData)),
+                scan,
+            ));
+            ensureSpectrumCheckboxes(chart);
+            return;
+        }
+        logFloor = scan.floor;
+        chart._logAxisMin = logFloor;
+        if (scan.nonPositive && Array.isArray(seriesIntervals)) {
+            const lift = (e) => (Number.isFinite(e) && e <= 0 ? logFloor : e);
+            seriesIntervals = seriesIntervals.map((iv) => (Array.isArray(iv)
+                ? iv.map((e) => (Array.isArray(e) ? [lift(e[0]), lift(e[1])] : e))
+                : iv));
+        }
+    }
+
     let hasClamped = false;
 
     for (let i = 1; i < data.length; i++) {
@@ -297,7 +407,12 @@ export function configureScatterChart(chart) {
 
         for (let j = 0; j < timeData.length; j++) {
             const rawInput = percentileValues[j];
-            if (rawInput !== undefined && !isNaN(rawInput)) {
+            if (logFloor != null && Number.isFinite(rawInput) && rawInput <= 0) {
+                // Drawn at the log floor, out of the line like any clamped
+                // point; not an OOB value, so hasClamped is left alone.
+                percentileData.push({ value: [timeData[j] * 1000, logFloor, rawInput], itemStyle: { color: COLORS.clamped } });
+                lineOnlyData.push([timeData[j] * 1000, null]);
+            } else if (rawInput !== undefined && !isNaN(rawInput)) {
                 const [v, raw] = clampToRange(rawInput, range);
                 const isClamped = raw != null;
                 if (isClamped) {
@@ -368,7 +483,8 @@ export function configureScatterChart(chart) {
         for (const s of series) {
             if (s.type !== 'scatter') continue;
             for (const item of s.data) {
-                if (item && item.value && item.value[2] != null) {
+                if (item && item.value && item.value[2] != null
+                    && !(logFloor != null && item.value[2] <= 0)) {
                     item.value[1] = oobCenter;
                 }
             }
@@ -393,6 +509,7 @@ export function configureScatterChart(chart) {
 
     // Build yAxis config — when OOB is active, cap at the band top + relabel range.max "OOB"
     const baseYAxis = getBaseYAxisOption(logScale, unitSystem);
+    if (logFloor != null) baseYAxis.min = logFloor;
     const yAxisConfig = chart._oobAxisMax
         ? oobYAxis(baseYAxis, chart._oobAxisMax, range.max)
         : baseYAxis;
@@ -401,7 +518,7 @@ export function configureScatterChart(chart) {
     // drawn behind the lines/dots (z:1). Native-resolution render only — the
     // decimated path above shows the min/max spread band instead.
     const bandSeries = buildPercentileBandSeries(
-        chart.spec.series_intervals, timeData, percentileLabels, scatterColors, range, chart.interval,
+        seriesIntervals, timeData, percentileLabels, scatterColors, range, chart.interval,
     );
 
     const option = {
