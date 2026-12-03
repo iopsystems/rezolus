@@ -13,7 +13,7 @@ use crate::mcp::correlation::calculate_correlation;
 /// Human description of the candidate space, recorded in `Selection`.
 pub(crate) const CANDIDATE_SET_DESCRIPTION: &str = "all pairs among salient metrics (anomalous or \
     regime-shifted) and top-consumer base metrics, excluding same-base-metric pairs, capped at 12 \
-    by salience";
+    by salience; a pair whose time-joined points are under half of both series is left out";
 
 pub(crate) const CANDIDATE_CAP: usize = 12;
 const MIN_ABS_R: f64 = 0.7;
@@ -115,8 +115,9 @@ pub(crate) fn build_features(raw: Vec<RawCorrelation>, top_n: usize) -> Vec<Corr
 }
 
 /// Run the engine over every candidate pair. Returns the kept features and
-/// the number of pairs actually tested. Engine failures on a pair are
-/// skipped (the pair still counts as tested).
+/// the number of pairs actually tested. Engine failures on a pair, and pairs
+/// whose timestamp-joined points are less than `LOW_COVERAGE` of both
+/// series, are skipped (the pair still counts as tested).
 pub(crate) fn discover(
     data: &dyn MetricsSource,
     candidates: &[Candidate],
@@ -130,6 +131,13 @@ pub(crate) fn discover(
         let Ok(result) = calculate_correlation(data, &a.query, &b.query) else {
             continue;
         };
+        // The record has no field for coverage, so an r computed where the
+        // two series mostly cover different times would read as an r over
+        // the whole recording. Leave such a pair out (it still counts as
+        // tested).
+        if result.low_coverage() {
+            continue;
+        }
         raw.push(RawCorrelation {
             metric1: a.name.clone(),
             metric2: b.name.clone(),

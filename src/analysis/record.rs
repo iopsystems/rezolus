@@ -33,7 +33,10 @@
 /// v5: likewise `scheduler_runqueue` and `cpu_migrations` as `scheduler`.
 /// v6: `Coverage.absence_known`; a recording whose source is not rezolus has
 /// an empty `subsystems_absent`.
-pub const RECORD_SCHEMA_VERSION: u32 = 6;
+/// v7: correlations pair the two series by time; `optimal_lag_s` positive
+/// means metric2 follows metric1 (v6 and earlier had the sign reversed); a
+/// pair whose joined points are under half of both series is left out.
+pub const RECORD_SCHEMA_VERSION: u32 = 7;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -472,7 +475,7 @@ mod tests {
     fn record_wire_shape_is_pinned() {
         let v = serde_json::to_value(sample_record()).unwrap();
         let expected = serde_json::json!({
-            "schema_version": 6,
+            "schema_version": 7,
             "context": {
                 "source": "rezolus",
                 "agent_version": "1.2.3",
