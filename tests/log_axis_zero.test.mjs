@@ -233,8 +233,8 @@ test('band render: a 0 in the uncertainty band\'s lower edge is drawn from the f
 });
 
 // Latency charts set range { min: 0, max: 1e11 } (histogram_latency). With a
-// value over range.max the band render parks values: one above the max in the
-// OOB band and one below range.min at range.min.
+// value over range.max the band render parks a value above range.max in the
+// OOB band and a finite value below range.min at range.min.
 const LATENCY = { ...LOG, range: { min: 0, max: 1e11 } };
 
 test('band render with the OOB band active: a -Infinity median is not drawn, and a negative median keeps its raw value', () => {

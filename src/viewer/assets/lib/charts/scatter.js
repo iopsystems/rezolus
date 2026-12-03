@@ -138,7 +138,7 @@ function renderPercentileBands(chart) {
             const place = (v) => {
                 if (v == null || Number.isNaN(v)) return v;
                 // A log axis draws no -Infinity; placing it at range.min would
-                // put it at the log floor below.
+                // draw it there (at the log floor when range.min is 0).
                 if (logScale && v === -Infinity) return v;
                 if (v > range.max) return oob.oobCenter;
                 if (range.min != null && v < range.min) return range.min;

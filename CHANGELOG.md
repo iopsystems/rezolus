@@ -15,7 +15,8 @@
   no value (`null`, `NaN`) go last, and rows with equal values keep the
   earlier name order. Per-CPU (`id=`) rows were listed in id order and now
   sort by value like the rest, and compare-mode rows (baseline, experiment)
-  change places where their values cross. Backported from 6.0 (#1783) in #1788.
+  change places where their values cross. Backported from 6.0 (#1783) in
+  #1788.
 
 ### Fixed
 
