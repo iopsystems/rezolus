@@ -96,7 +96,7 @@ fn main() {
         .subcommand_negates_reqs(true)
         .arg(
             clap::Arg::new("CONFIG")
-                .help("Agent config file (default mode when no subcommand is given), e.g. config/agent.toml")
+                .help("Agent config file (default mode when no subcommand is given), e.g. config/agent.toml; then every *.toml in <dir>/<stem>.d/ (e.g. /etc/rezolus/agent.d/) is merged over it, in file-name order")
                 .value_parser(value_parser!(PathBuf))
                 .action(clap::ArgAction::Set)
                 .required(true)

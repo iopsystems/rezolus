@@ -1,2 +1,3 @@
 bin/rezolus usr/bin/
-config/*.toml etc/rezolus/
+config/etc/*.toml etc/rezolus/
+config/*.toml usr/share/doc/rezolus/examples/

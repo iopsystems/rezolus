@@ -10,8 +10,10 @@ mod log;
 use general::General;
 use log::Log;
 
+/// The agent on the same host. Matches `config/hindsight.toml`, so the installed
+/// `/etc/rezolus/hindsight.toml` can set nothing.
 fn source() -> String {
-    "0.0.0.0:4241".into()
+    "127.0.0.1:4241".into()
 }
 
 fn interval() -> String {
@@ -68,6 +70,9 @@ pub struct Config {
     general: General,
     #[serde(default)]
     log: Log,
+    /// The files `load` read, in the order they were applied.
+    #[serde(skip)]
+    files: Vec<PathBuf>,
 }
 
 impl TryFrom<ArgMatches> for Config {
@@ -88,20 +93,12 @@ impl TryFrom<ArgMatches> for Config {
 }
 
 impl Config {
+    /// Read `path` and the drop-ins in its `<stem>.d/` directory
+    /// ([`crate::common::config_files`]), then check the merged result.
     pub fn load(path: &dyn AsRef<Path>) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| {
-                eprintln!("unable to open config file: {e}");
-                std::process::exit(1);
-            })
-            .unwrap();
-
-        let config: Config = toml::from_str(&content)
-            .map_err(|e| {
-                eprintln!("failed to parse config file: {e}");
-                std::process::exit(1);
-            })
-            .unwrap();
+        let loaded = crate::common::config_files::load::<Config>(path.as_ref())?;
+        let mut config = loaded.config;
+        config.files = loaded.files;
 
         config.general.check();
 
@@ -112,6 +109,11 @@ impl Config {
         &self.log
     }
 
+    /// The config files read, main file first, in the order applied.
+    pub fn files(&self) -> &[std::path::PathBuf] {
+        &self.files
+    }
+
     pub fn general(&self) -> &General {
         &self.general
     }
@@ -120,6 +122,90 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod dropins {
+        use super::*;
+        use crate::common::config_files::test_support::ConfigDir;
+
+        fn load(c: &ConfigDir) -> Config {
+            Config::load(&c.path()).expect("loads")
+        }
+
+        #[test]
+        fn a_dropin_overrides_a_scalar_and_keeps_the_rest_of_its_table() {
+            let c = ConfigDir::new(
+                "hindsight",
+                "[general]\ninterval = \"5s\"\nsource = \"10.0.0.1:4241\"\n",
+            );
+            c.dropin("50-interval.toml", "[general]\ninterval = \"2s\"\n");
+            let config = load(&c);
+            assert_eq!(config.general().interval().to_string(), "2s");
+            assert_eq!(config.general().source().to_string(), "10.0.0.1:4241");
+        }
+
+        #[test]
+        fn dropins_apply_in_lexical_order() {
+            let c = ConfigDir::new("hindsight", "");
+            c.dropin("20.toml", "[general]\ninterval = \"3s\"\n");
+            c.dropin("10.toml", "[general]\ninterval = \"2s\"\n");
+            let config = load(&c);
+            assert_eq!(config.general().interval().to_string(), "3s");
+            assert_eq!(config.files().len(), 3);
+        }
+
+        #[test]
+        fn non_toml_files_and_a_missing_directory_are_ignored() {
+            let c = ConfigDir::new("hindsight", "");
+            assert_eq!(load(&c).files(), [c.path().to_path_buf()]);
+            c.dropin("50.toml.rpmnew", "[general]\ninterval = \"2s\"\n");
+            let config = load(&c);
+            assert_eq!(config.general().interval().to_string(), "1s");
+            assert_eq!(config.files(), [c.path().to_path_buf()]);
+        }
+
+        #[test]
+        fn a_parse_error_names_the_dropin_file() {
+            let c = ConfigDir::new("hindsight", "");
+            let bad = c.dropin("50-bad.toml", "[general\n");
+            let err = Config::load(&c.path()).err().expect("parse error");
+            assert!(err.contains(&bad.display().to_string()), "{err}");
+        }
+    }
+
+    /// The file the packages install at `/etc/rezolus/hindsight.toml`
+    /// (`config/etc/hindsight.toml`) sets nothing.
+    #[test]
+    fn the_installed_etc_file_is_an_empty_config() {
+        let text = include_str!("../../../config/etc/hindsight.toml");
+        let table: toml::Table = text.parse().expect("parses");
+        assert!(
+            table.is_empty(),
+            "sets {:?}",
+            table.keys().collect::<Vec<_>>()
+        );
+        let _: Config = toml::from_str(text).expect("deserializes");
+    }
+
+    /// The reference config (`config/hindsight.toml`, installed as
+    /// documentation) documents the defaults and changes none of them.
+    #[test]
+    fn the_reference_config_changes_no_default() {
+        let reference: Config =
+            toml::from_str(include_str!("../../../config/hindsight.toml")).expect("parses");
+        let bare: Config = toml::from_str("").expect("parses");
+        let (r, b) = (reference.general(), bare.general());
+        assert_eq!(r.interval(), b.interval());
+        assert_eq!(r.duration(), b.duration());
+        assert_eq!(r.source(), b.source());
+        assert_eq!(r.output(), b.output());
+        assert_eq!(r.buffer_dir(), b.buffer_dir());
+        assert_eq!(r.listen(), b.listen());
+        assert_eq!(r.segment_rows(), b.segment_rows());
+        assert_eq!(
+            format!("{:?}", reference.log().level()),
+            format!("{:?}", bare.log().level())
+        );
+    }
 
     /// The buffer must not default into `/tmp`. It is tmpfs on most modern
     /// distributions, so a rolling buffer sized for a useful lookback would sit

@@ -78,6 +78,27 @@ fn ttl() -> String {
     "10ms".into()
 }
 
+/// Remove an empty `[samplers.<merged>]` table when the config also has a
+/// section of one of its old samplers.
+///
+/// An empty section sets nothing, but [`Config::translate_merged_samplers`]
+/// ignores the old sections whenever the merged one is present. The reference
+/// `config/agent.toml` has empty `[samplers.blockio]`, `[samplers.scheduler]`
+/// and `[samplers.syscall]` sections, so with it as the main file an old
+/// section in a drop-in would otherwise be ignored.
+fn drop_empty_merged_sections(table: &mut toml::Table) {
+    let Some(toml::Value::Table(samplers)) = table.get_mut("samplers") else {
+        return;
+    };
+    for (merged, parts) in MERGED_SAMPLERS {
+        let has_old = parts.iter().any(|(old, _, _)| samplers.contains_key(*old));
+        let empty = matches!(samplers.get(*merged), Some(toml::Value::Table(t)) if t.is_empty());
+        if has_old && empty {
+            samplers.remove(*merged);
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct Config {
     #[serde(default)]
@@ -92,23 +113,19 @@ pub struct Config {
     defaults: SamplerConfig,
     #[serde(default)]
     samplers: HashMap<String, SamplerConfig>,
+    /// The files `load` read, in the order they were applied.
+    #[serde(skip)]
+    files: Vec<std::path::PathBuf>,
 }
 
 impl Config {
+    /// Read `path` and the drop-ins in its `<stem>.d/` directory
+    /// ([`crate::common::config_files`]), then check the merged result.
     pub fn load(path: &dyn AsRef<Path>) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| {
-                eprintln!("unable to open config file: {e}");
-                std::process::exit(1);
-            })
-            .unwrap();
-
-        let mut config: Config = toml::from_str(&content)
-            .map_err(|e| {
-                eprintln!("failed to parse config file: {e}");
-                std::process::exit(1);
-            })
-            .unwrap();
+        let (mut table, files) = crate::common::config_files::load_table(path.as_ref())?;
+        drop_empty_merged_sections(&mut table);
+        let mut config: Config = crate::common::config_files::deserialize(table, &files)?;
+        config.files = files;
 
         for warning in config.translate_merged_samplers() {
             eprintln!("config: {warning}");
@@ -139,8 +156,9 @@ impl Config {
     /// neither adds nor drops a part. The merged sampler is enabled when any
     /// part is. The `cgroup_attribution` of an old sampler that had a
     /// per-cgroup path becomes the merged section's; on one that had none it
-    /// did nothing, and is reported and dropped. A section for the merged sampler wins over old ones, which
-    /// are then reported as ignored.
+    /// did nothing, and is reported and dropped. A non-empty section for the
+    /// merged sampler wins over old ones, which are then reported as ignored;
+    /// `load` removes an empty one first (`drop_empty_merged_sections`).
     fn translate_merged_samplers(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
         for (merged, parts) in MERGED_SAMPLERS {
@@ -274,6 +292,11 @@ impl Config {
 
     pub fn log(&self) -> &Log {
         &self.log
+    }
+
+    /// The config files read, main file first, in the order applied.
+    pub fn files(&self) -> &[std::path::PathBuf] {
+        &self.files
     }
 
     pub fn general(&self) -> &General {
@@ -436,6 +459,171 @@ mod tests {
         toml::from_str(toml).expect("valid config")
     }
 
+    mod dropins {
+        use super::*;
+        use crate::common::config_files::test_support::ConfigDir;
+
+        fn load(c: &ConfigDir) -> Config {
+            Config::load(&c.path()).expect("loads")
+        }
+
+        #[test]
+        fn a_dropin_overrides_a_scalar_in_the_main_file() {
+            let c = ConfigDir::new("agent", "[general]\nttl = \"10ms\"\n");
+            c.dropin("50-ttl.toml", "[general]\nttl = \"20ms\"\n");
+            assert_eq!(load(&c).general().ttl(), Duration::from_millis(20));
+        }
+
+        /// Fails if the drop-ins are applied in any order but byte-wise
+        /// lexical order of file name.
+        #[test]
+        fn dropins_apply_in_lexical_order() {
+            let c = ConfigDir::new("agent", "");
+            // Written in the reverse of the order they apply.
+            c.dropin("20-on.toml", "[samplers.syscall]\nenabled = true\n");
+            c.dropin("10-off.toml", "[samplers.syscall]\nenabled = false\n");
+            let config = load(&c);
+            assert!(config.enabled("syscall"));
+            let names: Vec<_> = config
+                .files()
+                .iter()
+                .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, ["agent.toml", "10-off.toml", "20-on.toml"]);
+        }
+
+        /// Fails if a drop-in's table replaces the main file's instead of
+        /// merging into it, at either level.
+        #[test]
+        fn a_dropin_sampler_section_keeps_the_main_files_other_sections() {
+            let c = ConfigDir::new(
+                "agent",
+                "[samplers.cpu_perf]\nenabled = false\n[samplers.syscall]\nenabled = false\n",
+            );
+            c.dropin(
+                "50-perf.toml",
+                "[samplers.cpu_perf]\ncgroup_attribution = true\n",
+            );
+            let config = load(&c);
+            assert!(!config.enabled("syscall"), "the other [samplers.*] kept");
+            assert!(!config.enabled("cpu_perf"), "the section's other keys kept");
+            assert!(
+                config.cgroup_attribution("cpu_perf"),
+                "the drop-in's key added"
+            );
+        }
+
+        #[test]
+        fn a_dropin_array_replaces_the_main_files_array() {
+            let c = ConfigDir::new(
+                "agent",
+                "[general]\npmu_priority = [\"cpu_perf\", \"cpu_l3\"]\n",
+            );
+            c.dropin("50-pmu.toml", "[general]\npmu_priority = [\"cpu_l3\"]\n");
+            assert_eq!(load(&c).general().pmu_priority(), ["cpu_l3".to_string()]);
+        }
+
+        #[test]
+        fn files_not_ending_in_toml_and_hidden_files_are_ignored() {
+            let c = ConfigDir::new("agent", "");
+            c.dropin(
+                "50-off.toml.dpkg-old",
+                "[samplers.syscall]\nenabled = false\n",
+            );
+            c.dropin("50-off.conf", "[samplers.syscall]\nenabled = false\n");
+            c.dropin(".50-off.toml", "[samplers.syscall]\nenabled = false\n");
+            let config = load(&c);
+            assert!(config.enabled("syscall"));
+            assert_eq!(config.files(), [c.path().to_path_buf()]);
+        }
+
+        #[test]
+        fn a_missing_dropin_directory_is_not_an_error() {
+            let c = ConfigDir::new("agent", "[samplers.syscall]\nenabled = false\n");
+            let config = load(&c);
+            assert!(!config.enabled("syscall"));
+            assert_eq!(config.files(), [c.path().to_path_buf()]);
+        }
+
+        #[test]
+        fn a_parse_error_names_the_dropin_file() {
+            let c = ConfigDir::new("agent", "");
+            let bad = c.dropin("50-bad.toml", "[samplers.syscall\n");
+            let err = Config::load(&c.path()).err().expect("parse error");
+            assert!(err.contains(&bad.display().to_string()), "{err}");
+        }
+
+        /// The old sampler names in a drop-in are translated once, on the
+        /// merged result, also when the main file has the merged sampler's
+        /// section empty, as the reference config does.
+        #[test]
+        fn merged_sampler_translation_runs_on_the_merged_result() {
+            let c = ConfigDir::new("agent", "[samplers.blockio]\n");
+            c.dropin(
+                "50-old.toml",
+                "[samplers.blockio_latency]\nenabled = false\n",
+            );
+            let config = load(&c);
+            assert!(config.part("blockio", "requests"));
+            assert!(!config.part("blockio", "latency"));
+
+            // The reference config as the main file.
+            let c = ConfigDir::new("agent", include_str!("../../../config/agent.toml"));
+            c.dropin(
+                "50-old.toml",
+                "[samplers.syscall_latency]\nenabled = false\n",
+            );
+            let config = load(&c);
+            assert!(config.part("syscall", "counts"));
+            assert!(!config.part("syscall", "latency"));
+        }
+
+        /// A file that fails alone for a reason the merge resolves (a
+        /// `niceness` without `policy = "normal"`) does not hide the merged
+        /// config's own error.
+        #[test]
+        fn a_type_error_with_dropins_names_the_failing_key() {
+            let c = ConfigDir::new("agent", "[scheduler]\npolicy = \"normal\"\n");
+            c.dropin("10-nice.toml", "[scheduler]\nniceness = 5\n");
+            c.dropin("20-ttl.toml", "[general]\nttl = 5\n");
+            let err = Config::load(&c.path()).err().expect("type error");
+            assert!(err.contains("general.ttl"), "{err}");
+            assert!(!err.contains("niceness"), "{err}");
+        }
+
+        /// A merged sampler's section that sets something still wins over an
+        /// old section, as in a single file.
+        #[test]
+        fn a_non_empty_merged_section_still_wins() {
+            let c = ConfigDir::new("agent", "[samplers.blockio]\nenabled = false\n");
+            c.dropin(
+                "50-old.toml",
+                "[samplers.blockio_latency]\nenabled = true\n",
+            );
+            assert!(!load(&c).enabled("blockio"));
+        }
+    }
+
+    /// The file the packages install at `/etc/rezolus/agent.toml`
+    /// (`config/etc/agent.toml`) sets nothing: it deserializes to the same
+    /// config as an empty file.
+    #[test]
+    fn the_installed_etc_file_is_an_empty_config() {
+        let text = include_str!("../../../config/etc/agent.toml");
+        let table: toml::Table = text.parse().expect("parses");
+        assert!(
+            table.is_empty(),
+            "sets {:?}",
+            table.keys().collect::<Vec<_>>()
+        );
+        let installed = config(text);
+        let bare = config("");
+        assert_eq!(installed.general().ttl(), bare.general().ttl());
+        for &name in crate::analysis::extract::context::EXPECTED_SUBSYSTEMS {
+            assert_eq!(installed.enabled(name), bare.enabled(name), "{name}");
+        }
+    }
+
     #[test]
     fn cgroup_attribution_is_off_unless_asked_for() {
         let c = config("[samplers.ext4_ops]\nenabled = true\n");
@@ -569,9 +757,9 @@ mod tests {
         assert!(w[1].contains("not_a_sampler"));
     }
 
-    /// The config the packages install (`config/agent.toml`, which the deb
-    /// and the rpm put at `/etc/rezolus/agent.toml`) documents the defaults
-    /// and must not change them: every sampler is enabled, attributed and
+    /// The reference config (`config/agent.toml`, which the deb and the rpm
+    /// install as `/usr/share/doc/rezolus/examples/agent.toml`) documents the
+    /// defaults and must not change them: every sampler is enabled, attributed and
     /// paced the same with it as with an empty config.
     #[test]
     fn the_packaged_config_changes_no_default() {

@@ -172,7 +172,7 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <!-- Hindsight -->
 <section class="mb-16" id="hindsight">
 <h2 class="text-xl font-bold mb-4">You run hindsight</h2>
-<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">The packaged <code>/etc/rezolus/hindsight.toml</code> changes its <code>output</code> from <code>/var/lib/rezolus/rezolus.rez</code> to <code>/var/lib/rezolus/rezolus.dendro</code>. A SIGHUP capture is written beside it as <code>rezolus-&lt;timestamp&gt;.dendro</code>.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">The 5.x packaged <code>/etc/rezolus/hindsight.toml</code> set <code>output = "/var/lib/rezolus/rezolus.rez"</code>. The 6.0 package replaces it with a file that sets nothing (see <a class="text-blue-600 dark:text-blue-400" href="#config-files">Package config files</a>), and the default <code>output</code> is <code>/var/lib/rezolus/rezolus.dendro</code>. A SIGHUP capture is written beside it as <code>rezolus-&lt;timestamp&gt;.dendro</code>.</p>
 <ul class="space-y-2 text-lg text-slate-500 dark:text-slate-400 mb-4 list-disc pl-6">
 <li>If you never edited the file, the package upgrade replaces it and hindsight writes to the new path.</li>
 <li>If you edited it, dpkg asks which version to keep (and keeps yours under <code>--force-confold</code>). rpm keeps yours and writes the new one beside it as <code>hindsight.toml.rpmnew</code>.</li>
@@ -302,6 +302,25 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <li><code>ext4_journal</code> reports in nanoseconds instead of jiffies. <code>phase="wait"</code> and <code>phase="request_delay"</code> are removed. Its values are not comparable with 5.x recordings.</li>
 <li>On macOS, <code>cpu_usage</code> is one series per CPU with an <code>id</code> label, and the <code>nice</code> state is gone (niced time counts as <code>user</code>).</li>
 </ul>
+</section>
+
+<!-- Package config files -->
+<section class="mb-16" id="config-files">
+<h2 class="text-xl font-bold mb-4">Package config files</h2>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">The packages install <code>/etc/rezolus/agent.toml</code>, <code>exporter.toml</code> and <code>hindsight.toml</code> as files that set nothing, and create the empty directories <code>/etc/rezolus/agent.d/</code>, <code>exporter.d/</code> and <code>hindsight.d/</code>. Each service reads its main file, then the <code>*.toml</code> files in its <code>.d/</code> directory in byte-wise order of file name. The fully commented reference configs are installed at <code>/usr/share/doc/rezolus/examples/</code>. The packages install no file in the <code>.d/</code> directories, so later upgrades do not prompt over local settings kept there.</p>
+<ul class="space-y-2 text-lg text-slate-500 dark:text-slate-400 mb-4 list-disc pl-6">
+<li>If you never edited a file, the upgrade replaces it with a file that sets nothing. The only value that changes is hindsight's <code>output</code>, from <code>/var/lib/rezolus/rezolus.rez</code> to <code>/var/lib/rezolus/rezolus.dendro</code> (see <a class="text-blue-600 dark:text-blue-400" href="#hindsight">You run hindsight</a>).</li>
+<li>If you edited one, this upgrade prompts one last time on dpkg (and keeps yours under <code>--force-confold</code>); rpm keeps yours and writes the new one as <code>.rpmnew</code>. Keep your file, then move your settings into a file in the <code>.d/</code> directory, such as <code>/etc/rezolus/agent.d/50-local.toml</code>, and install the package's version of the main file.</li>
+</ul>
+<div class="bg-slate-900 text-slate-300 rounded-xl overflow-hidden mb-4">
+<div class="p-5 font-mono text-base leading-8">
+<div class="text-slate-500 text-sm"># after moving your settings into agent.d/50-local.toml (deb):</div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">$</span><code class="text-green-400">sudo mv /etc/rezolus/agent.toml.dpkg-dist /etc/rezolus/agent.toml</code></div>
+<div class="text-slate-500 text-sm"># rpm:</div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">$</span><code class="text-green-400">sudo mv /etc/rezolus/agent.toml.rpmnew /etc/rezolus/agent.toml</code></div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">$</span><code class="text-green-400">sudo systemctl restart rezolus</code></div>
+</div>
+</div>
 </section>
 
 <!-- Removed -->

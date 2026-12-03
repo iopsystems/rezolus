@@ -17,7 +17,7 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Arguments:
-  <CONFIG>  Agent config file (default mode when no subcommand is given), e.g. config/agent.toml
+  <CONFIG>  Agent config file (default mode when no subcommand is given), e.g. config/agent.toml; then every *.toml in <dir>/<stem>.d/ (e.g. /etc/rezolus/agent.d/) is merged over it, in file-name order
 
 Options:
   -h, --help     Print help (see more with '--help')
@@ -70,7 +70,7 @@ Commands:
 
 Arguments:
   <CONFIG>
-          Agent config file (default mode when no subcommand is given), e.g. config/agent.toml
+          Agent config file (default mode when no subcommand is given), e.g. config/agent.toml; then every *.toml in <dir>/<stem>.d/ (e.g. /etc/rezolus/agent.d/) is merged over it, in file-name order
 
 Options:
   -h, --help

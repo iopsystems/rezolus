@@ -1,3 +1,17 @@
+# Rezolus agent reference configuration.
+#
+# Every setting below is documented with its default. The Linux packages
+# install this file as /usr/share/doc/rezolus/examples/agent.toml and install
+# /etc/rezolus/agent.toml as a file that sets nothing (config/etc/agent.toml).
+#
+# Rezolus reads the config file it is given, <dir>/<stem>.toml (here
+# agent.toml), then each file in <dir>/<stem>.d/ whose name ends in .toml and
+# does not start with ".", in byte-wise order of file name. Tables merge key by
+# key; a later file's string, number, boolean or array replaces the earlier
+# value whole. On a packaged install, put local settings in a file of your own
+# such as /etc/rezolus/agent.d/50-local.toml: the package installs nothing in
+# that directory, so an upgrade never replaces or prompts over it.
+
 [general]
 listen = "0.0.0.0:4241"
 
@@ -90,6 +104,12 @@ ttl = "10ms"
 # metrics for everyone else's. `/samplers` reports which samplers were skipped
 # and how many counters were free when they were considered.
 # reserved_pmu_counters = 0
+
+# The CPUs `reserved_pmu_counters` applies to, as a list like "0-3,8,12-15".
+# Unset means every CPU. Set it to the CPUs where something else needs the
+# counters, such as the cores that run guest vCPUs, so the agent keeps its
+# hardware metrics on the others.
+# reserved_pmu_cpus = "0-3"
 
 # The order in which PMU samplers claim counters.
 #

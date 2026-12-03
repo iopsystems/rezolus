@@ -1,0 +1,3 @@
+etc/rezolus/agent.d
+etc/rezolus/exporter.d
+etc/rezolus/hindsight.d

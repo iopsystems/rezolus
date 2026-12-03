@@ -268,7 +268,31 @@ Configuration files are located in `/etc/rezolus/`:
 - `exporter.toml` - Prometheus exporter settings
 - `hindsight.toml` - Hindsight service configuration
 
-To modify which samplers are enabled or adjust collection intervals, edit `/etc/rezolus/agent.toml` and restart the service:
+The packages install each of these as a file that sets nothing, and create an
+empty drop-in directory beside each: `agent.d/`, `exporter.d/` and
+`hindsight.d/`. The reference configs, with every setting and its default
+documented, are installed at `/usr/share/doc/rezolus/examples/`.
+
+Each service reads its main file, then every file in its `.d/` directory whose
+name ends in `.toml` and does not start with `.`, in byte-wise order of file
+name. Tables merge key by key; a later file's string, number, boolean or array
+replaces the earlier value whole. A drop-in that cannot be read, including a
+symlink to a missing file, is an error. A parse error names the file and line;
+a type error names the key and lists the files read. At log level `info` (the
+default) the startup log lists the files read. The packages install no file
+in the `.d/` directories, so an upgrade never replaces or prompts over the
+files there.
+
+To modify which samplers are enabled or adjust collection intervals, put the
+settings in a file of your own, such as `/etc/rezolus/agent.d/50-local.toml`:
+
+```toml
+[samplers.cpu_perf]
+enabled = false
+```
+
+make it readable by the user the service runs as (`rezolus` for the exporter
+and hindsight; `sudo chmod 644 FILE`), and restart the service:
 
 ```bash
 sudo systemctl restart rezolus
