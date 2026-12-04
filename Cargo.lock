@@ -2495,9 +2495,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-charts"
-version = "0.1.7"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ac7aa5a87ae8537483ab4d049f1dcabad3923b2465714487b87e9805b08018d"
+checksum = "a506fc0835199463480bca7d288dc399a9f8cafb11f08c4f651cf537b64f3132"
 dependencies = [
  "include_dir",
  "serde",

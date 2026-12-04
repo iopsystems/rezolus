@@ -395,10 +395,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   Its charts (in the sections and in the Selection and Notebook views) are
   now given the window they were queried over as `time_range`, so that they
   share the run's time axis and show blank space where the recording has no
-  rows. The chart modules in metriken-charts 0.1.5, which this build uses,
-  ignore `time_range`, so the charts still span the recording's rows. A/B
+  rows. metriken-charts 0.1.8 draws the axis from `time_range`. A/B
   comparisons and recordings shown beside one are unchanged. The 6.0
   prereleases report the recording's own range.
+
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built
