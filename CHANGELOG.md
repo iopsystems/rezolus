@@ -364,6 +364,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cgroup_cpu_usage` says it is tick-sampled.** It is built from each
+  task's `utime` and `stime`, which advance a whole scheduler tick at a time,
+  and can differ from `cpu.stat` `usage_usec` (each task's exact
+  `sum_exec_runtime`) for a cgroup throttled by a CPU quota or whose tasks run
+  in short bursts: measured from 6% low to 67% high on kernels 7.2 and 6.18
+  with HZ=250, against 0.12% for a busy cgroup with no quota. The description and
+  `docs/metrics.md` now say so. The values are unchanged.
+
 - **The runqueue metrics say they include time throttled by a CPU quota.**
   `scheduler_runqueue_latency`, `scheduler_runqueue_wait` and
   `cgroup_scheduler_runqueue_wait` time a task from its wakeup or preemption
