@@ -370,7 +370,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `sum_exec_runtime`) for a cgroup throttled by a CPU quota or whose tasks run
   in short bursts: measured from 6% low to 67% high on kernels 7.2 and 6.18
   with HZ=250, against 0.12% for a busy cgroup with no quota. The description and
-  `docs/metrics.md` now say so. The values are unchanged.
+  `docs/metrics.md` now say so. The values are unchanged. (#1793)
 
 - **The runqueue metrics say they include time throttled by a CPU quota.**
   `scheduler_runqueue_latency`, `scheduler_runqueue_wait` and
@@ -378,7 +378,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   to its next switch-in, which includes time held on a runqueue throttled by a
   cgroup's `cpu.max` quota; their descriptions said only "time spent in the
   runqueue". The Cgroups page's Runqueue Wait plots now say so too. The
-  Scheduler page's descriptions already did.
+  Scheduler page's descriptions already did. (#1793)
 
 - **`cgroup_cpu_bandwidth_periods` and `cgroup_cpu_bandwidth_throttled_periods`
   advance every period.** They were copied from the kernel only when a
@@ -389,7 +389,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `nr_throttled`. A cgroup that reused the id of an earlier one also read 0
   until its counts passed the earlier cgroup's; all five per-cgroup counters
   are now zeroed when a new cgroup is seen. Releases from 5.0.0 and the 6.0
-  prereleases have this.
+  prereleases have this. (#1793)
 
 - **`cgroup_cpu_throttled` counts throttles that took effect.** It was
   incremented when `throttle_cfs_rq` was entered, and the kernel often returns
@@ -406,7 +406,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   while a task is waiting on it, from kernel 6.6; before 6.6 the two measure
   the same thing. They agree to 0.4% for busy cgroups on kernel 7.2 and to
   1.3% on 6.18; the first read 14% to 16% higher for a cgroup whose task
-  is asleep for part of each throttle.
+  is asleep for part of each throttle. (#1793)
 
 - **A log y-axis no longer collapses when a series holds 0.** On a
   percentile chart with a log y-axis, a value of 0 or less is drawn at the
