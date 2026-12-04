@@ -1,7 +1,7 @@
 # Rezolus 6.0.0: release readiness
 
-**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-02. At 52186192
-`Cargo.toml` was at `6.0.0-alpha.178`; no `v6.*` tag exists and the latest release is v5.33.1.
+**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-04. At 52186192
+`Cargo.toml` was at `6.0.0-alpha.178`; no `v6.*` tag exists and the latest release is v5.33.2.
 Every GO criterion's status at 52186192 is under "Status at 6.0.0-alpha.178"
 below.
 This entry lists what has to be true before 6.0.0 is tagged and in what order,
@@ -43,7 +43,7 @@ The container row was updated on 2026-12-02 for decision 19.
 
 | GO criterion | Status | Evidence |
 |---|---|---|
-| Fixture tests pass in CI | Passed on the fork's Linux debug jobs; not shown in upstream CI | `tests/released_archives.rs` runs in `cargo.yml`'s `test` step (`cargo test --workspace --exclude viewer --tests --bins`). The fork's run 46772827691 at 52186192 passed it on `build-ubuntu-22.04-debug` and `build-ubuntu-24.04-debug`, and on `build-macos-latest-debug` and `build-ubuntu-26.04-debug` before those were cancelled. It also passed locally on macOS (aarch64). See "CI" below |
+| Fixture tests pass in CI | Passed on all four fork debug jobs at 52186192; not shown in upstream CI | `tests/released_archives.rs` runs in `cargo.yml`'s `test` step (`cargo test --workspace --exclude viewer --tests --bins`). The fork's run 46772827691 at 52186192 passed it on `build-ubuntu-22.04-debug` and `build-ubuntu-24.04-debug`, and, in the run's second attempt, on `build-macos-latest-debug` and `build-ubuntu-26.04-debug`. It also passed locally on macOS (aarch64). See "CI" below |
 | Endpoint detection; agents older than 5.21.0 refused, with tests | Met | metriken-recorder `detect`; `src/recorder/agent_probe.rs` tests `an_unstreamable_agent_is_refused_by_version_pointing_at_a_5x_recorder`, `an_agent_without_a_stream_is_refused_by_version`, `predates_stream_compares_the_release` |
 | No 6.x mode writes `.rez`, parquet or raw | Met | Every row of the inventory below is removed or writes `.dendro` (#1554, #1657, #1758, #1760) |
 | No `RezArchive`, `StreamRecorderV3`, `MsgpackToParquet`, `ArrowWriter`, `copy_recordings_into` outside tests | Met | `git grep` over `src/`, `crates/viewer`, `crates/report-save` finds `ArrowWriter` only inside `mod tests` (`crates/report-save/src/lib.rs:436`, `src/parquet_tools/ab_tarball.rs:131`, `src/parquet_tools/combined_parquet.rs:447`) and in decision 12's staging writer (`combined_parquet.rs:369`), and none of the other four |
@@ -66,30 +66,103 @@ The fork's run at 52186192 (brayniac/rezolus 46772827691, from syncing
 the fork's `main`) passed every step, smoketest and sampler health
 included, on `build-ubuntu-22.04-debug` and `build-ubuntu-24.04-debug`, and
 the `check`, `clippy`, `clippy-deny`, `rustfmt`, `audit`,
-`test-developer-mode` and `wasm-viewer` jobs. `build-ubuntu-24.04-release`
-ended with exit 143 (SIGTERM) during its build step after 11 minutes, and
-fail-fast cancelled the macOS, 26.04 and 22.04 release jobs and the macOS
-and 26.04 debug jobs. The fork's run at 04ade616 (2026-11-18) failed in
-`build-ubuntu-26.04-release` after 55 minutes with no step recorded;
-GitHub's annotation says the hosted runner lost communication with the
-server. What sent the SIGTERM at 52186192 is not known. The release builds,
-and the doctests, smoketest and sampler health steps on macOS and 26.04,
-are not shown at 52186192.
+`test-developer-mode` and `wasm-viewer` jobs. In its first attempt
+`build-ubuntu-24.04-release` ended with exit 143 (SIGTERM) during its
+build step after 11 minutes, and fail-fast cancelled the macOS, 26.04 and
+22.04 release jobs and the macOS and 26.04 debug jobs. The second attempt
+(2026-12-02) ran those six jobs again and all passed, so every job of the
+workflow, the release builds included, has passed at 52186192. The fork's
+run at 04ade616 (2026-11-18, 44394785001) failed in
+`build-ubuntu-26.04-release` after 55 minutes.
 
-Upstream, the Actions API lists one run in total created between
-2026-10-31 and 2026-11-29, and none of the 40 most recent pull requests
-merged into `main` (#1703 to #1763, from forks and from same-repository
-branches) shows a check. That listing is incomplete: in the same period
-v5.30.0, v5.31.0, v5.32.0 and v5.33.0 were tagged and released by
+Both fork failures are the GitHub-hosted runner going away, not a build or
+test failure (checked 2026-12-04):
+
+| Job | Image, host | Ran | Step | Last output |
+|---|---|---|---|---|
+| 143090563892, 24.04 release, run 46772827691 attempt 1 | `ubuntu-24.04` 20261129.29.1, AWS us-east-1 | 11 min 29 s | `build` | `Compiling viewer v0.1.0` at 23:54:34, nothing for 3 minutes, then at 23:57:30 `##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.` and `Process completed with exit code 143.` |
+| 135121733425, 26.04 release, run 44394785001 | `ubuntu-26.04` | 55 min | none recorded | No log (the logs API returns `BlobNotFound`). Annotation: "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error." |
+
+Ruled out for both jobs:
+
+- Job timeout. No job in `.github/workflows/cargo.yml` sets
+  `timeout-minutes`, so the limit is GitHub's default of 360 minutes; the
+  jobs ended at 11 and 55 minutes.
+- Cancellation by a newer push. Push runs take `github.run_id` as their
+  concurrency group and `cancel-in-progress` is false for pushes, so no
+  run cancels a push run. A cancelled job ends `cancelled` with "The
+  operation was canceled", as the jobs fail-fast stopped did; 143090563892
+  ended `failure` with the shutdown message.
+
+Ruled out for 143090563892 only, since 135121733425 has no log and run
+44394785001 was not rerun:
+
+- Disk full. The log of 143090563892 has no `No space left on device`.
+- A deterministic cost of the code or the image. The second attempt of the
+  same commit passed `build-ubuntu-24.04-release` in 35 minutes
+  (143682543857, image 20261122.23.1, AWS us-west-2), and upstream's
+  144688354302 passed it on the failing image version 20261129.29.1 (Azure
+  centralus, bc4a79e8). None of the three had a warm cache: each logs `No
+  cache found.` from `rust-cache`. This does not rule out memory use that
+  varies from run to run.
+- Differing runner limits. Both repositories are public, and GitHub's
+  standard hosted runners for public repositories are one size whichever
+  account owns the repository; neither job logged `nproc` or `free`, so
+  this rests on GitHub's documentation. The host cloud does not decide it
+  either: the failure ran on AWS, and the passing second attempt did too.
+
+At 04ade616 a deterministic cost is not excluded, though the 26.04 release
+job passed on the fork at 52186192 (143682543890) and in every listed
+upstream push run on `main` from 40740621244 on except 41086380136.
+
+Upstream does not fail this way. The 34 `cargo-build` push runs on `main`
+that the runs API listed on 2026-12-04, from 40355338902 (2026-10-26) to
+47228292510 (2026-12-03), ran 124 release jobs (the 12 runs before
+40740621244 have no 26.04 jobs): 120 passed in 8 to 64 minutes (Linux 13 to
+46, macOS 8 to 64), one failed with exit 101 (41086380136,
+`build-ubuntu-26.04-release`, a build or test failure), and fail-fast
+cancelled the other three of that run. None lost its runner. The count
+depends on the runs listing, which has a gap described below. Pull requests
+build debug only (the `setup` job), and #1771, #1775 to #1777, #1779 to
+#1781, #1783 and #1786 merged into `main` and #1765, #1766, #1785, #1788 and
+#1789 into `release/5.x` show their checks passing (`gh pr checks`). On the fork, the runner was lost in 2 of the 4
+push runs since 2026-10-30 (a123af42 and 5d63ca7b passed); its earlier
+push failures (2026-09-18, two on 2026-09-22, 2026-10-01) were exit 101.
+
+The cause is a hosted-runner loss on the fork, and which kind is unknown:
+the runner VM running out of memory, or GitHub stopping the VM. At
+143090563892 the runner process logged its own shutdown message and exit
+143, which fits a VM being stopped better than the OOM killer, which sends
+SIGKILL to the largest process (a `rustc` here) and would end cargo with
+exit 101. 135121733425's lost communication fits either. Nothing in CI is
+changed, since upstream's release jobs pass and the GO criterion is a run
+on iopsystems/rezolus at the commit to be tagged. To tell the two apart,
+start a sampler inside the `build` step itself, `(set +e; while sleep 10; do
+free -m; df -h /; sudo dmesg | grep -iE 'oom|killed process' | tail -3; done) &
+cargo build ...`: memory near zero in the last sample before a loss means
+the VM ran out of memory, and ample memory means it was stopped. This shows
+nothing for a loss that also loses the log, as at 135121733425.
+
+Upstream's Actions listing has a gap. The runs API listed one run for
+iopsystems/rezolus created between 2026-10-31 and 2026-11-29 when queried
+on 2026-12-02 (on 2026-12-04, zero), and none of the 40 most recent pull
+requests merged into `main` (#1703 to #1763, from forks and from
+same-repository branches) showed a check. In the same period v5.30.0,
+v5.31.0, v5.32.0 and v5.33.0 were tagged and released by
 `github-actions[bot]`, which only the `Tag Release` and `Release`
-workflows do, yet no run for them is listed. Runs are listed again from
-2026-11-30 (dependabot's f9772ade into `main`; `release/5.x` on
-2026-12-01). Whether pull requests into `main` ran CI in November is
-therefore not known from the API. No pull request has merged into `main`
-since runs reappeared; the next one shows whether its checks run and are
-listed. The repository's `ci-status` ruleset requires `verify all tests
-pass`, the macOS, 22.04 and 24.04 debug build jobs, `check`, `setup`, `audit`, clippy, rustfmt and
-`wasm-viewer` on `main`, and lets the repository admin role bypass it.
+workflows do, so runs happened that are not listed. On 2026-12-02,
+`actions/runs?head_sha=9d894535fc91938489b4f58674107afdc707681e` returned
+`total_count` 0 while the unfiltered list showed that commit's run; on
+2026-12-04 the same filter returned two runs. Do not take "no runs" from
+the `head_sha` filter as evidence; use `gh pr checks` or the unfiltered
+list. Runs are listed again from 2026-11-30 (dependabot's f9772ade into
+`main`), and the pull requests merged since show their
+checks. The gap is most likely in the API's listing. Deletion of the
+runs was not ruled out: the organization audit log was not checked
+(decided 2026-12-04). The repository's `ci-status` ruleset requires
+`verify all tests pass`, the macOS, 22.04 and 24.04 debug build jobs,
+`check`, `setup`, `audit`, clippy, rustfmt and `wasm-viewer` on `main`, and
+lets the repository admin role bypass it.
 
 ### Confidence items outside the GO criteria
 
