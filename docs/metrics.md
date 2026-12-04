@@ -2034,9 +2034,26 @@ On every kernel, a switch that preempts the task counts as involuntary
 whatever the task's state, as the kernel counts it: a preempted task stays on
 the runqueue, and its runqueue latency is measured from the preemption.
 
+Runqueue latency and wait include time a task is held on a runqueue throttled
+by a cgroup CPU quota (`cpu.max`), the cgroup's own or an ancestor's. The
+sampler times a task from its wakeup or preemption to its next switch-in and
+does not see the throttle in between. A cgroup at a CPU limit therefore shows
+runqueue wait even on idle CPUs. Each held task adds its own wait. With the
+cgroup's own quota and one task per throttled runqueue that stays runnable, the
+wait is close to the cgroup's throttled time. With more tasks per runqueue it
+is higher, and a task asleep for part of a throttle adds less. Measured on
+kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
+
+- one busy thread under a quota of 20 ms per 100 ms: 24.0 s of runqueue wait,
+  against 23.8 to 24.0 s of `cpu.stat` `throttled_usec`
+- one thread doing 2 ms of work every 10 ms under a 10 ms quota: 14.9 to
+  15.0 s of runqueue wait, against 16.9 to 17.1 s of
+  `cgroup_cpu_throttled_time`
+- a thread under a quota it never reached: 0.1 to 0.4 s, as with no quota
+
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `scheduler_runqueue_latency` | Distribution of the amount of time tasks were waiting in the runqueue | |
+| `scheduler_runqueue_latency` | Distribution of the time tasks waited between becoming runnable and running, including time held on a runqueue throttled by a cgroup CPU quota | |
 | `scheduler_running` | Distribution of the amount of time tasks were on-CPU | |
 | `scheduler_offcpu` | Distribution of the amount of time tasks were off-CPU | |
 | `scheduler_uninterruptible` | Distribution of the amount of time tasks were off-CPU in uninterruptible sleep (D state), a subset of `scheduler_offcpu` | |

@@ -228,6 +228,14 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             "Runqueue Wait",
             format!("{prefix}-runqueue-wait"),
             Unit::Time,
+        )
+        .with_description(
+            "Time the cgroup's tasks spent runnable but not running, summed over tasks, so \
+             N tasks waiting at once add N s/s. It includes time held on a runqueue \
+             throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a \
+             CPU limit shows runqueue wait even when CPUs are idle. With its own quota and \
+             one task per throttled runqueue that stays runnable, that is close to its CPU \
+             Throttled Time.",
         ),
         rate("cgroup_scheduler_runqueue_wait"),
     );

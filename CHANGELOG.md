@@ -364,6 +364,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The runqueue metrics say they include time throttled by a CPU quota.**
+  `scheduler_runqueue_latency`, `scheduler_runqueue_wait` and
+  `cgroup_scheduler_runqueue_wait` time a task from its wakeup or preemption
+  to its next switch-in, which includes time held on a runqueue throttled by a
+  cgroup's `cpu.max` quota; their descriptions said only "time spent in the
+  runqueue". The Cgroups page's Runqueue Wait plots now say so too. The
+  Scheduler page's descriptions already did.
+
 - **`cgroup_cpu_bandwidth_periods` and `cgroup_cpu_bandwidth_throttled_periods`
   advance every period.** They were copied from the kernel only when a
   throttle ended, so a cgroup with a `cpu.max` quota that was never throttled

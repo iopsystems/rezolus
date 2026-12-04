@@ -88,7 +88,8 @@
               "title": "Runqueue Wait",
               "id": "aggregate-runqueue-wait",
               "unit": "time",
-              "query": "sum(irate(cgroup_scheduler_runqueue_wait{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+              "query": "sum(irate(cgroup_scheduler_runqueue_wait{name!~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time."
             },
             {
               "kind": "counter",
@@ -558,7 +559,8 @@
               "id": "individual-runqueue-wait",
               "style": "multi",
               "unit": "time",
-              "query": "sum by (name) (irate(cgroup_scheduler_runqueue_wait{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+              "query": "sum by (name) (irate(cgroup_scheduler_runqueue_wait{name=~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time."
             },
             {
               "kind": "counter",

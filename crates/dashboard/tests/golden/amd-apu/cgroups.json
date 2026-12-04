@@ -147,7 +147,8 @@
                   "precision": 2,
                   "log_scale": null,
                   "value_label": null
-                }
+                },
+                "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time."
               },
               "promql_query": "sum(irate(cgroup_scheduler_runqueue_wait{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
@@ -1290,6 +1291,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
+                "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time.",
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_scheduler_runqueue_wait{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
