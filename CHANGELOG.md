@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [5.33.2] - 2026-12-04
+
 ### Changed
 
 - **A query that reads a counter without `rate()` or `irate()` says so.**
@@ -7,7 +9,7 @@
   viewer's query explorer failed with "Metric not found" for a metric the
   recording holds; the error now names the metric as a counter to read
   through `rate()` or `irate()`. A bare selector still reads gauges.
-  (metriken-query 0.33.3)
+  (metriken-query 0.33.3, #1785)
 
 - **A chart tooltip lists its rows by value, largest first.** Pinned rows
   still come first, and the order applies within the pinned and unpinned
@@ -38,13 +40,13 @@
   unescaping (write `\.`, not `\\.`), and a `,` inside a pattern splits
   it. The Cgroups section escapes each selected cgroup name as a regex, so
   names containing `.` or a systemd `\x2d` still select exactly that
-  cgroup. (#1745)
+  cgroup. (#1745, #1785)
 
 - **A query range's last point is no longer dropped.** The end of a range,
   converted from seconds, could fall a few hundred nanoseconds before the
   sample at that time, so a `rate()` or `irate()` chart or
   `rezolus mcp query` result lost its last point. Releases through 5.33.1
-  have this. (metriken-query 0.33.5)
+  have this. (metriken-query 0.33.5, #1785)
 
 - **A percentile chart on a log y-axis draws a value of 0 at the bottom of
   the axis.** A 0 has no position on a log axis, so releases 5.30.0 through
@@ -2361,6 +2363,7 @@ focal.
   a more modern approach to BPF and Perf Event instrumentation. 
 
 [unreleased]: https://github.com/iopsystems/rezolus/compare/v5.33.1...HEAD
+[5.33.2]: https://github.com/iopsystems/rezolus/compare/v5.33.1...v5.33.2
 [5.33.1]: https://github.com/iopsystems/rezolus/compare/v5.33.0...v5.33.1
 [5.33.0]: https://github.com/iopsystems/rezolus/compare/v5.32.0...v5.33.0
 [5.32.0]: https://github.com/iopsystems/rezolus/compare/v5.31.0...v5.32.0
