@@ -143,7 +143,11 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         time.describe(
             "Time cgroup runqueues spent throttled by the CFS bandwidth quota, summed over \
              CPUs, so a cgroup throttled on several CPUs at once records more than 1s/s. \
-             Sustained non-zero values mean quota is the bottleneck.",
+             Sustained non-zero values mean quota is the bottleneck. Throttled Time counts \
+             a throttled runqueue from throttle to unthrottle; Bandwidth Throttled Time is \
+             the kernel's figure (cpu.stat throttled_usec), which from kernel 6.6 counts it \
+             only while a task is waiting on it. On those kernels they differ when the \
+             cgroup's tasks are asleep for part of a throttle.",
         );
         if throttled_time {
             time.plot_promql(

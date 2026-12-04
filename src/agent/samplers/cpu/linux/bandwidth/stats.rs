@@ -84,14 +84,14 @@ pub static CGROUP_CPU_BANDWIDTH_PERIOD_DURATION: GaugeGroup = GaugeGroup::new(MA
 
 #[metric(
     name = "cgroup_cpu_throttled_time",
-    description = "The total time all runqueues in a cgroup throttled by the CPU controller in nanoseconds",
+    description = "Time the cgroup's per-CPU runqueues spent throttled by the CPU bandwidth controller, from throttle to unthrottle, summed over CPUs, in nanoseconds. A throttled runqueue counts whether or not a task is waiting on it; from kernel 6.6, cgroup_cpu_bandwidth_throttled_time counts it only while one is",
     metadata = { unit = "nanoseconds", acq_group = "cpu_bandwidth_cgroup_throttled_time" }
 )]
 pub static CGROUP_CPU_THROTTLED_TIME: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
 #[metric(
     name = "cgroup_cpu_throttled",
-    description = "The number of times all runqueues in a cgroup throttled by the CPU controller",
+    description = "The number of throttles of the cgroup's per-CPU runqueues by the CPU bandwidth controller, each counted when it ends",
     metadata = { unit = "events", acq_group = "cpu_bandwidth_cgroup_throttled_count" }
 )]
 pub static CGROUP_CPU_THROTTLED: CounterGroup = CounterGroup::new(MAX_CGROUPS);
@@ -112,7 +112,7 @@ pub static CGROUP_CPU_BANDWIDTH_THROTTLED_PERIODS: CounterGroup = CounterGroup::
 
 #[metric(
     name = "cgroup_cpu_bandwidth_throttled_time",
-    description = "The total throttled time of all runqueues in a cgroup read from the cgroup cfs_bandwidth statistics",
+    description = "The kernel's throttled time for the cgroup (cpu.stat throttled_usec), summed over CPUs, in nanoseconds. From kernel 6.6 a throttled runqueue counts only while a task is waiting on it; before 6.6 it counts from throttle to unthrottle, as in cgroup_cpu_throttled_time",
     metadata = { unit = "nanoseconds", acq_group = "cpu_bandwidth_cgroup_bandwidth_throttled_time" }
 )]
 pub static CGROUP_CPU_BANDWIDTH_THROTTLED_TIME: CounterGroup = CounterGroup::new(MAX_CGROUPS);

@@ -203,11 +203,24 @@ Instruments CPU bandwidth quotas and throttling in container environments
 |--------|-------------|----------|
 | `cgroup_cpu_bandwidth_period_duration` | The duration of the CFS bandwidth period in nanoseconds | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_quota` | The CPU bandwidth quota assigned to the cgroup in nanoseconds | `name`: the name of the cgroup |
-| `cgroup_cpu_throttled_time` | The total time a cgroup has been throttled by the CPU controller | `name`: the name of the cgroup |
-| `cgroup_cpu_throttled` | The number of times a cgroup has been throttled by the CPU controller |  `name`: the name of the cgroup |
+| `cgroup_cpu_throttled_time` | Time the cgroup's per-CPU runqueues spent throttled by the CPU bandwidth controller, from throttle to unthrottle, summed over CPUs, in nanoseconds | `name`: the name of the cgroup |
+| `cgroup_cpu_throttled` | The number of throttles of the cgroup's per-CPU runqueues, each counted when it ends | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+
+`cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
+different things from kernel 6.6. The first counts each throttled runqueue from
+throttle to unthrottle. The second, the kernel's figure, counts a throttled
+runqueue only while a task is waiting on it. From 6.6 to 6.17 it starts at the
+throttle when a task is queued, else at the next enqueue. From 6.18 it starts
+when the first task is held by the throttle. Before 6.6 the kernel counts from
+throttle to unthrottle, so the two measure the same thing. The two agree when
+the cgroup's tasks stay runnable, and the first is higher when they are
+asleep for part of a throttle. Measured on kernel 7.2 x86_64 and kernel 6.18
+aarch64: within 0.4% (x86) and 1.3% (aarch64) for busy cgroups, and the first
+14% to 16% higher for one thread doing 2 ms of work every 10 ms under a 10 ms
+quota.
 
 ### cpu_cores
 

@@ -64,7 +64,8 @@
               "title": "CPU Throttled Time",
               "id": "aggregate-cpu-throttled-time",
               "unit": "time",
-              "query": "sum(irate(cgroup_cpu_throttled_time{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+              "query": "sum(irate(cgroup_cpu_throttled_time{name!~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Time the cgroup's per-CPU runqueues spent throttled, summed over CPUs, from throttle to unthrottle whether or not a task was waiting. Bandwidth Throttled Time on the Exceptions page is the kernel's figure, which from kernel 6.6 counts only while a task was waiting, and on those kernels reads lower when the cgroup's tasks are asleep for part of a throttle."
             },
             {
               "kind": "counter",
@@ -80,7 +81,7 @@
               "id": "aggregate-cpu-throttle-duration",
               "unit": "time",
               "query": "sum(irate(cgroup_cpu_throttled_time{name!~\"__SELECTED_CGROUPS__\"}[5m])) / sum(irate(cgroup_cpu_throttled{name!~\"__SELECTED_CGROUPS__\"}[5m]))",
-              "description": "Throttled time divided by throttle events, per CPU runqueue. A throttle is counted when it starts and its time is added when it ends, so an interval can show more than any one throttle lasted, 0 while throttles are in progress, or a gap when throttles end and none start."
+              "description": "Throttled time divided by throttle events, per CPU runqueue. Both are added when a throttle ends, so an interval in which no throttle ended shows a gap."
             },
             {
               "kind": "counter",
@@ -522,7 +523,8 @@
               "id": "individual-cpu-throttled-time",
               "style": "multi",
               "unit": "time",
-              "query": "sum by (name) (irate(cgroup_cpu_throttled_time{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+              "query": "sum by (name) (irate(cgroup_cpu_throttled_time{name=~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Time the cgroup's per-CPU runqueues spent throttled, summed over CPUs, from throttle to unthrottle whether or not a task was waiting. Bandwidth Throttled Time on the Exceptions page is the kernel's figure, which from kernel 6.6 counts only while a task was waiting, and on those kernels reads lower when the cgroup's tasks are asleep for part of a throttle."
             },
             {
               "kind": "counter",
@@ -540,7 +542,7 @@
               "style": "multi",
               "unit": "time",
               "query": "sum by (name) (irate(cgroup_cpu_throttled_time{name=~\"__SELECTED_CGROUPS__\"}[5m])) / sum by (name) (irate(cgroup_cpu_throttled{name=~\"__SELECTED_CGROUPS__\"}[5m]))",
-              "description": "Throttled time divided by throttle events, per CPU runqueue. A throttle is counted when it starts and its time is added when it ends, so an interval can show more than any one throttle lasted, 0 while throttles are in progress, or a gap when throttles end and none start."
+              "description": "Throttled time divided by throttle events, per CPU runqueue. Both are added when a throttle ends, so an interval in which no throttle ended shows a gap."
             },
             {
               "kind": "gauge",

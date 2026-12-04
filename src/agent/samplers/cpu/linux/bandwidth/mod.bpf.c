@@ -199,11 +199,15 @@ static __always_inline int handle_throttle_cfs_rq(struct cfs_rq* cfs_rq) {
         }
     }
 
+    // Stamped at entry, before the kernel decides. throttle_cfs_rq returns
+    // without throttling when __assign_cfs_rq_runtime finds runtime in the
+    // global pool. On kernel 7.2 a cgroup that was never throttled entered
+    // here about 100 times a second. Such a stamp is harmless, because only
+    // unthrottle_cfs_rq reads it and a real throttle stamps again first; but
+    // it is why the throttle is counted at unthrottle, not here.
     u64 now = bpf_ktime_get_ns();
     u32 cgroup_runqueue_idx = cpu * MAX_CGROUPS + (u32)cgroup_id;
     bpf_map_update_elem(&throttle_start, &cgroup_runqueue_idx, &now, BPF_ANY);
-
-    array_incr(&throttled_count, cgroup_id);
 
     return 0;
 }
@@ -247,9 +251,12 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     if (!start_ts || *start_ts == 0)
         return 0;
 
+    // One unthrottle per throttle that took effect, so the count and the
+    // time are both added here, when the throttle ends.
     u64 now = bpf_ktime_get_ns();
     u64 duration = now - *start_ts;
     array_add(&throttled_time, cgroup_id, duration);
+    array_incr(&throttled_count, cgroup_id);
 
     u64 zero = 0;
     bpf_map_update_elem(&throttle_start, &cgroup_runqueue_idx, &zero, BPF_ANY);
