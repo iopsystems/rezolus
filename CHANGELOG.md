@@ -364,6 +364,17 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cgroup_cpu_bandwidth_periods` and `cgroup_cpu_bandwidth_throttled_periods`
+  advance every period.** They were copied from the kernel only when a
+  throttle ended, so a cgroup with a `cpu.max` quota that was never throttled
+  read 0 periods, and one throttled now and then advanced only on samples
+  where a throttle ended. They are now read from the CFS period timer, where
+  the kernel advances them, and match `cpu.stat` `nr_periods` and
+  `nr_throttled`. A cgroup that reused the id of an earlier one also read 0
+  until its counts passed the earlier cgroup's; all five per-cgroup counters
+  are now zeroed when a new cgroup is seen. Releases from 5.0.0 and the 6.0
+  prereleases have this.
+
 - **A log y-axis no longer collapses when a series holds 0.** On a
   percentile chart with a log y-axis, a value of 0 or less is drawn at the
   decade floor of the smallest positive value, as a red dot whose tooltip

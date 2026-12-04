@@ -2,12 +2,16 @@
 //! * `tg_set_cfs_bandwidth` (fentry when the kernel's BTF has it, else kprobe)
 //! * `throttle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
 //! * `unthrottle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
+//! * `sched_cfs_period_timer` (fexit when the kernel's BTF has it, else kprobe)
 //!
 //! And produces these stats:
 //! * `cgroup_cpu_bandwidth_quota`
-//! * `cgroup_cpu_bandwidth_period`
+//! * `cgroup_cpu_bandwidth_period_duration`
 //! * `cgroup_cpu_throttled_time`
 //! * `cgroup_cpu_throttled`
+//! * `cgroup_cpu_bandwidth_periods`
+//! * `cgroup_cpu_bandwidth_throttled_periods`
+//! * `cgroup_cpu_bandwidth_throttled_time`
 
 const NAME: &str = "cpu_bandwidth";
 
@@ -120,6 +124,29 @@ fn init(config: Arc<Config>) -> SamplerResult {
         debug!("{NAME}: fentry cannot attach to the CFS bandwidth hooks, using kprobes");
     }
 
+    let mut disabled: Vec<&'static str> = if fentry {
+        vec![
+            "tg_set_cfs_bandwidth_kprobe",
+            "throttle_cfs_rq_kprobe",
+            "unthrottle_cfs_rq_kprobe",
+        ]
+    } else {
+        vec![
+            "tg_set_cfs_bandwidth_fentry",
+            "throttle_cfs_rq_fentry",
+            "unthrottle_cfs_rq_fentry",
+        ]
+    };
+
+    // The period timer is chosen on its own: it is a static function, so a
+    // kernel can have BTF for the three hooks above and not for it, and that
+    // should not send the other three to their kprobes.
+    disabled.extend(unused_twins(&[(
+        "sched_cfs_period_timer",
+        "sched_cfs_period_timer_fexit",
+        "sched_cfs_period_timer_kprobe",
+    )]));
+
     let bpf = BpfBuilder::new(
         &config,
         NAME,
@@ -156,19 +183,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
     )
     .ringbuf_handler("cgroup_info", handle_cgroup_info)
     .ringbuf_handler("bandwidth_info", handle_bandwidth_info)
-    .disabled_programs(if fentry {
-        &[
-            "tg_set_cfs_bandwidth_kprobe",
-            "throttle_cfs_rq_kprobe",
-            "unthrottle_cfs_rq_kprobe",
-        ]
-    } else {
-        &[
-            "tg_set_cfs_bandwidth_fentry",
-            "throttle_cfs_rq_fentry",
-            "unthrottle_cfs_rq_fentry",
-        ]
-    })
+    .disabled_programs(&disabled)
     .build()?;
 
     Ok(Some(Box::new(bpf)))
@@ -224,6 +239,14 @@ impl OpenSkelExt for ModSkel<'_> {
         debug!(
             "{NAME} unthrottle_cfs_rq_kprobe() BPF instruction count: {}",
             self.progs.unthrottle_cfs_rq_kprobe.insn_cnt()
+        );
+        debug!(
+            "{NAME} sched_cfs_period_timer_fexit() BPF instruction count: {}",
+            self.progs.sched_cfs_period_timer_fexit.insn_cnt()
+        );
+        debug!(
+            "{NAME} sched_cfs_period_timer_kprobe() BPF instruction count: {}",
+            self.progs.sched_cfs_period_timer_kprobe.insn_cnt()
         );
     }
 }
