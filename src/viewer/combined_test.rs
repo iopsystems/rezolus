@@ -1873,3 +1873,29 @@ fn every_section_of_a_combined_archive_spans_the_run() {
     let times: Vec<f64> = result[0].values.iter().map(|(t, _)| t - start).collect();
     assert_eq!(times, [5.0], "{busy}");
 }
+
+/// A recording without source uuids has unscoped plots, which the page does
+/// not pin to the queried window, so its sections keep its own time range
+/// and agree with what its charts draw.
+#[test]
+fn a_recording_without_source_uuids_keeps_its_own_time_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = view(&partial_coverage(dir.path()), &[]);
+    for member in state.members.write().iter_mut() {
+        member.sources.clear();
+    }
+    super::metadata::regenerate_dashboards(&state);
+    let ms = |tick: u64| (ANCHOR + tick * 1_000_000_000) as f64 / 1e6;
+    let near = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1.0;
+    for (route, first, last) in [("/cpu", 0, TICKS - 1), ("/cpu@h2", 4, 5)] {
+        let cpu = section(&state, route);
+        assert!(
+            near(&cpu["start_time"], ms(first)) && near(&cpu["end_time"], ms(last)),
+            "{route}: {} .. {}, want {} .. {}",
+            cpu["start_time"],
+            cpu["end_time"],
+            ms(first),
+            ms(last),
+        );
+    }
+}

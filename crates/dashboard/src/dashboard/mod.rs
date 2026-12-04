@@ -402,7 +402,8 @@ pub fn kpi_error_is_notable(e: &metriken_query::QueryError) -> bool {
 ///
 /// Every route but the query explorer and `/source/` renders against
 /// [`Scoped`]: the recording's catalog, its own header (interval, source
-/// and version) with the time range of every recording together, and each
+/// and version) with the time range of every recording together (its own
+/// time range when it has no source uuids), and each
 /// plot's [`Plot::scope`] set to the
 /// uuids of the recording's sources, which are also under
 /// [`combined::SCOPE_KEY`] in the view's metadata. A recording without
@@ -436,9 +437,12 @@ pub fn build_combined_context(
         members.iter().map(|m| m.series_labels.clone()).collect();
     let matchers = combined::scope_matchers(&series_labels);
     let mut notices = Vec::new();
-    // Every section's header spans the recordings together, so a recording
-    // that covers part of the run is drawn on the run's time axis, with
-    // blank space where it has no rows.
+    // The header of a recording with source uuids spans the recordings
+    // together: its plots carry `scope`, which the page pins to the queried
+    // window, so a recording that covers part of the run is drawn on the
+    // run's time axis, with blank space where it has no rows. A recording
+    // without source uuids has unscoped plots, whose axes span their rows,
+    // so its header keeps its own range to match them.
     let span = combined::union_time_range_ns(members.iter().map(|m| m.header.time_range_ns));
 
     struct Part {
@@ -496,7 +500,9 @@ pub fn build_combined_context(
             });
             let simple = sources.into_iter().filter(|s| !s.is_rezolus).collect();
             drop(service_names);
-            scope.header.time_range_ns = span;
+            if !scope.sources.is_empty() {
+                scope.header.time_range_ns = span;
+            }
             Part {
                 scope,
                 template,
