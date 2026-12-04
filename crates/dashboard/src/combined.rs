@@ -1179,7 +1179,9 @@ fn skip_number(bytes: &[u8], i: usize) -> usize {
 // ── One recording of a combined source ──────────────────────────────────
 
 /// What a recording's own reader reports, kept for when it is read through
-/// a combined one: the header of each section its templates render.
+/// a combined one: the header of each section its templates render. A
+/// [`Scope`] may carry a wider time range than the recording's own; see
+/// [`Scope::header`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Header {
     pub interval: f64,
@@ -1198,6 +1200,17 @@ impl Header {
             time_range_ns: data.time_range_ns(),
         }
     }
+}
+
+/// The span from the earliest start to the latest end of `ranges`, in ns;
+/// `None` when none has a range.
+pub fn union_time_range_ns(
+    ranges: impl IntoIterator<Item = Option<(u64, u64)>>,
+) -> Option<(u64, u64)> {
+    ranges
+        .into_iter()
+        .flatten()
+        .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
 }
 
 /// One recording of a combined source.
@@ -1278,6 +1291,10 @@ pub struct Scope {
     /// What selects the recording's series in a listing; see
     /// [`scope_matchers`].
     pub matchers: Vec<Matcher>,
+    /// What the recording's sections report as their header. Its time
+    /// range is every recording's together in a scope of
+    /// [`build_combined_context`](crate::dashboard::build_combined_context),
+    /// so each section is drawn over the whole run.
     pub header: Header,
     pub metadata: HashMap<String, String>,
     /// The archive the combined source reads, when the shell has it: the
@@ -1470,8 +1487,9 @@ pub fn source_uuids(uuids: impl IntoIterator<Item = Option<String>>) -> Vec<Stri
 
 /// A combined source read as one recording of it: the catalog lists only
 /// series whose labels include every matcher, the header and metadata are
-/// the recording's, a range query reads only the recording's sources (its
-/// [`Scope::sources`], as the query's engine scope), and an instant query
+/// the scope's ([`Scope::header`], [`Scope::metadata`]), a range query
+/// reads only the recording's sources (its [`Scope::sources`], as the
+/// query's engine scope), and an instant query
 /// or a `columns` call, which take no scope, is restricted by
 /// [`restrict_query`]. A recording without source uuids has its range
 /// queries restricted by [`restrict_query`] too.

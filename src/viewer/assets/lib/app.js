@@ -10,7 +10,7 @@ import globalColorMapper from './charts/util/colormap.js';
 import { TopNav, Sidebar, countCharts, formatSize } from './ui/layout.js';
 import { collectGroupPlots, baseRoute, sectionCompares, defaultLandingRoute } from './features/group_utils.js';
 import { CpuTopology } from './features/topology.js';
-import { executePromQLRangeQuery, applyResultToPlot, fetchHeatmapsForGroups, substituteCgroupPattern, processDashboardData, clearMetadataCache, clearDisplayTiles, setStepOverride, getStepOverride, setSelectedNode, setSelectedInstance, getSelectedNode, setSelectedGpus, getSelectedGpus, injectLabel, setDisplayMode, getDisplayMode, setRangeOverride, getRangeOverride, clampRangeToExtent, sameExtent, singleInstantNotice, nativeInterval, stepAtLeast, CAPTURE_BASELINE, CAPTURE_EXPERIMENT, listCaptures, captureMetadata, clearCaptureMemo } from './data.js';
+import { executePromQLRangeQuery, currentMetadata, pinTimeRange, defaultRangeFor, applyResultToPlot, fetchHeatmapsForGroups, substituteCgroupPattern, processDashboardData, clearMetadataCache, clearDisplayTiles, setStepOverride, getStepOverride, setSelectedNode, setSelectedInstance, getSelectedNode, setSelectedGpus, getSelectedGpus, injectLabel, setDisplayMode, getDisplayMode, setRangeOverride, getRangeOverride, clampRangeToExtent, sameExtent, singleInstantNotice, nativeInterval, stepAtLeast, CAPTURE_BASELINE, CAPTURE_EXPERIMENT, listCaptures, captureMetadata, clearCaptureMemo } from './data.js';
 
 // Opt line-ish charts into display (boxplot decimation) mode: they fetch the
 // decimated boxplot binary instead of the full native-resolution JSON matrix.
@@ -1015,8 +1015,9 @@ const topNavAttrs = (data, sectionRoute, extra) => buildTopNavAttrs({
     },
 });
 
-// The queries of a cgroups section: `baselineQuery` runs a PromQL range
-// query on the section's recording, reading only its sources
+// The queries of a cgroups section: `baselineQuery(query, meta)` runs a
+// PromQL range query on the section's recording (over `meta`'s window, the
+// current metadata's when absent), reading only its sources
 // (`metadata.scope`) with the selected node applied, and `discover` resolves
 // to the cgroup names, those of every capture when `compare`.
 const cgroupQueries = (metadata, compare) => {
@@ -1024,9 +1025,9 @@ const cgroupQueries = (metadata, compare) => {
         const node = getSelectedNode();
         return node ? injectLabel(query, 'node', node) : query;
     };
-    const scopedQuery = (query) => executePromQLRangeQuery(
-        query, undefined, undefined, 'grid', metadata?.scope ?? null);
-    const baselineQuery = (query) => scopedQuery(withNode(query));
+    const scopedQuery = (query, meta) => executePromQLRangeQuery(
+        query, meta, undefined, 'grid', metadata?.scope ?? null);
+    const baselineQuery = (query, meta) => scopedQuery(withNode(query), meta);
     return {
         baselineQuery,
         discover: cgroupDiscover({ compare, baselineQuery, scopedQuery, withNode, captureQueries }),
@@ -1205,6 +1206,8 @@ const SectionContent = {
                 compare: sectionCompare,
                 Group,
                 applyResultToPlot,
+                queryMetadata: currentMetadata,
+                pinTimeRange: (plot, meta) => pinTimeRange(plot, defaultRangeFor(meta)),
                 substituteCgroupPattern,
                 setActiveCgroupPattern: (p) => { activeCgroupPattern = p; },
                 globalColorMapper,

@@ -401,8 +401,10 @@ pub fn kpi_error_is_notable(e: &metriken_query::QueryError) -> bool {
 /// - A recording with neither is a simple capture's `/source/<name>` entry.
 ///
 /// Every route but the query explorer and `/source/` renders against
-/// [`Scoped`]: the recording's catalog, its own header (interval, source,
-/// version and time range), and each plot's [`Plot::scope`] set to the
+/// [`Scoped`]: the recording's catalog, its own header (interval, source
+/// and version) with the time range of every recording together (its own
+/// time range when it has no source uuids), and each
+/// plot's [`Plot::scope`] set to the
 /// uuids of the recording's sources, which are also under
 /// [`combined::SCOPE_KEY`] in the view's metadata. A recording without
 /// source uuids ([`combined::source_uuids`]) has no scope; its queries are
@@ -435,6 +437,13 @@ pub fn build_combined_context(
         members.iter().map(|m| m.series_labels.clone()).collect();
     let matchers = combined::scope_matchers(&series_labels);
     let mut notices = Vec::new();
+    // The header of a recording with source uuids spans the recordings
+    // together: its plots carry `scope`, which the page pins to the queried
+    // window, so a recording that covers part of the run is drawn on the
+    // run's time axis, with blank space where it has no rows. A recording
+    // without source uuids has unscoped plots, whose axes span their rows,
+    // so its header keeps its own range to match them.
+    let span = combined::union_time_range_ns(members.iter().map(|m| m.header.time_range_ns));
 
     struct Part {
         scope: Scope,
@@ -446,7 +455,9 @@ pub fn build_combined_context(
         .iter()
         .zip(matchers)
         .map(|(member, matchers)| {
-            let scope = Scope {
+            // The recording's own header while its KPIs are probed, so the
+            // probe step fits its own span (`probe_step`).
+            let mut scope = Scope {
                 sources: member.sources.clone(),
                 matchers,
                 header: member.header.clone(),
@@ -489,6 +500,9 @@ pub fn build_combined_context(
             });
             let simple = sources.into_iter().filter(|s| !s.is_rezolus).collect();
             drop(service_names);
+            if !scope.sources.is_empty() {
+                scope.header.time_range_ns = span;
+            }
             Part {
                 scope,
                 template,

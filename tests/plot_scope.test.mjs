@@ -68,3 +68,35 @@ test('a histogram heatmap is queried with its plot scope', async () => {
     await api(calls).fetchHeatmapForPlot(plot);
     assert.deepStrictEqual(calls.map((c) => c.scope), [['u2']]);
 });
+
+// A scoped plot is one recording of a combined archive, which may cover only
+// part of the run: its chart is drawn over the window it was queried over
+// (`time_range`), not over the points that came back. A plot without a scope
+// keeps the data's extent.
+test('a scoped plot is drawn over the window it was queried over', async () => {
+    setDisplayMode(false);
+    setStepOverride(null);
+    const windows = [];
+    const data = section([
+        { promql_query: 'sum(irate(cpu_usage[5m]))', opts: { type: 'delta_counter' }, scope: ['u1'] },
+        { promql_query: 'cpu_cores', opts: { type: 'gauge' }, time_range: [5, 6] },
+    ]);
+    const queried = createDataApi({
+        getMetadata: async () => ({ status: 'success', data: meta }),
+        queryRange: async (query, start, end) => {
+            windows.push([start, end]);
+            // Points for only part of the window, as a recording that
+            // covers part of the run returns.
+            return {
+                status: 'success',
+                data: { resultType: 'matrix', result: [{ metric: {}, values: [[30, '1'], [31, '1']] }] },
+            };
+        },
+    });
+    await queried.processDashboardData(data, null, '/cpu');
+    const [scoped, unscoped] = data.groups[0].subgroups[0].plots;
+    assert.deepStrictEqual(windows, [[0, 60], [0, 60]]);
+    assert.deepStrictEqual(scoped.time_range, [0, 60]);
+    assert.deepStrictEqual(scoped.data[0], [30, 31]);
+    assert.strictEqual(unscoped.time_range, undefined);
+});

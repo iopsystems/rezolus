@@ -289,3 +289,29 @@ test('a comparison discovers cgroups on every capture, with the node applied', a
     assert.ok(calls.every(([who, q]) => who !== 'baseline' && q.endsWith('+node')),
         'every capture is read through its own query with the node applied');
 });
+
+test('the selector pins a plot it fills to the window it queried over', async () => {
+    const { CgroupSelector } = await import('../src/viewer/assets/lib/features/cgroup_selector.js');
+    const { pinTimeRange, defaultRangeFor } = await import('../src/viewer/assets/lib/data.js');
+    const individual = { ...plot(INDIVIDUAL), scope: ['u1'] };
+    const meta = { minTime: 0, maxTime: 600, interval: 1 };
+    const queriedWith = [];
+    const vnode = {
+        attrs: {
+            groups: [{ plots: [individual] }],
+            executeQuery: async (query, m) => {
+                queriedWith.push(m);
+                return { status: 'success', data: { resultType: 'matrix', result: [] } };
+            },
+            substitutePattern: substituteCgroupPattern,
+            setActiveCgroupPattern: () => {},
+            applyResultToPlot: () => {},
+            queryMetadata: async () => meta,
+            pinTimeRange: (p, m) => pinTimeRange(p, defaultRangeFor(m)),
+        },
+        state: { selectedCgroups: new Set(['/system.slice/ssh.service']), groups, updateGeneration: 0 },
+    };
+    await CgroupSelector.updateQueries(vnode);
+    assert.ok(queriedWith.length > 0 && queriedWith.every((m) => m === meta), 'every query reads the one metadata');
+    assert.deepEqual(individual.time_range, [0, 600]);
+});

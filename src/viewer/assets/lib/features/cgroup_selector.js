@@ -5,6 +5,10 @@
 //     compare mode those of every capture (default: discoverCgroups over
 //     executeQuery)
 //   applyResultToPlot: (plot, result) => void — applies PromQL result to a plot
+//   queryMetadata: () => Promise<metadata> — optional; the metadata each
+//     update queries with, passed to executeQuery as its second argument
+//   pinTimeRange: (plot, metadata) => void — optional; called after
+//     applyResultToPlot with the metadata the plot was queried with
 //   substitutePattern: (query, selection) => string — substitutes cgroup placeholder
 //   setActiveCgroupPattern: (selection) => void — sets the global active cgroup
 //     selection (resolveCgroupSelection's shape, or null)
@@ -259,7 +263,10 @@ export const CgroupSelector = {
     },
 
     async updateQueries(vnode) {
-        const { executeQuery, substitutePattern, setActiveCgroupPattern, applyResultToPlot } = vnode.attrs;
+        const {
+            executeQuery, substitutePattern, setActiveCgroupPattern, applyResultToPlot,
+            queryMetadata, pinTimeRange,
+        } = vnode.attrs;
 
         if (vnode.state.updateInProgress) {
             vnode.state.cancelUpdate = true;
@@ -312,6 +319,10 @@ export const CgroupSelector = {
             }
         }
 
+        // One metadata for every query of this update, so each plot's pinned
+        // window is the one it was queried over.
+        const meta = queryMetadata ? await queryMetadata().catch(() => undefined) : undefined;
+
         // Execute in batches to avoid overwhelming the server
         const BATCH_SIZE = 5;
         for (let i = 0; i < plotsToUpdate.length; i += BATCH_SIZE) {
@@ -337,9 +348,10 @@ export const CgroupSelector = {
                         plot.series_names = [];
                         return;
                     }
-                    const result = await runCgroupVariants(queries, executeQuery);
+                    const result = await runCgroupVariants(queries, (q) => executeQuery(q, meta));
                     if (vnode.state.updateGeneration !== generation) return;
                     applyResultToPlot(plot, result);
+                    if (meta && pinTimeRange) pinTimeRange(plot, meta);
                 } catch (error) {
                     console.error(`Failed query for ${plot.opts.title}:`, error);
                     plot.data = [];

@@ -761,7 +761,9 @@ export const CompareChartWrapper = {
         const result = renderCompareChart({
             // The compare overlays draw +Inf as a gap, so they take the
             // plot's own format, without the range markOverflow added.
-            spec: plotOwnOpts(spec) === spec.opts ? spec : { ...spec, opts: plotOwnOpts(spec) },
+            // Compare axes are relative to each capture's start, so an
+            // absolute `time_range` (data.js pinTimeRange) does not apply.
+            spec: { ...spec, opts: plotOwnOpts(spec), time_range: undefined },
             captures: [baselineCap, experimentCap, ...extraCaps],
             anchors: anchors || { baseline: 0, experiment: 0 },
             // The family-baseline setting (null for a plain A/B): every

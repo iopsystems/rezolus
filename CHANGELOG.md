@@ -388,6 +388,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   correlations use the same calculation, and leave out a pair whose overlap
   is under half of both series; its record's `schema_version` is 7.
 
+- **In an archive that opens as one combined view, every recording's
+  sections report the whole run's time range.** A recording that covered
+  part of the run, such as a service recording that started after the host
+  recording, had its time-range bar and selections span only its own rows.
+  Its charts (in the sections and in the Selection and Notebook views) are
+  now given the window they were queried over as `time_range`, so that they
+  share the run's time axis and show blank space where the recording has no
+  rows. metriken-charts 0.1.8 draws the axis from `time_range`. A recording
+  whose sources have no uuid (an archive written before dendro stored them)
+  keeps its own range. A/B comparisons and recordings shown beside one are
+  unchanged. The 6.0 prereleases report the recording's own range.
+
 - **Save as Report in live mode (`rezolus view http://...`) includes the
   rows not yet checkpointed, and the live view keeps its archive's `-wal`
   when another process opens the archive for writing.** The report was built
