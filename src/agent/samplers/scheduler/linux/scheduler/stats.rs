@@ -108,7 +108,7 @@ pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
 #[metric(
     name = "scheduler_runqueue_latency",
-    description = "Distribution of the amount of time tasks were waiting in the runqueue",
+    description = "Distribution of the time tasks waited between becoming runnable (a wakeup or a preemption) and running, including time held on a runqueue throttled by a cgroup CPU quota",
     metadata = { unit = "nanoseconds", acq_group = "scheduler_runqueue_runqlat" }
 )]
 pub static SCHEDULER_RUNQUEUE_LATENCY: RwLockCounterHistogram =
@@ -154,7 +154,7 @@ pub static SCHEDULER_VCSW: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "scheduler_runqueue_wait",
-    description = "Tracks time spent in the runqueue on a per-CPU basis",
+    description = "Time tasks spent runnable but not running, per CPU, summed over tasks, including time held on a runqueue throttled by a cgroup CPU quota",
     metadata = { unit = "nanoseconds", acq_group = "scheduler_runqueue_counters" }
 )]
 pub static SCHEDULER_RUNQUEUE_WAIT: CounterGroup = CounterGroup::new(MAX_CPUS);
@@ -179,7 +179,7 @@ pub static SCHEDULER_DISCARDED: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "cgroup_scheduler_runqueue_wait",
-    description = "Tracks time spent in the runqueue on a per-cgroup basis",
+    description = "Time the cgroup's tasks spent runnable but not running, summed over tasks, including time held on a runqueue throttled by the cgroup's CPU quota or an ancestor's",
     metadata = { state = "wait", unit = "nanoseconds", acq_group = "scheduler_runqueue_cgroup_wait" }
 )]
 pub static CGROUP_SCHEDULER_RUNQUEUE_WAIT: CounterGroup = CounterGroup::new(MAX_CGROUPS);

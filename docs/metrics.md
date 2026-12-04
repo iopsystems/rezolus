@@ -201,10 +201,26 @@ Instruments CPU bandwidth quotas and throttling in container environments
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cgroup_cpu_bandwidth_period` | The duration of the CFS bandwidth period in nanoseconds | `name`: the name of the cgroup |
+| `cgroup_cpu_bandwidth_period_duration` | The duration of the CFS bandwidth period in nanoseconds | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_quota` | The CPU bandwidth quota assigned to the cgroup in nanoseconds | `name`: the name of the cgroup |
-| `cgroup_cpu_throttled_time` | The total time a cgroup has been throttled by the CPU controller | `name`: the name of the cgroup |
-| `cgroup_cpu_throttled` | The number of times a cgroup has been throttled by the CPU controller |  `name`: the name of the cgroup |
+| `cgroup_cpu_throttled_time` | Time the cgroup's per-CPU runqueues spent throttled by the CPU bandwidth controller, from throttle to unthrottle, summed over CPUs, in nanoseconds | `name`: the name of the cgroup |
+| `cgroup_cpu_throttled` | The number of throttles of the cgroup's per-CPU runqueues, each counted when it ends | `name`: the name of the cgroup |
+| `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
+| `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
+| `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+
+`cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
+different things from kernel 6.6. The first counts each throttled runqueue from
+throttle to unthrottle. The second, the kernel's figure, counts a throttled
+runqueue only while a task is waiting on it. From 6.6 to 6.17 it starts at the
+throttle when a task is queued, else at the next enqueue. From 6.18 it starts
+when the first task is held by the throttle. Before 6.6 the kernel counts from
+throttle to unthrottle, so the two measure the same thing. The two agree when
+the cgroup's tasks stay runnable, and the first is higher when they are
+asleep for part of a throttle. Measured on kernel 7.2 x86_64 and kernel 6.18
+aarch64: within 0.4% (x86) and 1.3% (aarch64) for busy cgroups, and the first
+14% to 16% higher for one thread doing 2 ms of work every 10 ms under a 10 ms
+quota.
 
 ### cpu_cores
 
@@ -457,7 +473,7 @@ optimizing workloads.
 | Metric | Description | Metadata |
 |--------|-------------|----------|
 | `cpu_usage` | The amount of CPU time spent in different CPU states | `state={user,system}`, `id`: the CPU |
-| `cgroup_cpu_usage` | The amount of CPU time spent in different CPU states on a per-cgroup basis | `state={user,system}`, `name`: the name of the cgroup |
+| `cgroup_cpu_usage` | The amount of CPU time spent in different CPU states on a per-cgroup basis, from tick-sampled `utime`/`stime` (see below) | `state={user,system}`, `name`: the name of the cgroup |
 | `softirq` | The count of softirqs | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
 | `softirq_time` | The time spent in softirq handlers | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
 | `cpu_usage_exited_tasks` | CPU time of tasks that have exited, per CPU the exit ran on; includes the CPU a thread used under its own thread id before it exec'd from outside the group leader | `id` |
@@ -472,6 +488,31 @@ account interrupt time separately (`CONFIG_IRQ_TIME_ACCOUNTING`, which the
 kernel can still disable at boot). Softirqs run by `ksoftirqd` are in that
 thread's `system` time either way. `softirq_time` measures softirq handlers
 directly.
+
+`utime` and `stime` advance one scheduler tick at a time unless the CPU runs
+with `nohz_full` (`CONFIG_VIRT_CPU_ACCOUNTING_GEN` alone does not change
+this): each tick goes to the task running when it fires. Summed over a CPU
+the ticks are exact, so `cpu_usage` is as accurate as `/proc/stat`. For one
+cgroup, task or process they can be off when its runs line up with the tick.
+That happens under a CPU quota, whose period is a whole number of ticks and
+whose throttle, for a task that does not block, starts at a tick. It also
+happens for tasks that run in bursts shorter than a few ticks. `cpu.stat`
+`usage_usec` comes from each task's `sum_exec_runtime`, which is exact, so the
+two differ. Measured against `usage_usec` over 30 s windows, on kernel 7.2
+x86_64 and kernel 6.18 aarch64, both with HZ=250:
+
+- a busy cgroup with no quota: within 0.12%
+- unthrottled cgroups that sleep often: within 1.4%
+- one busy thread under a quota of 5 ms per 100 ms: 9% to 67% high
+- the same at 20 ms: 0.1% to 12% high; at 50 ms: 3% to 6% high
+- one thread doing 2 ms of work every 10 ms under a 10 ms quota: 0.2% to 18%
+  high
+- 16 threads each alternating 1 ms of work with 1 ms of sleep under a quota of
+  one CPU: 1.5% to 6% low
+
+The error depends on how a workload's runs line up with the tick, so it
+changes between runs of the same workload. A recording holds no `usage_usec`
+to compare against, so the error does not show in it.
 
 The sampler accounts CPU per task in every configuration: the per-CPU and
 per-cgroup deltas are computed from each thread's `utime`/`stime` whether
@@ -2018,9 +2059,26 @@ On every kernel, a switch that preempts the task counts as involuntary
 whatever the task's state, as the kernel counts it: a preempted task stays on
 the runqueue, and its runqueue latency is measured from the preemption.
 
+Runqueue latency and wait include time a task is held on a runqueue throttled
+by a cgroup CPU quota (`cpu.max`), the cgroup's own or an ancestor's. The
+sampler times a task from its wakeup or preemption to its next switch-in and
+does not see the throttle in between. A cgroup at a CPU limit therefore shows
+runqueue wait even on idle CPUs. Each held task adds its own wait. With the
+cgroup's own quota and one task per throttled runqueue that stays runnable, the
+wait is close to the cgroup's throttled time. With more tasks per runqueue it
+is higher, and a task asleep for part of a throttle adds less. Measured on
+kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
+
+- one busy thread under a quota of 20 ms per 100 ms: 24.0 s of runqueue wait,
+  against 23.8 to 24.0 s of `cpu.stat` `throttled_usec`
+- one thread doing 2 ms of work every 10 ms under a 10 ms quota: 14.9 to
+  15.0 s of runqueue wait, against 16.9 to 17.1 s of
+  `cgroup_cpu_throttled_time`
+- a thread under a quota it never reached: 0.1 to 0.4 s, as with no quota
+
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `scheduler_runqueue_latency` | Distribution of the amount of time tasks were waiting in the runqueue | |
+| `scheduler_runqueue_latency` | Distribution of the time tasks waited between becoming runnable and running, including time held on a runqueue throttled by a cgroup CPU quota | |
 | `scheduler_running` | Distribution of the amount of time tasks were on-CPU | |
 | `scheduler_offcpu` | Distribution of the amount of time tasks were off-CPU | |
 | `scheduler_uninterruptible` | Distribution of the amount of time tasks were off-CPU in uninterruptible sleep (D state), a subset of `scheduler_offcpu` | |

@@ -163,6 +163,13 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             "CPU Throttled Time",
             format!("{prefix}-cpu-throttled-time"),
             Unit::Time,
+        )
+        .with_description(
+            "Time the cgroup's per-CPU runqueues spent throttled, summed over CPUs, from \
+             throttle to unthrottle whether or not a task was waiting. Bandwidth Throttled \
+             Time on the Exceptions page is the kernel's figure, which from kernel 6.6 counts \
+             only while a task was waiting, and on those kernels reads lower when the \
+             cgroup's tasks are asleep for part of a throttle.",
         ),
         rate("cgroup_cpu_throttled_time"),
     );
@@ -192,10 +199,8 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             Unit::Time,
         )
         .with_description(
-            "Throttled time divided by throttle events, per CPU runqueue. A throttle is \
-             counted when it starts and its time is added when it ends, so an interval can \
-             show more than any one throttle lasted, 0 while throttles are in progress, or \
-             a gap when throttles end and none start.",
+            "Throttled time divided by throttle events, per CPU runqueue. Both are added \
+             when a throttle ends, so an interval in which no throttle ended shows a gap.",
         ),
         format!(
             "{} / {}",
@@ -223,6 +228,14 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             "Runqueue Wait",
             format!("{prefix}-runqueue-wait"),
             Unit::Time,
+        )
+        .with_description(
+            "Time the cgroup's tasks spent runnable but not running, summed over tasks, so \
+             N tasks waiting at once add N s/s. It includes time held on a runqueue \
+             throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a \
+             CPU limit shows runqueue wait even when CPUs are idle. With its own quota and \
+             one task per throttled runqueue that stays runnable, that is close to its CPU \
+             Throttled Time.",
         ),
         rate("cgroup_scheduler_runqueue_wait"),
     );

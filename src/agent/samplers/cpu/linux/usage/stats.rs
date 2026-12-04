@@ -125,14 +125,14 @@ pub static CPU_USAGE_EXITED: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "cgroup_cpu_usage",
-    description = "The amount of CPU time spent in each state on a per-cgroup basis",
+    description = "The amount of CPU time spent in each state on a per-cgroup basis, from the tasks' tick-sampled utime and stime: it can differ from cpu.stat usage_usec for a cgroup throttled by a CPU quota or whose tasks run in bursts shorter than a few ticks, measured from 6% low to 67% high at HZ=250",
     metadata = { state = "user", unit = "nanoseconds", acq_group = "cpu_usage_cgroup_usage" }
 )]
 pub static CGROUP_CPU_USAGE_USER: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
 #[metric(
     name = "cgroup_cpu_usage",
-    description = "The amount of CPU time spent in each state on a per-cgroup basis",
+    description = "The amount of CPU time spent in each state on a per-cgroup basis, from the tasks' tick-sampled utime and stime: it can differ from cpu.stat usage_usec for a cgroup throttled by a CPU quota or whose tasks run in bursts shorter than a few ticks, measured from 6% low to 67% high at HZ=250",
     metadata = { state = "system", unit = "nanoseconds", acq_group = "cpu_usage_cgroup_usage" }
 )]
 pub static CGROUP_CPU_USAGE_SYSTEM: CounterGroup = CounterGroup::new(MAX_CGROUPS);

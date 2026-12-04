@@ -93,7 +93,8 @@
                   "precision": 2,
                   "log_scale": null,
                   "value_label": null
-                }
+                },
+                "description": "Time the cgroup's per-CPU runqueues spent throttled, summed over CPUs, from throttle to unthrottle whether or not a task was waiting. Bandwidth Throttled Time on the Exceptions page is the kernel's figure, which from kernel 6.6 counts only while a task was waiting, and on those kernels reads lower when the cgroup's tasks are asleep for part of a throttle."
               },
               "promql_query": "sum(irate(cgroup_cpu_throttled_time{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
@@ -129,7 +130,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
-                "description": "Throttled time divided by throttle events, per CPU runqueue. A throttle is counted when it starts and its time is added when it ends, so an interval can show more than any one throttle lasted, 0 while throttles are in progress, or a gap when throttles end and none start."
+                "description": "Throttled time divided by throttle events, per CPU runqueue. Both are added when a throttle ends, so an interval in which no throttle ended shows a gap."
               },
               "promql_query": "sum(irate(cgroup_cpu_throttled_time{name!~\"__SELECTED_CGROUPS__\"}[5m])) / sum(irate(cgroup_cpu_throttled{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
@@ -146,7 +147,8 @@
                   "precision": 2,
                   "log_scale": null,
                   "value_label": null
-                }
+                },
+                "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time."
               },
               "promql_query": "sum(irate(cgroup_scheduler_runqueue_wait{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
@@ -1214,6 +1216,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
+                "description": "Time the cgroup's per-CPU runqueues spent throttled, summed over CPUs, from throttle to unthrottle whether or not a task was waiting. Bandwidth Throttled Time on the Exceptions page is the kernel's figure, which from kernel 6.6 counts only while a task was waiting, and on those kernels reads lower when the cgroup's tasks are asleep for part of a throttle.",
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_cpu_throttled_time{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
@@ -1251,7 +1254,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
-                "description": "Throttled time divided by throttle events, per CPU runqueue. A throttle is counted when it starts and its time is added when it ends, so an interval can show more than any one throttle lasted, 0 while throttles are in progress, or a gap when throttles end and none start.",
+                "description": "Throttled time divided by throttle events, per CPU runqueue. Both are added when a throttle ends, so an interval in which no throttle ended shows a gap.",
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_cpu_throttled_time{name=~\"__SELECTED_CGROUPS__\"}[5m])) / sum by (name) (irate(cgroup_cpu_throttled{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
@@ -1288,6 +1291,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
+                "description": "Time the cgroup's tasks spent runnable but not running, summed over tasks, so N tasks waiting at once add N s/s. It includes time held on a runqueue throttled by a CPU quota, the cgroup's own or an ancestor's, so a cgroup at a CPU limit shows runqueue wait even when CPUs are idle. With its own quota and one task per throttled runqueue that stays runnable, that is close to its CPU Throttled Time.",
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_scheduler_runqueue_wait{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
