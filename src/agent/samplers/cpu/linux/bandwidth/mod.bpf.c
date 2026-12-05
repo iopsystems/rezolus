@@ -13,6 +13,11 @@
 
 #define MAX_CPUS 1024
 
+// kernel/sched/sched.h and include/vdso/time64.h; macros, so not in
+// vmlinux.h
+#define RUNTIME_INF ((u64)~0ULL)
+#define NSEC_PER_USEC 1000ULL
+
 // struct to pass bandwidth info to userspace
 struct bandwidth_info {
     u32 id;     // cgroup id
@@ -110,8 +115,12 @@ struct {
 // twins are the CO-RE-only fallback and one set is disabled at load time (see
 // disabled_programs in mod.rs).
 
-static __always_inline int handle_tg_set_cfs_bandwidth(struct task_group* tg, u64 period,
-                                                       u64 quota) {
+// Reports a cgroup's CFS quota and period to userspace, zeroing its counters
+// first when it is a cgroup the sampler has not seen. `period` and `quota` are
+// nanoseconds, quota passed through as-is, RUNTIME_INF (u64 ~0) included --
+// that is how the kernel spells "no limit", and userspace maps it to a
+// sentinel rather than to a nanosecond count. See handle_bandwidth_info.
+static __always_inline int report_bandwidth(struct task_group* tg, u64 period, u64 quota) {
     if (!tg)
         return 0;
 
@@ -141,21 +150,23 @@ static __always_inline int handle_tg_set_cfs_bandwidth(struct task_group* tg, u6
         bpf_ringbuf_reserve(&bandwidth_info, sizeof(struct bandwidth_info), 0);
     if (bw_info) {
         bw_info->id = cgroup_id;
-        // period/quota come straight from the args. The kernel signature is
-        // tg_set_cfs_bandwidth(tg, period, quota, burst); the old code cast
-        // arg1 (the period) to a pointer and dereferenced it, reading 0
-        // (issue #1166). fentry receives these typed; the kprobe reads
-        // PARM2/PARM3.
-        //
-        // quota is passed through as-is, RUNTIME_INF (u64 ~0) included -- that
-        // is how the kernel spells "no limit", and userspace maps it to a
-        // sentinel rather than to a nanosecond count. See handle_bandwidth_info.
         bw_info->quota = quota;
         bw_info->period = period;
         bpf_ringbuf_submit(bw_info, 0);
     }
 
     return 0;
+}
+
+// The quota and period the task group holds now, in nanoseconds: after a
+// successful write, the values just applied; after a rejected one, the values
+// it kept.
+static __always_inline int report_applied_bandwidth(struct task_group* tg) {
+    if (!tg)
+        return 0;
+
+    return report_bandwidth(tg, BPF_CORE_READ(tg, cfs_bandwidth.period),
+                            BPF_CORE_READ(tg, cfs_bandwidth.quota));
 }
 
 static __always_inline int handle_throttle_cfs_rq(struct cfs_rq* cfs_rq) {
@@ -297,7 +308,7 @@ static __always_inline int handle_period_timer(struct hrtimer* timer) {
     if (ret == 0) {
         // New cgroup detected (its quota was set before the agent started, or
         // the id was reused): zero the counters and report its quota and
-        // period, which the tg_set_cfs_bandwidth probe did not see.
+        // period, which the cpu.max write probe did not see.
         u64 zero = 0;
         bpf_map_update_elem(&throttled_time, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&throttled_count, &cgroup_id, &zero, BPF_ANY);
@@ -329,34 +340,49 @@ static __always_inline int handle_period_timer(struct hrtimer* timer) {
     return 0;
 }
 
-// Entry, not exit, and deliberately so.
+// A cpu.max or cpu.max.burst write (cgroup v1: cpu.cfs_quota_us,
+// cpu.cfs_period_us, cpu.cfs_burst_us). Two kernel functions, chosen in mod.rs
+// by which one this kernel has:
 //
-// tg_set_cfs_bandwidth VALIDATES what it is handed -- it returns -EINVAL for the
-// root task group, for an out-of-range period or quota, and when the
-// __cfs_schedulable hierarchy check rejects the request. Reading the args at
-// entry therefore records what userspace ASKED for, where an fexit twin could
-// check the return value and record only what was applied.
+// - tg_set_bandwidth (6.17+): validates the request and calls
+//   tg_set_cfs_bandwidth, which from 6.17 has no other caller and takes
+//   microseconds. The 6.18 and 7.2 builds measured inline
+//   tg_set_cfs_bandwidth, so neither kallsyms nor BTF has it there.
+// - tg_set_cfs_bandwidth (before 6.17): validates and applies, taking
+//   nanoseconds.
 //
-// fexit is not usable here. Its return value sits at arg slot `nr_args`, so a
-// program declaring the modern 4-arg signature reads slot 4 -- and `burst` was
-// only added to this function in 5.14 (f4183717b370). On a 3-arg kernel, which
-// includes 5.10 LTS and so a large part of any real fleet, slot 4 is past the
-// end and the verifier rejects the program at LOAD. That is fatal for the whole
-// skeleton, costing the throttling counters too, to avoid recording the rare
-// rejected cpu.max write. Not a trade worth making.
+// The fexit programs read the task group's cfs_bandwidth after the function
+// returns, so they report the values applied (or kept, on a rejected write),
+// in nanoseconds whichever function it was. They read only the first argument
+// and not the return value: the return value sits at arg slot `nr_args`, and
+// tg_set_cfs_bandwidth gained `burst` in 5.14 (f4183717b370), so a program
+// reading slot 4 is rejected at load on a 3-arg kernel such as 5.10 LTS, which
+// is fatal for the whole skeleton.
 //
-// The unused `burst` below is safe for the opposite reason: nothing reads it, so
-// clang emits no load for that slot and the verifier never checks it against the
-// target's arity. Naming it keeps the prototype honest against the kernel
-// signature without depending on it.
-SEC("fentry/tg_set_cfs_bandwidth")
-int BPF_PROG(tg_set_cfs_bandwidth_fentry, struct task_group* tg, u64 period, u64 quota, u64 burst) {
-    return handle_tg_set_cfs_bandwidth(tg, period, quota);
+// The kprobe twins fire at entry and read the arguments, so they report what
+// userspace asked for, including a write the kernel then rejects.
+
+SEC("fexit/tg_set_bandwidth")
+int BPF_PROG(tg_set_bandwidth_fexit, struct task_group* tg) {
+    return report_applied_bandwidth(tg);
 }
 
+SEC("kprobe/tg_set_bandwidth")
+int BPF_KPROBE(tg_set_bandwidth_kprobe, struct task_group* tg, u64 period_us, u64 quota_us) {
+    u64 quota = quota_us == RUNTIME_INF ? RUNTIME_INF : quota_us * NSEC_PER_USEC;
+    return report_bandwidth(tg, period_us * NSEC_PER_USEC, quota);
+}
+
+SEC("fexit/tg_set_cfs_bandwidth")
+int BPF_PROG(tg_set_cfs_bandwidth_fexit, struct task_group* tg) {
+    return report_applied_bandwidth(tg);
+}
+
+// Before 6.17 the signature is tg_set_cfs_bandwidth(tg, period, quota[, burst])
+// in nanoseconds.
 SEC("kprobe/tg_set_cfs_bandwidth")
 int BPF_KPROBE(tg_set_cfs_bandwidth_kprobe, struct task_group* tg, u64 period, u64 quota) {
-    return handle_tg_set_cfs_bandwidth(tg, period, quota);
+    return report_bandwidth(tg, period, quota);
 }
 
 // Exit, so the read sees this firing's nr_periods/nr_throttled increments and

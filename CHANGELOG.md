@@ -364,6 +364,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cpu_bandwidth` reports `cpu.max` changes on kernel 6.17 and later, and
+  reads healthy there.** From 6.17 the kernel applies a `cpu.max` write in
+  `tg_set_bandwidth`, and `tg_set_cfs_bandwidth`, the function the sampler
+  probed, can be inlined into it, as it is on kernels 6.18 and 7.2. There
+  `cgroup_cpu_bandwidth_quota` and `cgroup_cpu_bandwidth_period_duration`
+  kept the values seen when a cgroup was first detected, so a later quota or
+  period change was never reported (every release); the sampler's health
+  read `unsupported` although its counters worked (from 5.16.0); and all of
+  its hooks fell back from fentry to kprobes (from 5.20.0). On a 6.17+
+  kernel that keeps `tg_set_cfs_bandwidth` out of line, released versions
+  read its microsecond arguments as nanoseconds, so a changed quota and
+  period read 1000 times too low there.
+  The sampler now hooks `tg_set_bandwidth` where the kernel has it and
+  chooses fentry or kprobe for each hook on its own. A change shows in the
+  first sample after the write.
+
 - **`cgroup_cpu_usage` says it is tick-sampled.** It is built from each
   task's `utime` and `stime`, which advance a whole scheduler tick at a time,
   and can differ from `cpu.stat` `usage_usec` (each task's exact

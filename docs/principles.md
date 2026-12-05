@@ -987,8 +987,9 @@ aarch64-only):
 
 - TCP: `tcp_sendmsg`, `tcp_retransmit_skb`, `tcp_rcv_established`,
   `tcp_cleanup_rbuf`.
-- CFS bandwidth: `throttle_cfs_rq`, `unthrottle_cfs_rq`,
-  `tg_set_cfs_bandwidth`.
+- ~~CFS bandwidth: `throttle_cfs_rq`, `unthrottle_cfs_rq`,
+  `tg_set_cfs_bandwidth`.~~ Done: each has a kprobe twin, chosen per hook,
+  and the cpu.max write hook is `tg_set_bandwidth` on kernels that have it.
 - Other: `tlb_finish_mmu`, `cpuacct_account_field`.
 
 ### `Counters` → `CpuCounters` evaluation (principle 9)
