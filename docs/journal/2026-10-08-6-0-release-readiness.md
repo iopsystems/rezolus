@@ -169,7 +169,7 @@ lets the repository admin role bypass it.
 - Histogram reads of a released archive are untested: the 5.29.2 fixtures
   came from a macOS agent (Plan, Compatibility). systemslab has a Linux 6.0
   recording with BPF histograms (iopsystems/systemslab#6869), which does not
-  cover an archive a 5.x release wrote. Closed 2026-12-04:
+  cover an archive a 5.x release wrote. Closed 2026-12-05 (UTC):
   `tests/released_archives.rs` now also reads a `.rez` and a `.dendro` that
   5.33.2 wrote on Linux with the runqueue, syscall, block IO and TCP packet
   latency histograms, and this build matches 5.33.2's `histogram_quantile`,
@@ -566,7 +566,7 @@ on request (`record -o x.dendro`, a hindsight `output` ending in `.dendro`,
   5.29.2, a v3 `.rez` and a `.dendro`, in `tests/fixtures/released/` and
   read by `tests/released_archives.rs`. They were recorded from a macOS
   agent, whose histogram samplers recorded nothing, so they test no
-  histogram read. Added 2026-12-04: a second pair, a v3 `.rez` and a
+  histogram read. Added 2026-12-05 (UTC): a second pair, a v3 `.rez` and a
   `.dendro` written by 5.33.2 on Linux (kernel 7.2.11, x86_64) from the
   scheduler runqueue, syscall latency, block IO latency and TCP packet
   latency samplers, 60 s at 1 s under disk, localhost TCP and CPU load, with

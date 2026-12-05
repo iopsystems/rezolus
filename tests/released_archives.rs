@@ -24,8 +24,8 @@
 //! the per-step rate and ignored `[r]`, where 6.0 averages over
 //! `[t - r, t]`. A strided histogram call (`histogram_quantiles([..], h,
 //! 5)`): metriken-query 0.39.0 and 0.40.0 moved its windows to multiples of
-//! the stride, share each row's delta among the windows it overlaps, and
-//! stamp a closed window at its close, where 5.x laid windows from the first
+//! the stride, shared each row's delta among the windows it overlaps, and
+//! stamped a closed window at its close, where 5.x laid windows from the first
 //! row and stamped each at its last row.
 
 use std::collections::BTreeMap;
@@ -228,7 +228,8 @@ fn ask(archive: &Path, queries: &[String]) -> BTreeMap<String, Value> {
 
 /// Every golden point is in `got` with the same value; `got` may add one
 /// point a second before the golden series' first and one a second after its
-/// last, and no others.
+/// last, and no others. For a pair whose rows are not whole seconds apart,
+/// this allows no extra point.
 fn assert_matches(fixture: &Fixture, archive: &str, query: &str, golden: &Value, got: &Value) {
     let (want, have) = (series(golden), series(got));
     assert_eq!(

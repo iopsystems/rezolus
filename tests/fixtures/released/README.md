@@ -118,6 +118,6 @@ The queries are `histogram_quantile`, `histogram_quantiles` and
 `histogram_percentiles` over the four histograms, with and without an `op`
 matcher; 5.33.2 answered each with 60 points per series, at the rows'
 timestamps (not whole seconds). A strided call (`histogram_quantiles([..],
-h, 5)`) is not among them: 6.0's metriken-query (0.39.0 and 0.40.0) lays
-its windows at multiples of the stride and stamps each at its close, so its
-points fall at other timestamps than 5.33.2's.
+h, 5)`) is not among them: metriken-query 0.39.0 lays its windows at
+multiples of the stride and 0.40.0 stamps each closed window at its close
+(5.33.2 used 0.33.7), so its points fall at other timestamps than 5.33.2's.
