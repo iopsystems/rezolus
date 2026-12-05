@@ -220,6 +220,31 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
                 "sum by (name) ((cgroup_cpu_bandwidth_quota{{{filter}}} > 0) / cgroup_cpu_bandwidth_period_duration{{{filter}}})"
             ),
         );
+
+        // Both counters advance once per period of the cgroup's quota timer,
+        // so the ratio is the fraction of periods that ended throttled. An
+        // interval with no periods (no quota, or an idle cgroup whose timer
+        // stopped) is 0/0, which the page draws as a gap.
+        plot(
+            group,
+            Plot::counter(
+                "Throttled Periods %",
+                "individual-cpu-throttled-periods-pct",
+                Unit::Percentage,
+            )
+            .percentage_range()
+            .with_description(
+                "The fraction of the cgroup's CFS bandwidth periods in which it was \
+                 throttled, as cpu.stat nr_throttled over nr_periods. Periods advance only \
+                 while the cgroup has a quota and runnable tasks, so an interval with no \
+                 quota or no runnable tasks shows a gap.",
+            ),
+            format!(
+                "{} / {}",
+                rate("cgroup_cpu_bandwidth_throttled_periods"),
+                rate("cgroup_cpu_bandwidth_periods")
+            ),
+        );
     }
 
     plot(

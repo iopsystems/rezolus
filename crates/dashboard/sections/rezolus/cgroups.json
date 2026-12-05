@@ -555,6 +555,16 @@
             },
             {
               "kind": "counter",
+              "title": "Throttled Periods %",
+              "id": "individual-cpu-throttled-periods-pct",
+              "style": "multi",
+              "unit": "percentage",
+              "query": "sum by (name) (irate(cgroup_cpu_bandwidth_throttled_periods{name=~\"__SELECTED_CGROUPS__\"}[5m])) / sum by (name) (irate(cgroup_cpu_bandwidth_periods{name=~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "percentage_range": true,
+              "description": "The fraction of the cgroup's CFS bandwidth periods in which it was throttled, as cpu.stat nr_throttled over nr_periods. Periods advance only while the cgroup has a quota and runnable tasks, so an interval with no quota or no runnable tasks shows a gap."
+            },
+            {
+              "kind": "counter",
               "title": "Runqueue Wait",
               "id": "individual-runqueue-wait",
               "style": "multi",

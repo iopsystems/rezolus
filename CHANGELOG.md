@@ -32,6 +32,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- **The Cgroups page has a Throttled Periods % plot** for each selected
+  cgroup: the share of its CFS bandwidth periods in which it was throttled,
+  `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the
+  cgroup had no quota or no runnable tasks is a gap.
 - **Config drop-in directories for the agent, the exporter and hindsight.**
   For a config file `<dir>/<stem>.toml`, each file in `<dir>/<stem>.d/` whose
   name ends in `.toml` and does not start with `.` is read after it, in
