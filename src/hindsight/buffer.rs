@@ -337,7 +337,7 @@ fn bytes_on_disk(path: &Path) -> u64 {
 /// leaves the previous one intact and no consumer ever sees a half-written
 /// file at `dest`.
 pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, String> {
-    use dendro::archive::{Archive, ArchiveMut};
+    use dendro::archive::Archive;
     use dendro::rewrite::CopySpec;
     let err = |e: dendro::Error| e.to_string();
 
@@ -354,7 +354,10 @@ pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, St
     // The spec is decided in the copy's own read snapshot, so a long table
     // the writer adds meanwhile is in both the stream list the lead is
     // decided from and the copy, or in neither.
-    crate::dendro_copy::copy_with(&src, &staged, |src| {
+    // The copy's own write handle, kept open: a reopen of `staged` can be
+    // refused while a child process spawned meanwhile shares the copy's
+    // writer lock (`dendro_copy::copy_open_with`).
+    let (mut db, _) = crate::dendro_copy::copy_open_with(&src, &staged, |src| {
         Ok(match (range.start_ns(), range.end_ns()) {
             (None, None) => CopySpec::everything(),
             (start, end) => {
@@ -377,7 +380,6 @@ pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, St
     // copy of it is finished by definition. Without this every dump would
     // open with a "not cleanly finalized, data may be missing" warning that
     // says nothing true about the artifact.
-    let mut db = ArchiveMut::open(&staged).map_err(err)?;
     let ids: Vec<i64> = db
         .read_sources()
         .map_err(err)?

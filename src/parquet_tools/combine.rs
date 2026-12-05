@@ -264,10 +264,26 @@ fn read_groups_of(path: &Path) -> Result<Vec<Vec<usize>>, Box<dyn std::error::Er
         path,
         metriken_storage::BufferPool::new(16 * 1024 * 1024),
     )?;
-    Ok(readers
+    Ok(groups_of(&readers))
+}
+
+/// [`read_groups_of`] for the staged output, which this process may hold a
+/// write handle on: only SQLite opens the file
+/// (`RezReader::open_recordings_written_here`), so the handle's POSIX locks
+/// are kept.
+fn read_groups_written_here(path: &Path) -> Result<Vec<Vec<usize>>, Box<dyn std::error::Error>> {
+    let readers = ::rez::reader::RezReader::open_recordings_written_here(
+        path,
+        metriken_storage::BufferPool::new(16 * 1024 * 1024),
+    )?;
+    Ok(groups_of(&readers))
+}
+
+fn groups_of(readers: &::rez::reader::LabeledRecordings) -> Vec<Vec<usize>> {
+    readers
         .iter()
         .map(|(_, r)| r.sources().iter().map(|s| s.catalog_index).collect())
-        .collect())
+        .collect()
 }
 
 /// Whether the labels an assembly ends with (`stamped`, else the
@@ -432,12 +448,13 @@ fn combine_dendro(
     if *plan != AbPlan::Nothing && FAIL_STAMP.with(|f| f.get()) {
         return Err("injected relabel failure".into());
     }
-    drop(dst);
     drop(archives);
     // The output's recordings as the readers present them: what --ab
-    // positions name, and what fills a comparison's slots.
-    let groups = read_groups_of(&staged)?;
-    let mut dst = ArchiveMut::open(&staged)?;
+    // positions name, and what fills a comparison's slots. Read with the
+    // write handle still open, which stamps the labels next: a reopen of
+    // `staged` can be refused while a child process spawned meanwhile
+    // shares the handle's writer lock (`dendro_copy::copy_open_with`).
+    let groups = read_groups_written_here(&staged)?;
     let mut stamped_sources = BTreeSet::new();
     {
         let rows = dst.read_sources()?;
