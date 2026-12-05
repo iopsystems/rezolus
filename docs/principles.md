@@ -485,7 +485,7 @@ principle.
 
 `array_set_if_larger` (`src/agent/bpf/helpers.h`) is a non-atomic
 load+compare+store, used for high-water-mark tracking
-(`bandwidth_periods`, `bandwidth_throttled_periods`, etc.). Losing an
+(`bandwidth_throttled_time`, etc.). Losing an
 occasional update is fine: the next observation catches up because the
 value is monotone.
 

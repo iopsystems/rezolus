@@ -99,6 +99,16 @@ struct {
     __uint(max_entries, MAX_CGROUPS);
 } bandwidth_throttled_periods SEC(".maps");
 
+// the serial number of the cgroup whose counts bandwidth_periods and
+// bandwidth_throttled_periods hold, per cgroup id; written only by the period
+// timer
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} period_counts_serial SEC(".maps");
+
 // per-cgroup throttled time
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -114,6 +124,61 @@ struct {
 // the kernel's own BTF -- not merely a kernel that has BTF -- so the kprobe
 // twins are the CO-RE-only fallback and one set is disabled at load time (see
 // disabled_programs in mod.rs).
+
+// Advances the 64-bit counter `*count` to the 32-bit kernel counter `now`.
+// The stored value's low 32 bits are the kernel value last seen, so the
+// difference is taken modulo 2^32 and the stored value carries on past the
+// wrap instead of stopping there (a set-if-larger copy) or falling to 0 (a
+// plain copy).
+static __always_inline void extend_u32(u64* count, u32 now) {
+    u32 delta = now - (u32)*count;
+    *count += delta;
+}
+
+// Advances cgroup_id's period counters to the kernel's nr_periods and
+// nr_throttled, or sets them to those values when they hold another cgroup's
+// counts (an id reused, or the first call after the agent started).
+//
+// Only the period timer calls this, so one hrtimer runs it for a slot: a
+// timer's callback does not run on two CPUs at once, and a removed cgroup's
+// period timer is cancelled (destroy_cfs_bandwidth, from the cpu
+// controller's css_free) before its css id is released. The new-cgroup paths
+// zero the slot only while period_counts_serial names another cgroup
+// (zero_foreign_period_counts), when this function stores whole values; a
+// zero that lands after them leaves 0 under this cgroup's serial number, and
+// the next call adds the kernel's whole count.
+static __always_inline void update_period_counts(u32 cgroup_id, u64 serial_nr, u32 nr_periods,
+                                                 u32 nr_throttled) {
+    u64* owner = bpf_map_lookup_elem(&period_counts_serial, &cgroup_id);
+    u64* periods = bpf_map_lookup_elem(&bandwidth_periods, &cgroup_id);
+    u64* throttled = bpf_map_lookup_elem(&bandwidth_throttled_periods, &cgroup_id);
+    if (!owner || !periods || !throttled)
+        return;
+
+    if (*owner != serial_nr) {
+        *periods = nr_periods;
+        *throttled = nr_throttled;
+        *owner = serial_nr;
+        return;
+    }
+
+    extend_u32(periods, nr_periods);
+    extend_u32(throttled, nr_throttled);
+}
+
+// Zeroes cgroup_id's period counters when they hold another cgroup's counts.
+// For a new cgroup seen outside the period timer: a cgroup with no quota has
+// no running period timer, and would otherwise show the counts of an earlier
+// cgroup with this id.
+static __always_inline void zero_foreign_period_counts(u32 cgroup_id, u64 serial_nr) {
+    u64* owner = bpf_map_lookup_elem(&period_counts_serial, &cgroup_id);
+    if (!owner || *owner == serial_nr)
+        return;
+
+    u64 zero = 0;
+    bpf_map_update_elem(&bandwidth_periods, &cgroup_id, &zero, BPF_ANY);
+    bpf_map_update_elem(&bandwidth_throttled_periods, &cgroup_id, &zero, BPF_ANY);
+}
 
 // Reports a cgroup's CFS quota and period to userspace, zeroing its counters
 // first when it is a cgroup the sampler has not seen. `period` and `quota` are
@@ -141,9 +206,8 @@ static __always_inline int report_bandwidth(struct task_group* tg, u64 period, u
         u64 zero = 0;
         bpf_map_update_elem(&throttled_time, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&throttled_count, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_periods, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_throttled_periods, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&bandwidth_throttled_time, &cgroup_id, &zero, BPF_ANY);
+        zero_foreign_period_counts(cgroup_id, BPF_CORE_READ(css, serial_nr));
     }
 
     struct bandwidth_info* bw_info =
@@ -189,16 +253,16 @@ static __always_inline int handle_throttle_cfs_rq(struct cfs_rq* cfs_rq) {
     int ret = handle_new_cgroup_from_css(css, &cgroup_serial_numbers, &cgroup_info);
 
     if (ret == 0) {
-        // New cgroup detected, zero the counters. All five: the bandwidth_*
-        // ones are written with array_set_if_larger, so a value left over from
-        // an earlier cgroup with this id would hide the new cgroup's counts
-        // until they passed it.
+        // New cgroup detected, zero the counters. All five: the period
+        // counters are extended from their stored value (extend_u32) and
+        // bandwidth_throttled_time is written with array_set_if_larger, so a
+        // value left over from an earlier cgroup with this id would corrupt or
+        // hide the new cgroup's counts.
         u64 zero = 0;
         bpf_map_update_elem(&throttled_time, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&throttled_count, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_periods, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_throttled_periods, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&bandwidth_throttled_time, &cgroup_id, &zero, BPF_ANY);
+        zero_foreign_period_counts((u32)cgroup_id, BPF_CORE_READ(css, serial_nr));
 
         struct bandwidth_info* bw_info =
             bpf_ringbuf_reserve(&bandwidth_info, sizeof(struct bandwidth_info), 0);
@@ -246,7 +310,7 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     if (!elem || *elem != serial_nr)
         return 0;
 
-    // nr_periods and nr_throttled are copied by the period timer below, the
+    // nr_periods and nr_throttled are read by the period timer below, the
     // only place the kernel changes them. throttled_time is added to in
     // unthrottle_cfs_rq itself, after this entry probe, so the value read here
     // lacks this unthrottle's interval until the next read.
@@ -275,11 +339,12 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     return 0;
 }
 
-// Copies cfs_bandwidth's nr_periods, nr_throttled and throttled_time into the
-// per-cgroup counters. Called from the period timer, which is where the kernel
-// advances nr_periods and nr_throttled (do_sched_cfs_period_timer): once per
-// period while the cgroup has a quota and was active, and not at all while the
-// timer is stopped for an idle cgroup, so the counters match cpu.stat.
+// Advances the per-cgroup counters to cfs_bandwidth's nr_periods,
+// nr_throttled and throttled_time. Called from the period timer, which is
+// where the kernel advances nr_periods and nr_throttled
+// (do_sched_cfs_period_timer): once per period while the cgroup has a quota
+// and was active, and not at all while the timer is stopped for an idle
+// cgroup, so the counters match cpu.stat.
 //
 // The timer runs once per period per active quota'd cgroup (10/s at the
 // default 100ms period), independent of the workload's event rate.
@@ -308,12 +373,11 @@ static __always_inline int handle_period_timer(struct hrtimer* timer) {
     if (ret == 0) {
         // New cgroup detected (its quota was set before the agent started, or
         // the id was reused): zero the counters and report its quota and
-        // period, which the cpu.max write probe did not see.
+        // period, which the cpu.max write probe did not see. The period
+        // counters are set in update_period_counts.
         u64 zero = 0;
         bpf_map_update_elem(&throttled_time, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&throttled_count, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_periods, &cgroup_id, &zero, BPF_ANY);
-        bpf_map_update_elem(&bandwidth_throttled_periods, &cgroup_id, &zero, BPF_ANY);
         bpf_map_update_elem(&bandwidth_throttled_time, &cgroup_id, &zero, BPF_ANY);
 
         struct bandwidth_info* bw_info =
@@ -326,15 +390,18 @@ static __always_inline int handle_period_timer(struct hrtimer* timer) {
         }
     }
 
-    int nr_periods = BPF_CORE_READ(tg, cfs_bandwidth.nr_periods);
-    int nr_throttled = BPF_CORE_READ(tg, cfs_bandwidth.nr_throttled);
+    u32 nr_periods = BPF_CORE_READ(tg, cfs_bandwidth.nr_periods);
+    u32 nr_throttled = BPF_CORE_READ(tg, cfs_bandwidth.nr_throttled);
     u64 cgroup_throttled_time = BPF_CORE_READ(tg, cfs_bandwidth.throttled_time);
 
-    // benign race: these kernel counters are monotone, so the non-atomic
+    // nr_periods and nr_throttled are 32-bit and wrap, so they are extended to
+    // 64 bits rather than copied.
+    update_period_counts(cgroup_id, BPF_CORE_READ(css, serial_nr), nr_periods, nr_throttled);
+
+    // benign race: the kernel counter is monotone and 64-bit, and the
+    // unthrottle_cfs_rq probe also writes this slot, so the non-atomic
     // load+compare+store in array_set_if_larger can lose an occasional
     // concurrent update and the next observation self-heals
-    array_set_if_larger(&bandwidth_periods, cgroup_id, (u64)(u32)nr_periods);
-    array_set_if_larger(&bandwidth_throttled_periods, cgroup_id, (u64)(u32)nr_throttled);
     array_set_if_larger(&bandwidth_throttled_time, cgroup_id, cgroup_throttled_time);
 
     return 0;

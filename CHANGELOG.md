@@ -380,6 +380,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   chooses fentry or kprobe for each hook on its own. A change shows in the
   first sample after the write.
 
+- **`cgroup_cpu_bandwidth_periods` and
+  `cgroup_cpu_bandwidth_throttled_periods` count past 2^31 and 2^32.** The
+  kernel keeps both in 32-bit signed integers. A counter jumped by about
+  1.8e19 when the cgroup passed 2^31 periods, one spike in its rate, and
+  stopped advancing at 2^32. At the 1 ms minimum period that is about 25
+  and 50 days of an active cgroup; at the default 100 ms, 6.8 and 13.6
+  years. Releases from 5.0.0 and the 6.0 prereleases have this. Both are
+  now extended to 64 bits.
+
 - **`cgroup_cpu_usage` says it is tick-sampled.** It is built from each
   task's `utime` and `stime`, which advance a whole scheduler tick at a time,
   and can differ from `cpu.stat` `usage_usec` (each task's exact
