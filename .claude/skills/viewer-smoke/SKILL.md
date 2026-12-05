@@ -62,7 +62,7 @@ in `src/viewer/` show up before review.
 
 - `cargo` — builds the binary if it isn't already built
 - `bash` 4+, `curl`, `jq` — assertions
-- Ports 18500-18503 free
+- Ports 18500-18509 free
 - Internet access to `httpbin.org` for the proxy assertion (skipped
   with a warning if unreachable)
 
