@@ -169,7 +169,12 @@ lets the repository admin role bypass it.
 - Histogram reads of a released archive are untested: the 5.29.2 fixtures
   came from a macOS agent (Plan, Compatibility). systemslab has a Linux 6.0
   recording with BPF histograms (iopsystems/systemslab#6869), which does not
-  cover an archive a 5.x release wrote.
+  cover an archive a 5.x release wrote. Closed 2026-12-04:
+  `tests/released_archives.rs` now also reads a `.rez` and a `.dendro` that
+  5.33.2 wrote on Linux with the runqueue, syscall, block IO and TCP packet
+  latency histograms, and this build matches 5.33.2's `histogram_quantile`,
+  `histogram_quantiles` and `histogram_percentiles` answers on them exactly
+  (Plan, Compatibility).
 - dendro's storage audit (dendro `docs/journal/2026-11-18-storage-audit.md`)
   confirmed two findings that its owner left unfixed on the current
   format, by the disposition of 2026-11-19. In finding 1, a writer's
@@ -560,9 +565,17 @@ on request (`record -o x.dendro`, a hindsight `output` ending in `.dendro`,
   did not produce. Reduced on 2026-11-05 (decision 11) to two archives from
   5.29.2, a v3 `.rez` and a `.dendro`, in `tests/fixtures/released/` and
   read by `tests/released_archives.rs`. They were recorded from a macOS
-  agent, whose histogram samplers recorded nothing, so histogram reads of a
-  released archive are still untested; that needs a recording from a Linux
-  agent.
+  agent, whose histogram samplers recorded nothing, so they test no
+  histogram read. Added 2026-12-04: a second pair, a v3 `.rez` and a
+  `.dendro` written by 5.33.2 on Linux (kernel 7.2.11, x86_64) from the
+  scheduler runqueue, syscall latency, block IO latency and TCP packet
+  latency samplers, 60 s at 1 s under disk, localhost TCP and CPU load, with
+  5.33.2's answers to 12 `histogram_quantile`, `histogram_quantiles` and
+  `histogram_percentiles` queries. This build returns the same timestamps
+  and values for all of them (21 series of 60 points per archive). The
+  strided form (`histogram_quantiles([..], h, 5)`) is left out because
+  metriken-query 0.39.0 and 0.40.0 changed its windows and stamps. See
+  `tests/fixtures/released/README.md`.
 - Deferred (decision 11). Its reader leg cannot pass as written, since no 5.x
   release reads 6.0 output (see the correction above). A CI job that runs the
   v5.25.1 and v5.27.0 binaries against the current agent, the current recorder

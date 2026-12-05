@@ -447,10 +447,6 @@ Undecided:
 
 Not blocking:
 
-- **Linux 5.29.2 fixtures with histograms** — Open. A pair of archives
-  written by 5.29.2 from a Linux agent, so that histogram reads of a released
-  archive are tested; the 5.29.2 fixtures in `tests/fixtures/released/`
-  (#1659) were recorded on macOS and hold no histogram data.
 - **Cross-version CI job** — Roadmap; deferred past 6.0.0 (decision 11). Its
   5.x binaries against a 6.0 agent and a 6.0 recorder against 5.x agents; its
   5.x-reader leg is dropped, since no 5.x release reads 6.0 output.

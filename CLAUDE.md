@@ -403,9 +403,11 @@ last `.rez` writer produced, committed in `crates/rez/tests/fixtures/rez/`
 (`committed_rez`; `edited_rez`, `rez_with_identity`, `add_rez_metadata` and
 `append_rez_wal_tick` derive the catalog state a test needs from one with
 SQL, and `tar_rez` a multi-recording tar from `v2.rez`).
-`tests/released_archives.rs` reads a `.rez` and a `.dendro` that rezolus
-5.29.2 wrote (`tests/fixtures/released/`) and compares this build's
-answers with 5.29.2's.
+`tests/released_archives.rs` reads two pairs of a `.rez` and a `.dendro`
+(`tests/fixtures/released/`): one that rezolus 5.29.2 wrote on macOS, and one
+that 5.33.2 wrote on Linux with the BPF histogram samplers, and compares this
+build's answers with each release's (`histogram_quantile(s)` and
+`histogram_percentiles` for the Linux pair).
 
 **A recording is a read group.** `RezReader::open_recordings` (and
 `open_recordings_from_bytes`) returns one reader per read group of the
