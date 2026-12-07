@@ -71,7 +71,8 @@ pub fn kernel_has_btf() -> bool {
 /// loads and fails at attach with `ENOTSUPP`, a failed required program. A
 /// kprobe's miss is an ENOENT at attach, which is tolerated and reported as
 /// unsupported. That matters for a hook behind a kernel config option:
-/// `cpu_bandwidth`'s three targets are all inside `CONFIG_CFS_BANDWIDTH`.
+/// `cpu_bandwidth`'s throttle and period-timer targets are inside
+/// `CONFIG_CFS_BANDWIDTH`.
 ///
 /// Module BTF counts too: libbpf resolves an `fentry`/`fexit` target against
 /// every loaded module's BTF (kernels 5.11+), so a function in `ext4.ko` is
@@ -101,23 +102,6 @@ pub fn kernel_can_fentry(name: &str) -> bool {
     let config = std::fs::read_to_string(format!("/boot/config-{}", release.trim())).ok();
 
     can_fentry(std::env::consts::ARCH, &release, config.as_deref(), args)
-}
-
-/// [`kernel_can_fentry`] for every one of `names`: for a sampler whose fentry
-/// twins are chosen together.
-pub fn kernel_can_fentry_all(names: &[&str]) -> bool {
-    let mut all = true;
-
-    // Every name is checked, not just up to the first miss, so the debug log
-    // names each function that sends the sampler to its kprobes.
-    for name in names {
-        if !kernel_can_fentry(name) {
-            debug!("fentry cannot attach to `{name}` on this kernel");
-            all = false;
-        }
-    }
-
-    all
 }
 
 /// For hooks given as `(function, fentry program, kprobe program)`, the twin
@@ -159,6 +143,31 @@ fn can_fentry(arch: &str, release: &str, config: Option<&str>, args: u32) -> boo
         }
         _ => true,
     }
+}
+
+/// Whether the running kernel has a function `name` that a kprobe or an
+/// `fentry`/`fexit` program can name: kernel BTF describes it, or
+/// `/proc/kallsyms` lists it under exactly that name. For choosing between two
+/// functions that do the same job on different kernels; a function inlined
+/// into all its callers is in neither.
+///
+/// `/proc/kallsyms` is read only when BTF does not describe `name`.
+pub fn kernel_has_function(name: &str) -> bool {
+    if kernel_btf_func_arg_count(name).is_some() {
+        return true;
+    }
+
+    std::fs::read_to_string("/proc/kallsyms")
+        .map(|kallsyms| kallsyms_lists(&kallsyms, name))
+        .unwrap_or(false)
+}
+
+/// Whether `kallsyms`, in `/proc/kallsyms` format (`address type name
+/// [module]` per line), lists a symbol named exactly `name`.
+fn kallsyms_lists(kallsyms: &str, name: &str) -> bool {
+    kallsyms
+        .lines()
+        .any(|line| line.split_whitespace().nth(2) == Some(name))
 }
 
 /// `(major, minor)` from a kernel release string such as `6.12.75+deb13-arm64`
@@ -641,6 +650,21 @@ mod btf_tests {
     #[test]
     fn a_missing_module_btf_dir_yields_no_paths() {
         assert!(module_btf_paths(Path::new("/nonexistent/rezolus/btf")).is_empty());
+    }
+
+    /// Only an exact name matches: not a prefix, not a compiler-renamed
+    /// clone, and not the type or module columns.
+    #[test]
+    fn kallsyms_matches_the_name_column_exactly() {
+        let kallsyms = "ffffffff81100000 t tg_set_bandwidth\n\
+                        ffffffff81100100 t tg_set_cfs_bandwidth.isra.0\n\
+                        ffffffffc0000000 t ext4_rename2\t[ext4]\n";
+        assert!(super::kallsyms_lists(kallsyms, "tg_set_bandwidth"));
+        assert!(super::kallsyms_lists(kallsyms, "ext4_rename2"));
+        assert!(!super::kallsyms_lists(kallsyms, "tg_set_cfs_bandwidth"));
+        assert!(!super::kallsyms_lists(kallsyms, "tg_set"));
+        assert!(!super::kallsyms_lists(kallsyms, "t"));
+        assert!(!super::kallsyms_lists(kallsyms, "[ext4]"));
     }
 
     /// A file that is not BTF parses to nothing rather than aborting.

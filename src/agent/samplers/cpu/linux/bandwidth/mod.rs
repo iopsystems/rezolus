@@ -1,5 +1,6 @@
 //! Collects CPU CFS bandwidth control and throttling stats using BPF and traces:
-//! * `tg_set_cfs_bandwidth` (fentry when the kernel's BTF has it, else kprobe)
+//! * `tg_set_bandwidth` on 6.17+, else `tg_set_cfs_bandwidth` (fexit when the
+//!   kernel's BTF has it, else kprobe)
 //! * `throttle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
 //! * `unthrottle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
 //! * `sched_cfs_period_timer` (fexit when the kernel's BTF has it, else kprobe)
@@ -66,7 +67,7 @@ const RUNTIME_INF: u64 = u64::MAX;
 /// "unlimited" without colliding with "never observed".
 const QUOTA_UNLIMITED: i64 = -1;
 
-/// Map a raw `tg_set_cfs_bandwidth` quota onto the gauge.
+/// Map a raw CFS quota onto the gauge.
 ///
 /// Every cgroup written as `cpu.max = "max <period>"` arrives here as
 /// `RUNTIME_INF`, which is the common case rather than an edge one: that is what
@@ -98,54 +99,92 @@ fn handle_bandwidth_info(data: &[u8]) -> i32 {
     0
 }
 
-/// The functions the fentry twins name as attach targets. All three live behind
-/// `CONFIG_CFS_BANDWIDTH`, so on a kernel built without it none of them exists —
-/// and an fentry program naming a target the kernel's BTF does not have fails to
-/// LOAD, which takes the whole sampler down with it. The kprobe twins miss at
-/// attach instead, which is tolerated and reported as unsupported. Hence the
-/// selection below asks whether fentry can attach to these specific functions,
-/// not merely whether BTF exists. See `kernel_can_fentry`.
-const FENTRY_TARGETS: &[&str] = &[
-    "tg_set_cfs_bandwidth",
-    "throttle_cfs_rq",
-    "unthrottle_cfs_rq",
+/// The hooks with one kernel function each, `(function, fentry/fexit
+/// program, kprobe program)`. All three live behind `CONFIG_CFS_BANDWIDTH`,
+/// so on a kernel built without it none exists, and an fentry program naming
+/// a target the kernel's BTF does not have fails to LOAD, which takes the
+/// whole sampler down with it. The kprobe twins miss at attach instead, which
+/// is tolerated and reported as unsupported. See `kernel_can_fentry`.
+const HOOKS: [(&str, &str, &str); 3] = [
+    (
+        "throttle_cfs_rq",
+        "throttle_cfs_rq_fentry",
+        "throttle_cfs_rq_kprobe",
+    ),
+    (
+        "unthrottle_cfs_rq",
+        "unthrottle_cfs_rq_fentry",
+        "unthrottle_cfs_rq_kprobe",
+    ),
+    (
+        "sched_cfs_period_timer",
+        "sched_cfs_period_timer_fexit",
+        "sched_cfs_period_timer_kprobe",
+    ),
 ];
+
+/// The cpu.max write hook, `(function, fexit program, kprobe program)`, one
+/// pair per kernel function. Kernel 6.17 added `tg_set_bandwidth`, which
+/// validates the write and calls `tg_set_cfs_bandwidth`. From 6.17 that is
+/// its only caller and `tg_set_cfs_bandwidth` takes microseconds instead of
+/// nanoseconds; the 6.18 and 7.2 builds measured inline it, and a probe on
+/// it fails with ENOENT there.
+const SET_BANDWIDTH_HOOKS: [(&str, &str, &str); 2] = [
+    (
+        "tg_set_bandwidth",
+        "tg_set_bandwidth_fexit",
+        "tg_set_bandwidth_kprobe",
+    ),
+    (
+        "tg_set_cfs_bandwidth",
+        "tg_set_cfs_bandwidth_fexit",
+        "tg_set_cfs_bandwidth_kprobe",
+    ),
+];
+
+/// The programs to leave unloaded, given whether the kernel has
+/// `tg_set_bandwidth` and which functions fentry can attach to.
+///
+/// Each hook is chosen on its own, so a function this kernel lacks BTF for
+/// sends only its own hook to a kprobe. The cpu.max write hook
+/// is `tg_set_bandwidth` where the kernel has it, else `tg_set_cfs_bandwidth`;
+/// both programs of the other function are disabled, so the hook is attached
+/// once. The kprobe on `tg_set_cfs_bandwidth` reads its arguments as
+/// nanoseconds, which is right only where `tg_set_bandwidth` does not exist;
+/// a 6.17+ kernel on which `kernel_has_function` misses `tg_set_bandwidth`
+/// (inlined into every caller, or present only as a renamed clone) and BTF
+/// lacks `tg_set_cfs_bandwidth` would load it and read microseconds as
+/// nanoseconds.
+fn disabled_programs(
+    has_tg_set_bandwidth: bool,
+    can_fentry: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    let (used, unused) = if has_tg_set_bandwidth {
+        (SET_BANDWIDTH_HOOKS[0], SET_BANDWIDTH_HOOKS[1])
+    } else {
+        (SET_BANDWIDTH_HOOKS[1], SET_BANDWIDTH_HOOKS[0])
+    };
+
+    let mut disabled = vec![unused.1, unused.2];
+
+    for (function, fentry, kprobe) in HOOKS.into_iter().chain([used]) {
+        if can_fentry(function) {
+            disabled.push(kprobe);
+        } else {
+            debug!("{NAME}: fentry cannot attach to `{function}`, using its kprobe");
+            disabled.push(fentry);
+        }
+    }
+
+    disabled
+}
 
 fn init(config: Arc<Config>) -> SamplerResult {
     if !config.enabled(NAME) {
         return Ok(None);
     }
 
-    // Prefer the fentry twins (cheaper dispatch); fall back to kprobe when
-    // fentry cannot attach to the targets on this kernel.
-    let fentry = kernel_can_fentry_all(FENTRY_TARGETS);
-
-    if !fentry {
-        debug!("{NAME}: fentry cannot attach to the CFS bandwidth hooks, using kprobes");
-    }
-
-    let mut disabled: Vec<&'static str> = if fentry {
-        vec![
-            "tg_set_cfs_bandwidth_kprobe",
-            "throttle_cfs_rq_kprobe",
-            "unthrottle_cfs_rq_kprobe",
-        ]
-    } else {
-        vec![
-            "tg_set_cfs_bandwidth_fentry",
-            "throttle_cfs_rq_fentry",
-            "unthrottle_cfs_rq_fentry",
-        ]
-    };
-
-    // The period timer is chosen on its own: it is a static function, so a
-    // kernel can have BTF for the three hooks above and not for it, and that
-    // should not send the other three to their kprobes.
-    disabled.extend(unused_twins(&[(
-        "sched_cfs_period_timer",
-        "sched_cfs_period_timer_fexit",
-        "sched_cfs_period_timer_kprobe",
-    )]));
+    let disabled = disabled_programs(kernel_has_function("tg_set_bandwidth"), kernel_can_fentry);
 
     let bpf = BpfBuilder::new(
         &config,
@@ -213,12 +252,19 @@ impl SkelExt for ModSkel<'_> {
 
 impl OpenSkelExt for ModSkel<'_> {
     fn log_prog_instructions(&self) {
-        // Both twins of each hook: only one set is autoloaded, and which one is
-        // a runtime decision, so logging just the fentry names would report
-        // programs that are not running on a kernel that took the kprobe path.
+        // Every program: which ones are autoloaded is a runtime decision, so
+        // logging a subset would report programs that are not running.
         debug!(
-            "{NAME} tg_set_cfs_bandwidth_fentry() BPF instruction count: {}",
-            self.progs.tg_set_cfs_bandwidth_fentry.insn_cnt()
+            "{NAME} tg_set_bandwidth_fexit() BPF instruction count: {}",
+            self.progs.tg_set_bandwidth_fexit.insn_cnt()
+        );
+        debug!(
+            "{NAME} tg_set_bandwidth_kprobe() BPF instruction count: {}",
+            self.progs.tg_set_bandwidth_kprobe.insn_cnt()
+        );
+        debug!(
+            "{NAME} tg_set_cfs_bandwidth_fexit() BPF instruction count: {}",
+            self.progs.tg_set_cfs_bandwidth_fexit.insn_cnt()
         );
         debug!(
             "{NAME} tg_set_cfs_bandwidth_kprobe() BPF instruction count: {}",
@@ -253,11 +299,95 @@ impl OpenSkelExt for ModSkel<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{quota_gauge, QUOTA_UNLIMITED, RUNTIME_INF};
+    use super::{disabled_programs, quota_gauge, QUOTA_UNLIMITED, RUNTIME_INF};
+
+    /// The programs not in `disabled`, after checking that every name in it
+    /// is a program of this skeleton.
+    fn loaded(disabled: &[&str]) -> Vec<&'static str> {
+        let all = [
+            "throttle_cfs_rq_fentry",
+            "throttle_cfs_rq_kprobe",
+            "unthrottle_cfs_rq_fentry",
+            "unthrottle_cfs_rq_kprobe",
+            "sched_cfs_period_timer_fexit",
+            "sched_cfs_period_timer_kprobe",
+            "tg_set_bandwidth_fexit",
+            "tg_set_bandwidth_kprobe",
+            "tg_set_cfs_bandwidth_fexit",
+            "tg_set_cfs_bandwidth_kprobe",
+        ];
+        assert!(disabled.iter().all(|d| all.contains(d)), "{disabled:?}");
+        all.into_iter().filter(|p| !disabled.contains(p)).collect()
+    }
+
+    /// Kernel 6.18 and 7.2: `tg_set_cfs_bandwidth` is inlined, so it has no
+    /// BTF and no symbol. The write hook is the fexit on `tg_set_bandwidth`,
+    /// and the other hooks stay on fentry.
+    #[test]
+    fn an_inlined_tg_set_cfs_bandwidth_leaves_the_other_hooks_on_fentry() {
+        let disabled = disabled_programs(true, |f| f != "tg_set_cfs_bandwidth");
+        assert_eq!(
+            loaded(&disabled),
+            [
+                "throttle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fentry",
+                "sched_cfs_period_timer_fexit",
+                "tg_set_bandwidth_fexit",
+            ]
+        );
+    }
+
+    /// Before 6.17 there is no `tg_set_bandwidth`; the write hook is on
+    /// `tg_set_cfs_bandwidth`.
+    #[test]
+    fn without_tg_set_bandwidth_the_write_hook_is_tg_set_cfs_bandwidth() {
+        let disabled = disabled_programs(false, |f| f != "tg_set_bandwidth");
+        assert_eq!(
+            loaded(&disabled),
+            [
+                "throttle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fentry",
+                "sched_cfs_period_timer_fexit",
+                "tg_set_cfs_bandwidth_fexit",
+            ]
+        );
+    }
+
+    /// A kernel where `tg_set_bandwidth` exists but has no BTF (kallsyms
+    /// lists it): its kprobe, which converts microseconds; never the kprobe
+    /// on `tg_set_cfs_bandwidth`, which would read them as nanoseconds.
+    #[test]
+    fn a_tg_set_bandwidth_without_btf_takes_its_own_kprobe() {
+        let disabled = disabled_programs(true, |f| f != "tg_set_bandwidth");
+        assert_eq!(
+            loaded(&disabled),
+            [
+                "throttle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fentry",
+                "sched_cfs_period_timer_fexit",
+                "tg_set_bandwidth_kprobe",
+            ]
+        );
+    }
+
+    /// No BTF at all: every hook on its kprobe.
+    #[test]
+    fn without_btf_every_hook_is_a_kprobe() {
+        let disabled = disabled_programs(false, |_| false);
+        assert_eq!(
+            loaded(&disabled),
+            [
+                "throttle_cfs_rq_kprobe",
+                "unthrottle_cfs_rq_kprobe",
+                "sched_cfs_period_timer_kprobe",
+                "tg_set_cfs_bandwidth_kprobe",
+            ]
+        );
+    }
 
     #[test]
     fn an_unlimited_quota_maps_to_the_sentinel() {
-        // `cpu.max = "max <period>"` reaches tg_set_cfs_bandwidth as
+        // `cpu.max = "max <period>"` reaches the write hook as
         // RUNTIME_INF. Pinning this is the point of naming the sentinel: the
         // plain cast lands on -1 by two's-complement accident, and a later
         // refactor could just as easily land on i64::MAX.

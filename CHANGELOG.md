@@ -32,6 +32,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- **The Cgroups page has a Throttled Periods % plot** for each selected
+  cgroup: the share of its CFS bandwidth periods in which it was throttled,
+  `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the
+  cgroup had no quota or no runnable tasks is a gap.
 - **Config drop-in directories for the agent, the exporter and hindsight.**
   For a config file `<dir>/<stem>.toml`, each file in `<dir>/<stem>.d/` whose
   name ends in `.toml` and does not start with `.` is read after it, in
@@ -363,6 +367,31 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   The scheduler and cgroups dashboards plot them. (#1589)
 
 ### Fixed
+
+- **`cpu_bandwidth` reports `cpu.max` changes on kernel 6.17 and later, and
+  reads healthy there.** From 6.17 the kernel applies a `cpu.max` write in
+  `tg_set_bandwidth`, and `tg_set_cfs_bandwidth`, the function the sampler
+  probed, can be inlined into it, as it is on kernels 6.18 and 7.2. There
+  `cgroup_cpu_bandwidth_quota` and `cgroup_cpu_bandwidth_period_duration`
+  kept the values seen when a cgroup was first detected, so a later quota or
+  period change was never reported (every release); the sampler's health
+  read `unsupported` although its counters worked (from 5.16.0); and all of
+  its hooks fell back from fentry to kprobes (from 5.20.0). On a 6.17+
+  kernel that keeps `tg_set_cfs_bandwidth` out of line, released versions
+  read its microsecond arguments as nanoseconds, so a changed quota and
+  period read 1000 times too low there.
+  The sampler now hooks `tg_set_bandwidth` where the kernel has it and
+  chooses fentry or kprobe for each hook on its own. A change shows in the
+  first sample after the write.
+
+- **`cgroup_cpu_bandwidth_periods` and
+  `cgroup_cpu_bandwidth_throttled_periods` count past 2^31 and 2^32.** The
+  kernel keeps both in 32-bit signed integers. A counter jumped by about
+  1.8e19 when the cgroup passed 2^31 periods, one spike in its rate, and
+  stopped advancing at 2^32. At the 1 ms minimum period that is about 25
+  and 50 days of an active cgroup; at the default 100 ms, 6.8 and 13.6
+  years. Releases from 5.0.0 and the 6.0 prereleases have this. Both are
+  now extended to 64 bits.
 
 - **`cgroup_cpu_usage` says it is tick-sampled.** It is built from each
   task's `utime` and `stime`, which advance a whole scheduler tick at a time,

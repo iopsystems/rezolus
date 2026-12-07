@@ -485,7 +485,7 @@ principle.
 
 `array_set_if_larger` (`src/agent/bpf/helpers.h`) is a non-atomic
 load+compare+store, used for high-water-mark tracking
-(`bandwidth_periods`, `bandwidth_throttled_periods`, etc.). Losing an
+(`bandwidth_throttled_time`, etc.). Losing an
 occasional update is fine: the next observation catches up because the
 value is monotone.
 
@@ -987,8 +987,9 @@ aarch64-only):
 
 - TCP: `tcp_sendmsg`, `tcp_retransmit_skb`, `tcp_rcv_established`,
   `tcp_cleanup_rbuf`.
-- CFS bandwidth: `throttle_cfs_rq`, `unthrottle_cfs_rq`,
-  `tg_set_cfs_bandwidth`.
+- ~~CFS bandwidth: `throttle_cfs_rq`, `unthrottle_cfs_rq`,
+  `tg_set_cfs_bandwidth`.~~ Done: each has a kprobe twin, chosen per hook,
+  and the cpu.max write hook is `tg_set_bandwidth` on kernels that have it.
 - Other: `tlb_finish_mmu`, `cpuacct_account_field`.
 
 ### `Counters` → `CpuCounters` evaluation (principle 9)
