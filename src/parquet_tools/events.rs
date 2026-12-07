@@ -1028,4 +1028,87 @@ mod tests {
             .collect();
         assert_eq!(per_source, [vec![], vec!["E2".to_string()]]);
     }
+
+    /// A reader holds its connection to the archive from open until drop,
+    /// and dendro refuses `ArchiveMut::open` of a file a connection holds,
+    /// so each in-place edit must drop the readers it opened before it
+    /// opens the archive for writing. This runs every edit that opens
+    /// readers first, in place, one after another: `annotate --queries`
+    /// (which queries each recording to validate the KPIs), adding events,
+    /// removing them, and `check --annotate` (checks evaluated, then the
+    /// verdicts written). An edit that kept a reader alive across its write
+    /// fails here with the archive in use.
+    #[test]
+    fn every_in_place_edit_drops_its_readers_before_writing() {
+        use ::rez::fixtures::{counter, map, snap_counters, write_dendro, Finish, Source, ANCHOR};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.dendro");
+        let source = Source {
+            labels: map(&[("source", "rezolus")]),
+            metadata: map(&[("producer_epoch", "E")]),
+            rows: (0..6u64)
+                .map(|i| {
+                    let ts = ANCHOR + i * 1_000_000_000;
+                    let w = Some(::rez::window::Window::new(ts - 50_000_000, ts));
+                    (snap_counters(ts, vec![counter("ops", "s", i * 10, w)]), ts)
+                })
+                .collect(),
+        };
+        write_dendro(&path, &[source], None, Finish::Finalized);
+
+        // The premise: an open reader, never queried, refuses the writer,
+        // and dropping it lets the writer in.
+        let readers = ::rez::reader::RezReader::open_recordings(
+            &path,
+            metriken_storage::BufferPool::new(8 << 20),
+        )
+        .unwrap();
+        assert!(
+            dendro::archive::ArchiveMut::open(&path).is_err(),
+            "an open reader must refuse the writer, or this test proves nothing"
+        );
+        drop(readers);
+        drop(dendro::archive::ArchiveMut::open(&path).unwrap());
+
+        let kpis = r#"{"service_name": "t", "kpis": [{"role": "r", "title": "rate",
+            "type": "delta_counter", "query": "sum(irate(ops[2s]))",
+            "check": {"above": 0}}]}"#;
+        let annotation = super::super::annotate::RezAnnotation {
+            program: "rezolus",
+            ext_json: Some(kpis),
+            events: None,
+            per_recording_events: None,
+            per_recording_remove: None,
+            undo_kpis: false,
+            systeminfo: None,
+            report: super::super::annotate::ReportSink::capture(),
+        };
+        super::super::annotate::annotate_archive_as(&path, &path, &annotation).unwrap();
+
+        let any = crate::parquet_tools::select::RecordingSelector::default();
+        let event =
+            parse_inline_event(&format!("time={},id=E1,description=x", ANCHOR + 1)).unwrap();
+        add_events_selected(&path, None, &any, vec![event], "rezolus").unwrap();
+        let filter = RemoveFilter {
+            ids: vec!["E1".to_string()],
+            ..Default::default()
+        };
+        let removed = remove_events_selected(&path, None, &any, &filter, "rezolus").unwrap();
+        assert_eq!(removed.removed, 1);
+
+        let run = super::super::check::run_checks(
+            &path,
+            &any,
+            None,
+            &::dashboard::TemplateRegistry::empty(),
+            "rezolus",
+        )
+        .unwrap();
+        assert!(
+            run.per_recording_events.iter().any(|e| !e.is_empty()),
+            "the check must leave a verdict to write"
+        );
+        super::super::check::annotate_events(&path, None, run.per_recording_events, "rezolus")
+            .unwrap();
+    }
 }

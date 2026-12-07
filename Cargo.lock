@@ -1295,7 +1295,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2567,9 +2567,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-query"
-version = "0.52.2"
+version = "0.53.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22eb8d3f23bab9ffb983460b0d548c8a30cc58857eb0342a4b5b4e21b1a04068"
+checksum = "be12bee811d66a573d9e36c38d455a139fefe67cc51d9e63022987946fac6a30"
 dependencies = [
  "arrow",
  "bytes",
@@ -2589,9 +2589,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-recorder"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c79669e9730df426adc3645a98ba203a1cc9a88d22c3b40d25b260d23002c3e"
+checksum = "4001fe7caa6beb7a64943112a9d400f74379aa79ba6be0bd2ae02993f70b0a39"
 dependencies = [
  "async-trait",
  "dendro",
@@ -2611,9 +2611,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-storage"
-version = "0.14.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6579eccec2b828f2a2543eea801637e9352d5c894facd124d011498f0fdb5b6d"
+checksum = "1cb586fe0079ad7a19b9dfb31b7944af9b88c03243ebd717f40a7fe0667fdeaf"
 dependencies = [
  "arrow",
  "bytes",
@@ -3643,7 +3643,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.195"
+version = "6.0.0-alpha.196"
 dependencies = [
  "allan",
  "anyhow",
@@ -3823,7 +3823,7 @@ dependencies = [
  "errno 0.3.15",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3880,7 +3880,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4385,10 +4385,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5239,7 +5239,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

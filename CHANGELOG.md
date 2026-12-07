@@ -32,6 +32,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
+  query tools accepts the instant-vector functions `abs`, `ceil`, `floor`,
+  `exp`, `ln`, `log2`, `log10`, `sqrt`, `clamp`, `clamp_min`, `clamp_max`,
+  `round`, `sgn`, `timestamp`, `sort`, `sort_desc` and `label_join`, and
+  `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)` of
+  a histogram. `histogram_quantile(q, sum by (le) (rate(h[5m])))` is still
+  refused. (metriken-query 0.53.0)
 - **The Cgroups page has a Throttled Periods % plot** for each selected
   cgroup: the share of its CFS bandwidth periods in which it was throttled,
   `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the

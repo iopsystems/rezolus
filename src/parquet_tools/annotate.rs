@@ -268,8 +268,8 @@ pub(crate) fn annotate_archive_as(
     // Validated per recording, not once: a KPI's query is only meaningful
     // against the metrics that recording actually holds, and a
     // multi-recording archive can hold different sets. All of it before the
-    // archive is opened for writing: a reader opened earlier refuses to read
-    // tables once a writer has opened the file.
+    // archive is opened for writing, which is refused while a reader holds
+    // the file.
     let mut kpis: Option<usize> = None;
     let ext_jsons: Vec<Option<String>> = readers
         .iter()
@@ -292,8 +292,8 @@ pub(crate) fn annotate_archive_as(
         .map(|(_, r)| r.sources().iter().map(|s| s.catalog_index).collect())
         .collect();
     let recordings = readers.len();
-    // A reader that has queried holds the file, and the writer refuses a
-    // file in use.
+    // A reader holds the file from open until drop, queried or not, and the
+    // writer refuses a file in use.
     drop(readers);
 
     let mut db = dendro::archive::ArchiveMut::open(path)?;
