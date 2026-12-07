@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/viewer_smoke.sh — end-to-end smoke test for `rezolus view`.
 #
-# Spawns the viewer in five configurations (upload-only, file mode, A/B
+# Spawns the viewer in five base configurations (upload-only, file mode, A/B
 # file mode, N-way 3-recording .dendro, proxy enabled) on adjacent ports, hits
 # the public API
 # endpoints, and asserts the expected mode + payload shape. Also covers
@@ -10,13 +10,15 @@
 # Live mode is intentionally skipped — it requires a running rezolus
 # agent and isn't reproducible from a dev/CI machine without one.
 #
-# Requirements: cargo, bash 4+, curl, jq. Listens on 18500-18508.
+# Requirements: cargo, bash 4+, curl, jq. Listens on 18500-18509; honours CARGO_TARGET_DIR.
 # Exits 0 on full pass, 1 on first failed assertion (with the failing
 # server's log printed for context).
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+TARGET_DIR="${CARGO_TARGET_DIR:-./target}"
+REZOLUS="$TARGET_DIR/debug/rezolus"
 PORT_UPLOAD=18500
 PORT_FILE=18501
 PORT_AB=18502
@@ -47,29 +49,29 @@ cargo run -q -p rez --features test-support --example write_fixture -- "$NWAY_RE
 # Don't pop browser tabs during the smoke test.
 export REZOLUS_NO_OPEN=1
 
-# Launch all four. Each writes its log to $LOGDIR so failures can be
+# Launch all five. Each writes its log to $LOGDIR so failures can be
 # triaged without re-running.
-./target/debug/rezolus view \
+"$REZOLUS" view \
     --listen 127.0.0.1:$PORT_UPLOAD \
     > "$LOGDIR/upload.log" 2>&1 &
 PID_UPLOAD=$!
 
-./target/debug/rezolus view "$RECORDING_FILE" \
+"$REZOLUS" view "$RECORDING_FILE" \
     --listen 127.0.0.1:$PORT_FILE \
     > "$LOGDIR/file.log" 2>&1 &
 PID_FILE=$!
 
-./target/debug/rezolus view "$RECORDING_AB_A" "$RECORDING_AB_B" \
+"$REZOLUS" view "$RECORDING_AB_A" "$RECORDING_AB_B" \
     --listen 127.0.0.1:$PORT_AB \
     > "$LOGDIR/ab.log" 2>&1 &
 PID_AB=$!
 
-./target/debug/rezolus view "$NWAY_REZ" \
+"$REZOLUS" view "$NWAY_REZ" \
     --listen 127.0.0.1:$PORT_NWAY \
     > "$LOGDIR/nway.log" 2>&1 &
 PID_NWAY=$!
 
-./target/debug/rezolus view \
+"$REZOLUS" view \
     --proxy-allow=httpbin.org \
     --listen 127.0.0.1:$PORT_PROXY \
     > "$LOGDIR/proxy.log" 2>&1 &
@@ -132,7 +134,7 @@ eq() {
 
 mode_at() { curl -fsS "http://127.0.0.1:$1/api/v1/mode"; }
 
-echo "==> /api/v1/mode (all four)"
+echo "==> /api/v1/mode (all five)"
 mode=$(mode_at $PORT_UPLOAD)
 eq "upload mode loaded"      "$(echo "$mode" | jq -r .loaded)"       "false"    "$LOGDIR/upload.log"
 eq "upload mode url_loading" "$(echo "$mode" | jq -r .url_loading)"  "disabled" "$LOGDIR/upload.log"
@@ -234,19 +236,19 @@ curl -fsS -X POST \
     -o "$SAVE_RESP"
 
 # It must be a .dendro archive holding both sides as recordings.
-save_meta=$(./target/debug/rezolus recording metadata -i "$SAVE_RESP" 2>&1)
+save_meta=$("$REZOLUS" recording metadata -i "$SAVE_RESP" 2>&1)
 case "$save_meta" in
     *"2 recording(s)"*) : ;;
     *) fail "compare save: not a 2-recording .dendro" "$save_meta" "2 recording(s)" "$LOGDIR/file.log" ;;
 esac
 # Each side is labelled with its arm, so the report reopens as the comparison.
-save_arms=$(./target/debug/rezolus recording metadata -i "$SAVE_RESP" --json \
+save_arms=$("$REZOLUS" recording metadata -i "$SAVE_RESP" --json \
     | jq -r '[.recordings[].labels.arm] | join(",")')
 eq "compare save arms" "$save_arms" "baseline,experiment" "$LOGDIR/file.log"
 
 echo "==> reload the saved .dendro, it re-opens as a 2-capture compare and re-saves"
 PORT_ROUNDTRIP=18506
-./target/debug/rezolus view "$SAVE_RESP" \
+"$REZOLUS" view "$SAVE_RESP" \
     --listen 127.0.0.1:$PORT_ROUNDTRIP \
     > "$LOGDIR/roundtrip.log" 2>&1 &
 PID_ROUNDTRIP=$!
@@ -272,7 +274,7 @@ curl -fsS -X POST \
     -d '{"entries":[{"chartId":"smoke","section":"overview","sectionName":"Overview","groupName":"smoke","promql_query":"cpu_cores","chartOpts":{}}],"trim_columns":false}' \
     "http://127.0.0.1:$PORT_ROUNDTRIP/api/v1/save_with_selection" \
     -o "$ROUNDTRIP_RESP"
-rt_meta=$(./target/debug/rezolus recording metadata -i "$ROUNDTRIP_RESP" 2>&1)
+rt_meta=$("$REZOLUS" recording metadata -i "$ROUNDTRIP_RESP" 2>&1)
 case "$rt_meta" in
     *"2 recording(s)"*) : ;;
     *) fail "round-trip re-save: not a 2-recording .dendro" "$rt_meta" "2 recording(s)" "$LOGDIR/roundtrip.log" ;;
@@ -331,23 +333,23 @@ echo "==> recording combine --ab writes a .dendro the viewer opens as a compare"
 # The example writes parquet, which `recording upgrade` converts.
 AB_A="$LOGDIR/ab_source_a.parquet"
 AB_B="$LOGDIR/ab_source_b.parquet"
-./target/debug/examples/gen_ab_fixtures "$AB_A" "$AB_B" \
+"$TARGET_DIR/debug/examples/gen_ab_fixtures" "$AB_A" "$AB_B" \
     > "$LOGDIR/gen-ab.log" 2>&1 \
     || fail "gen_ab_fixtures failed" "$(cat "$LOGDIR/gen-ab.log")" "exit 0" "$LOGDIR/gen-ab.log"
 # The parquet itself is refused, naming the upgrade.
-if ./target/debug/rezolus recording combine "$AB_A" "$AB_B" -o "$LOGDIR/refused.dendro" \
+if "$REZOLUS" recording combine "$AB_A" "$AB_B" -o "$LOGDIR/refused.dendro" \
     > "$LOGDIR/combine-legacy.log" 2>&1; then
     fail "combine of parquet inputs was not refused" "exit 0" "exit 1" "$LOGDIR/combine-legacy.log"
 fi
 grep -q 'recording upgrade' "$LOGDIR/combine-legacy.log" \
     || fail "the refusal does not name the upgrade" "$(cat "$LOGDIR/combine-legacy.log")" "recording upgrade" "$LOGDIR/combine-legacy.log"
 for f in "$AB_A" "$AB_B"; do
-    ./target/debug/rezolus recording upgrade "$f" >> "$LOGDIR/combine-ab.log" 2>&1 \
+    "$REZOLUS" recording upgrade "$f" >> "$LOGDIR/combine-ab.log" 2>&1 \
         || fail "recording upgrade failed" "$(cat "$LOGDIR/combine-ab.log")" "exit 0" "$LOGDIR/combine-ab.log"
 done
 AB_A="${AB_A%.parquet}.dendro"
 AB_B="${AB_B%.parquet}.dendro"
-./target/debug/rezolus recording combine \
+"$REZOLUS" recording combine \
     "$AB_A" \
     "$AB_B" \
     -o "$COMBINED_AB" \
@@ -355,14 +357,14 @@ AB_B="${AB_B%.parquet}.dendro"
     > "$LOGDIR/combine-ab.log" 2>&1 \
     || fail "recording combine --ab failed" "$(cat "$LOGDIR/combine-ab.log")" "exit 0" "$LOGDIR/combine-ab.log"
 # Outputs other than .dendro are refused, naming the .dendro to write.
-if ./target/debug/rezolus recording combine "$AB_A" "$AB_B" -o "$LOGDIR/x.parquet.ab.tar" \
+if "$REZOLUS" recording combine "$AB_A" "$AB_B" -o "$LOGDIR/x.parquet.ab.tar" \
     --ab baseline=ab_source_a.dendro experiment=ab_source_b.dendro > "$LOGDIR/combine-tar.log" 2>&1; then
     fail "combine to a .parquet.ab.tar was not refused" "exit 0" "exit 1" "$LOGDIR/combine-tar.log"
 fi
 grep -q '.dendro' "$LOGDIR/combine-tar.log" \
     || fail "the refusal does not name .dendro" "$(cat "$LOGDIR/combine-tar.log")" ".dendro" "$LOGDIR/combine-tar.log"
 
-./target/debug/rezolus view "$COMBINED_AB" \
+"$REZOLUS" view "$COMBINED_AB" \
     --listen 127.0.0.1:$PORT_AB_COMBINED \
     > "$LOGDIR/ab-combined.log" 2>&1 &
 PID_AB_COMBINED=$!
@@ -402,7 +404,7 @@ head -c 16 "$REPORT_RECORDING" | grep -q 'SQLite format 3' \
     || fail "report is not a .dendro (SQLite) archive" "$(head -c 16 "$REPORT_RECORDING" | od -c | head -1)" "SQLite format 3" "$LOGDIR/file.log"
 
 echo "==> trimmed report loads in a fresh viewer with report mode active"
-./target/debug/rezolus view "$REPORT_RECORDING" \
+"$REZOLUS" view "$REPORT_RECORDING" \
     --listen 127.0.0.1:$PORT_REPORT \
     > "$LOGDIR/report.log" 2>&1 &
 PID_REPORT=$!
@@ -435,13 +437,13 @@ eq "report mode section count" "$section_count"                          "0"    
 #   PROM
 #   ( cd /tmp && python3 -m http.server 18651 >/dev/null 2>&1 & echo $! > /tmp/prom.pid )
 #   sleep 1
-#   target/debug/rezolus record --interval 1s --duration 3s \
+#   rezolus record --interval 1s --duration 3s \
 #       http://127.0.0.1:18651/metrics simple_capture.parquet
 #   kill "$(cat /tmp/prom.pid)"
 PORT_SIMPLE=18507
 RECORDING_SIMPLE=tests/fixtures/upgraded/simple_capture.dendro
 echo "==> simple-capture: non-Rezolus recording fixture"
-./target/debug/rezolus view "$RECORDING_SIMPLE" \
+"$REZOLUS" view "$RECORDING_SIMPLE" \
     --listen 127.0.0.1:$PORT_SIMPLE \
     > "$LOGDIR/simple.log" 2>&1 &
 PID_SIMPLE=$!
@@ -474,20 +476,37 @@ timestamps_json=$(curl -fsS "$BASE/api/v1/timestamps?source=127.0.0.1-18651")
 echo "$timestamps_json" | jq -e '.timestamps | length > 0' >/dev/null \
     || fail "simple-capture timestamps empty" "$timestamps_json" "non-empty .timestamps" "$LOGDIR/simple.log"
 
-echo "==> a legacy file is refused with the command that converts it"
+echo "==> a legacy file is converted on load and served"
 LEGACY=tests/fixtures/legacy/simple_capture.parquet
-if ./target/debug/rezolus view "$LEGACY" --listen 127.0.0.1:18509 > "$LOGDIR/legacy.log" 2>&1; then
-    fail "view of a parquet file was not refused" "exit 0" "exit 1" "$LOGDIR/legacy.log"
-fi
-grep -q "rezolus recording upgrade $LEGACY" "$LOGDIR/legacy.log" \
-    || fail "view's refusal does not name the upgrade" "$(cat "$LOGDIR/legacy.log")" "rezolus recording upgrade $LEGACY" "$LOGDIR/legacy.log"
+PORT_LEGACY=18509
+"$REZOLUS" view "$LEGACY" --listen 127.0.0.1:$PORT_LEGACY \
+    > "$LOGDIR/legacy.log" 2>&1 &
+PID_LEGACY=$!
+trap 'kill $PID_UPLOAD $PID_FILE $PID_AB $PID_NWAY $PID_PROXY $PID_AB_COMBINED $PID_REPORT $PID_SIMPLE $PID_LEGACY 2>/dev/null || true; wait 2>/dev/null || true' EXIT
+wait_for_port $PORT_LEGACY || {
+    echo "--- log for legacy viewer ---"
+    cat "$LOGDIR/legacy.log"
+    exit 1
+}
+mode=$(mode_at $PORT_LEGACY)
+eq "legacy view loaded"       "$(echo "$mode" | jq -r .loaded)"       "true"  "$LOGDIR/legacy.log"
+eq "legacy view compare_mode" "$(echo "$mode" | jq -r .compare_mode)" "false" "$LOGDIR/legacy.log"
+metrics_json=$(curl -fsS "http://127.0.0.1:$PORT_LEGACY/api/v1/metrics")
+echo "$metrics_json" | jq -e '.metrics | length > 0' >/dev/null \
+    || fail "legacy view metrics catalog empty" "$metrics_json" "non-empty .metrics" "$LOGDIR/legacy.log"
+timestamps_json=$(curl -fsS "http://127.0.0.1:$PORT_LEGACY/api/v1/timestamps?source=127.0.0.1-18651")
+echo "$timestamps_json" | jq -e '.timestamps | length > 0' >/dev/null \
+    || fail "legacy view timestamps empty" "$timestamps_json" "non-empty .timestamps" "$LOGDIR/legacy.log"
+
+echo "==> a legacy upload is converted and loaded"
 up=$(curl -fsS -X POST --data-binary @"$LEGACY" \
     -H 'Content-Type: application/octet-stream' \
     -H 'x-rezolus-filename: old.parquet' \
     "http://127.0.0.1:$PORT_UPLOAD/api/v1/upload")
-eq "legacy upload errorType" "$(echo "$up" | jq -r .errorType)" "invalid_recording" "$LOGDIR/upload.log"
-echo "$up" | jq -r .error | grep -q "rezolus recording upgrade old.parquet" \
-    || fail "upload refusal does not name the upgrade" "$up" "rezolus recording upgrade old.parquet" "$LOGDIR/upload.log"
+eq "legacy upload status"   "$(echo "$up" | jq -r .status)"        "success"     "$LOGDIR/upload.log"
+eq "legacy upload filename" "$(echo "$up" | jq -r .data.filename)" "old.parquet" "$LOGDIR/upload.log"
+mode=$(mode_at $PORT_UPLOAD)
+eq "legacy upload loaded" "$(echo "$mode" | jq -r .loaded)" "true" "$LOGDIR/upload.log"
 
 echo
 echo "ALL VIEWER SMOKE TESTS PASSED"
