@@ -131,7 +131,7 @@ fn filter_dendro(
     output: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ::rez::occupants::table_of;
-    use dendro::archive::{Archive, ArchiveMut};
+    use dendro::archive::Archive;
     use dendro::rewrite::CopySpec;
     use metriken_storage::table_sampler;
 
@@ -205,12 +205,14 @@ fn filter_dendro(
         )),
         ..CopySpec::everything()
     };
-    crate::dendro_copy::copy(&src, &staged, &spec)?;
+    // The copy's own write handle, kept open: a reopen of `staged` can be
+    // refused while a child process spawned meanwhile shares the copy's
+    // writer lock (`dendro_copy::copy_open_with`).
+    let (mut dst, _) = crate::dendro_copy::copy_open(&src, &staged, &spec)?;
     drop(src);
 
     // An occupant stream whose table did not survive the projection names
     // occupants of nothing.
-    let mut dst = ArchiveMut::open(&staged)?;
     let mut kept = 0usize;
     for source in dst.read_sources()? {
         let streams = dst.all_streams(source.id)?;
@@ -238,6 +240,10 @@ fn filter_dendro(
     }
     // A projection re-encodes each segment and dendro drops its index, which
     // described the columns before it; the copy is indexed again here.
+    // `reindex` opens the file by path, so it can still be refused while a
+    // child process shares the writer lock dropped above
+    // (`dendro_copy::copy_open_with`); metriken-storage has no
+    // `reindex` over an open handle.
     if keep_columns.is_some() {
         metriken_storage::reindex::reindex(&staged)?;
     }

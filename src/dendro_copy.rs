@@ -56,6 +56,38 @@ pub(crate) fn copy_with<'s, S: std::borrow::Borrow<CopySpec<'s>>>(
     dest: &Path,
     spec: impl FnOnce(&Archive) -> Result<S, String>,
 ) -> Result<usize, String> {
+    let (dst, copied) = copy_open_with(src, dest, spec)?;
+    drop(dst);
+    Ok(copied)
+}
+
+/// [`copy`], returning the destination's write handle still open, for a
+/// caller that changes the copy further. Dropping the handle closes it and
+/// leaves `dest` one file with no sidecars, as [`copy`] does.
+pub(crate) fn copy_open(
+    src: &Archive,
+    dest: &Path,
+    spec: &CopySpec<'_>,
+) -> Result<(ArchiveMut, usize), String> {
+    copy_open_with(src, dest, |_| Ok(spec))
+}
+
+/// [`copy_with`], returning the destination's write handle still open.
+///
+/// A caller that changes the copy does so through this handle, not by
+/// dropping it and calling `ArchiveMut::open(dest)`. Dropping an
+/// `ArchiveMut` closes this process's descriptor on the archive's `-lock`
+/// file, but a child process spawned while that descriptor was open shares
+/// it until the child execs or exits (dendro's `archive::lock`), and the
+/// lock is held until then. An `ArchiveMut::open` in that window is refused as
+/// `Error::InUse`. Any thread of the process spawning a child opens the
+/// window. The binary's tests spawn children
+/// (`viewer::live::tests::assert_refused_elsewhere`) while other tests run.
+pub(crate) fn copy_open_with<'s, S: std::borrow::Borrow<CopySpec<'s>>>(
+    src: &Archive,
+    dest: &Path,
+    spec: impl FnOnce(&Archive) -> Result<S, String>,
+) -> Result<(ArchiveMut, usize), String> {
     let mut dst = ArchiveMut::create(dest).map_err(err)?;
     let copied = dst
         .transaction(|tx| {
@@ -66,8 +98,7 @@ pub(crate) fn copy_with<'s, S: std::borrow::Borrow<CopySpec<'s>>>(
             })
         })
         .map_err(err)?;
-    drop(dst);
-    Ok(copied)
+    Ok((dst, copied))
 }
 
 /// Test fixtures: dendro archives recorded through metriken-storage's writer,
