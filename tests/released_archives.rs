@@ -1,19 +1,32 @@
 //! Archives written by a released rezolus, read by this one.
 //!
-//! `tests/fixtures/released/` holds a `.rez` and a `.dendro` that rezolus
-//! 5.29.2's `record` wrote, and `golden.json`, what 5.29.2's MCP `query`
-//! tool answered on each (see that directory's README). This test upgrades
-//! the `.rez` with `recording upgrade`, opens the `.dendro` as it is, and
-//! asks this build's `query` tool the same queries. Every point 5.29.2
-//! returned must come back at the same timestamp with the same value, for
-//! the same series, and each recording keeps its labels and metadata.
+//! `tests/fixtures/released/` holds pairs of archives, a `.rez` and a
+//! `.dendro`, that a released rezolus wrote, and for each pair a golden file
+//! of what that release's MCP `query` tool answered on each archive (see
+//! that directory's README):
 //!
-//! The archives hold no histogram data (every histogram column is null), so
-//! histogram reads are not covered here.
+//! - `v5.29.2.*` and `golden.json`: rezolus 5.29.2 on macOS. Gauges, `irate`
+//!   and `rate`. Every histogram column is null, so they cover no histogram
+//!   read.
+//! - `v5.33.2-linux.*` and `golden-v5.33.2-linux.json`: rezolus 5.33.2 on
+//!   Linux with the BPF histogram samplers. `histogram_quantile`,
+//!   `histogram_quantiles` and `histogram_percentiles` over the runqueue,
+//!   syscall, block IO and TCP packet latency histograms.
 //!
-//! The queries are ones whose meaning did not change in 6.0. `rate(x[r])`
-//! with `r` longer than the interval is not among them: 5.x returned the
-//! per-step rate and ignored `[r]`, where 6.0 averages over `[t - r, t]`.
+//! This test upgrades each `.rez` with `recording upgrade`, opens each
+//! `.dendro` as it is, and asks this build's `query` tool the same queries.
+//! Every point the release returned must come back at the same timestamp
+//! with the same value, for the same series, and each recording keeps its
+//! labels and metadata.
+//!
+//! The queries are ones whose meaning did not change in 6.0. Two kinds are
+//! left out. `rate(x[r])` with `r` longer than the interval: 5.x returned
+//! the per-step rate and ignored `[r]`, where 6.0 averages over
+//! `[t - r, t]`. A strided histogram call (`histogram_quantiles([..], h,
+//! 5)`): metriken-query 0.39.0 and 0.40.0 moved its windows to multiples of
+//! the stride, shared each row's delta among the windows it overlaps, and
+//! stamped a closed window at its close, where 5.x laid windows from the first
+//! row and stamped each at its last row.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -30,32 +43,84 @@ fn released() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/released")
 }
 
-/// The queries golden.json answers, as in golden.py's `QUERIES`.
-const QUERIES: &[&str] = &[
-    "cpu_cores",
-    "rezolus_memory_usage_resident_set_size",
-    "rate(cpu_usage[1s])",
-    "sum by (state) (irate(cpu_usage[5s]))",
-    "irate(blockio_operations[5s])",
-    "irate(blockio_bytes[5s])",
-    "irate(blockio_driver_errors[5s])",
-    "irate(rezolus_context_switch[5s])",
-    "irate(blockio_service_time[5s])",
-    "irate(rezolus_memory_page_faults[5s])",
-    "rate(rezolus_cpu_usage[1s])",
-];
+/// One pair of archives a release wrote, and what that release answered.
+struct Fixture {
+    /// The archives are `<stem>.rez` and `<stem>.dendro`.
+    stem: &'static str,
+    /// The golden file golden.py writes for this pair.
+    golden: &'static str,
+    /// The release that wrote the archives and the golden file.
+    version: &'static str,
+    /// The recording's `host` label and its systeminfo's `hostname`.
+    host: &'static str,
+    /// The queries the golden file answers, as in golden.py's set.
+    queries: &'static [&'static str],
+    /// The fewest points a golden series holds.
+    min_points: usize,
+    /// Whether every golden series must hold a value other than zero, so a
+    /// fixture whose histograms recorded nothing cannot pass.
+    nonzero: bool,
+}
 
-/// The fewest points a golden series holds: 5.29.2 answered with 15 points
-/// for each gauge and 13 for each rate.
-const MIN_POINTS: usize = 13;
+/// 5.29.2 on macOS: 15 points for each gauge and 13 for each rate.
+const V5_29_2: Fixture = Fixture {
+    stem: "v5.29.2",
+    golden: "golden.json",
+    version: "5.29.2",
+    host: "macbook.localdomain",
+    queries: &[
+        "cpu_cores",
+        "rezolus_memory_usage_resident_set_size",
+        "rate(cpu_usage[1s])",
+        "sum by (state) (irate(cpu_usage[5s]))",
+        "irate(blockio_operations[5s])",
+        "irate(blockio_bytes[5s])",
+        "irate(blockio_driver_errors[5s])",
+        "irate(rezolus_context_switch[5s])",
+        "irate(blockio_service_time[5s])",
+        "irate(rezolus_memory_page_faults[5s])",
+        "rate(rezolus_cpu_usage[1s])",
+    ],
+    min_points: 13,
+    nonzero: false,
+};
 
-type Points = BTreeMap<u64, f64>;
+/// 5.33.2 on Linux: 61 rows a table, 60 points for each quantile.
+const V5_33_2_LINUX: Fixture = Fixture {
+    stem: "v5.33.2-linux",
+    golden: "golden-v5.33.2-linux.json",
+    version: "5.33.2",
+    host: "linux-fixture",
+    queries: &[
+        "histogram_quantile(0.5, scheduler_runqueue_latency)",
+        "histogram_quantile(0.99, scheduler_runqueue_latency)",
+        "histogram_quantiles([0.5, 0.9, 0.99, 0.999], scheduler_runqueue_latency)",
+        "histogram_percentiles([0.5, 0.99], scheduler_runqueue_latency)",
+        "histogram_quantile(0.99, syscall_latency)",
+        "histogram_quantile(0.99, syscall_latency{op=\"read\"})",
+        "histogram_quantiles([0.5, 0.99], syscall_latency{op=\"read\"})",
+        "histogram_percentiles([0.5, 0.9, 0.99], syscall_latency)",
+        "histogram_quantile(0.99, blockio_device_latency)",
+        "histogram_quantiles([0.5, 0.99], blockio_device_latency{op=\"write\"})",
+        "histogram_quantile(0.99, tcp_packet_latency)",
+        "histogram_quantiles([0.5, 0.99], tcp_packet_latency)",
+    ],
+    min_points: 60,
+    nonzero: true,
+};
+
+/// A point's timestamp in microseconds. 5.29.2 answered at whole seconds;
+/// 5.33.2's histogram answers are at the rows' timestamps, which are not.
+type Micros = u64;
+type Points = BTreeMap<Micros, f64>;
 type Labels = BTreeMap<String, String>;
 /// A series' labels other than `host` and `source`, as sorted pairs.
 type Key = Vec<(String, String)>;
 
+const SECOND: Micros = 1_000_000;
+
 /// A query's series, keyed by their labels other than `host` and `source`.
-/// 5.29.2's `query` left out the recording's labels; this build adds them.
+/// 5.x's `query` left out the recording's labels; this build adds them.
 fn series(results: &Value) -> BTreeMap<Key, (Labels, Points)> {
     let mut out = BTreeMap::new();
     for s in results.as_array().unwrap() {
@@ -71,8 +136,7 @@ fn series(results: &Value) -> BTreeMap<Key, (Labels, Points)> {
             .iter()
             .map(|p| {
                 let t = p[0].as_f64().unwrap();
-                assert_eq!(t.fract(), 0.0, "a point between whole seconds: {t}");
-                (t as u64, p[1].as_f64().unwrap())
+                ((t * 1e6).round() as Micros, p[1].as_f64().unwrap())
             })
             .collect();
         assert!(
@@ -97,7 +161,7 @@ fn recording(archive: &Path) -> Value {
     recordings[0].clone()
 }
 
-/// This build's answers to `queries` on `archive`, in golden.json's shape.
+/// This build's answers to `queries` on `archive`, in the golden files' shape.
 fn ask(archive: &Path, queries: &[String]) -> BTreeMap<String, Value> {
     let mut child = Command::new(bin())
         .arg("mcp")
@@ -164,14 +228,16 @@ fn ask(archive: &Path, queries: &[String]) -> BTreeMap<String, Value> {
 
 /// Every golden point is in `got` with the same value; `got` may add one
 /// point a second before the golden series' first and one a second after its
-/// last, and no others.
-fn assert_matches(archive: &str, query: &str, golden: &Value, got: &Value) {
+/// last, and no others. For a pair whose rows are not whole seconds apart,
+/// this allows no extra point.
+fn assert_matches(fixture: &Fixture, archive: &str, query: &str, golden: &Value, got: &Value) {
     let (want, have) = (series(golden), series(got));
     assert_eq!(
         want.keys().collect::<Vec<_>>(),
         have.keys().collect::<Vec<_>>(),
         "{archive}: {query}: series"
     );
+    let release = fixture.version;
     for (key, (_, want)) in &want {
         let (labels, have) = &have[key];
         // A 5.x recording keeps its `source` and `host` labels in 6.0, on
@@ -184,88 +250,103 @@ fn assert_matches(archive: &str, query: &str, golden: &Value, got: &Value) {
             );
             assert_eq!(
                 labels.get("host").map(String::as_str),
-                Some("macbook.localdomain"),
+                Some(fixture.host),
                 "{archive}: {query}: {labels:?}"
             );
         }
         assert!(
-            want.len() >= MIN_POINTS,
+            want.len() >= fixture.min_points,
             "{archive}: {query}: {key:?}: golden has {} points",
             want.len()
         );
+        if fixture.nonzero {
+            assert!(
+                want.values().any(|v| *v != 0.0),
+                "{archive}: {query}: {key:?}: golden is all zero"
+            );
+        }
         let first = *want.keys().next().unwrap();
         let last = *want.keys().next_back().unwrap();
         for (t, w) in want {
             let h = have
                 .get(t)
-                .unwrap_or_else(|| panic!("{archive}: {query}: {key:?}: no point at {t}"));
+                .unwrap_or_else(|| panic!("{archive}: {query}: {key:?}: no point at {t} us"));
             let scale = w.abs().max(h.abs()).max(1e-12);
             assert!(
                 (w - h).abs() / scale <= 1e-9,
-                "{archive}: {query}: {key:?} at {t}: 5.29.2 {w}, now {h}"
+                "{archive}: {query}: {key:?} at {t} us: {release} {w}, now {h}"
             );
         }
         for t in have.keys().filter(|t| !want.contains_key(t)) {
             assert!(
-                *t + 1 == first || *t == last + 1,
-                "{archive}: {query}: {key:?}: extra point at {t}"
+                *t + SECOND == first || *t == last + SECOND,
+                "{archive}: {query}: {key:?}: extra point at {t} us"
             );
         }
     }
 }
 
-#[test]
-fn a_released_recording_answers_as_its_release_did() {
+fn answers_as_its_release_did(fixture: &Fixture) {
     let golden: Value =
-        serde_json::from_str(&std::fs::read_to_string(released().join("golden.json")).unwrap())
+        serde_json::from_str(&std::fs::read_to_string(released().join(fixture.golden)).unwrap())
             .unwrap();
-    assert_eq!(golden["written_by"], "rezolus 5.29.2");
+    assert_eq!(golden["written_by"], format!("rezolus {}", fixture.version));
+    let rez = format!("{}.rez", fixture.stem);
+    let dendro = format!("{}.dendro", fixture.stem);
     let tmp = tempfile::tempdir().unwrap();
-    for name in ["v5.29.2.rez", "v5.29.2.dendro"] {
+    for name in [&rez, &dendro] {
         std::fs::copy(released().join(name), tmp.path().join(name)).unwrap();
     }
 
     let upgraded = tmp.path().join("upgraded.dendro");
     let out = Command::new(bin())
         .args(["recording", "upgrade"])
-        .arg(tmp.path().join("v5.29.2.rez"))
+        .arg(tmp.path().join(&rez))
         .arg("-o")
         .arg(&upgraded)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
 
-    // A `.dendro` from 5.29.2 opens as it is.
-    for (archive, path) in [
-        ("v5.29.2.rez", upgraded),
-        ("v5.29.2.dendro", tmp.path().join("v5.29.2.dendro")),
-    ] {
+    // A `.dendro` from 5.x opens as it is.
+    for (archive, path) in [(&rez, upgraded), (&dendro, tmp.path().join(&dendro))] {
         let r = recording(&path);
         assert_eq!(r["complete"], true, "{archive}: {r}");
-        assert_eq!(r["labels"]["host"], "macbook.localdomain", "{archive}: {r}");
+        assert_eq!(r["labels"]["host"], fixture.host, "{archive}: {r}");
         assert_eq!(r["labels"]["source"], "rezolus", "{archive}: {r}");
-        assert_eq!(r["metadata"]["version"], "5.29.2", "{archive}: {r}");
+        assert_eq!(r["metadata"]["version"], fixture.version, "{archive}: {r}");
         let systeminfo: Value =
             serde_json::from_str(r["metadata"]["systeminfo"].as_str().unwrap()).unwrap();
-        assert_eq!(systeminfo["hostname"], "macbook.localdomain", "{archive}");
+        assert_eq!(systeminfo["hostname"], fixture.host, "{archive}");
         assert!(
             r["metadata"]["descriptions"].as_str().unwrap().len() > 1000,
             "{archive}: descriptions"
         );
 
-        let want = golden["archives"][archive].as_object().unwrap();
+        let want = golden["archives"][archive.as_str()].as_object().unwrap();
         let mut queries: Vec<String> = want.keys().cloned().collect();
-        let mut expected: Vec<String> = QUERIES.iter().map(|q| q.to_string()).collect();
+        let mut expected: Vec<String> = fixture.queries.iter().map(|q| q.to_string()).collect();
         queries.sort();
         expected.sort();
-        assert_eq!(queries, expected, "{archive}: golden.json's queries");
+        assert_eq!(queries, expected, "{archive}: {}'s queries", fixture.golden);
         let got = ask(&path, &queries);
         for q in &queries {
             assert!(
                 !want[q].as_array().unwrap().is_empty(),
                 "{archive}: {q}: golden is empty"
             );
-            assert_matches(archive, q, &want[q], &got[q]);
+            assert_matches(fixture, archive, q, &want[q], &got[q]);
         }
     }
+}
+
+#[test]
+fn a_released_recording_answers_as_its_release_did() {
+    answers_as_its_release_did(&V5_29_2);
+}
+
+/// Histogram reads of archives a 5.x Linux agent wrote.
+#[test]
+fn a_released_linux_recording_answers_histogram_queries_as_its_release_did() {
+    answers_as_its_release_did(&V5_33_2_LINUX);
 }
