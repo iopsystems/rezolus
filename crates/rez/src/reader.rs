@@ -111,6 +111,11 @@ impl RezReader {
     /// the MCP and `recording check` selectors) is a read group; a writer
     /// that edits sources maps a group back to them through its reader's
     /// `ArchiveReader::sources`.
+    ///
+    /// Every reader returned reads through one connection to the file,
+    /// opened here and held until the last of them is dropped, whether or
+    /// not it is queried. A `dendro::archive::ArchiveMut::open` of the file
+    /// is refused as in use until then, so a writer drops the readers first.
     pub fn open_recordings(
         path: &Path,
         pool: Arc<BufferPool>,
@@ -127,33 +132,22 @@ impl RezReader {
     ///
     /// The file is not checked to be a dendro archive first; dendro's open
     /// refuses anything else, with a less specific message.
+    ///
+    /// As with `open_recordings`, every table reads through the one
+    /// connection opened here, held until the readers are dropped; a
+    /// `dendro::archive::ArchiveMut::open` of the file is refused as in use
+    /// until then.
     pub fn open_recordings_written_here(
         path: &Path,
         pool: Arc<BufferPool>,
     ) -> Result<LabeledRecordings, Box<dyn std::error::Error>> {
-        use metriken_storage::file_id::FileId;
-        use metriken_storage::{Catalog, DendroCatalog, Reopen};
+        use metriken_storage::DendroCatalog;
         // The body of metriken-storage's `ArchiveReader::open_read_groups_overlaid`
-        // (0.14.2; `open_read_groups` with no overlay) without its
+        // (0.15.0; `open_read_groups` with no overlay) without its
         // `file_head` read; keep the two in step.
-        // As `open_read_groups` does: noted before the catalog opens, so a
-        // file swapped in between is refused on a table's first read.
-        let reopen: Reopen = {
-            let path = path.to_path_buf();
-            let opened = FileId::of(&path);
-            Arc::new(move || {
-                if opened.is_some() && FileId::of(&path) != opened {
-                    return Err(format!(
-                        "{} was replaced after it was opened",
-                        path.display()
-                    ));
-                }
-                Ok(Box::new(DendroCatalog::open(&path)?) as Box<dyn Catalog>)
-            })
-        };
         let catalog = DendroCatalog::open(path)?;
         Ok(labeled(ArchiveReader::flatten_read_groups(
-            ArchiveReader::from_catalog(Box::new(catalog), Some(reopen), pool, None)?,
+            ArchiveReader::from_catalog(Box::new(catalog), None, pool, None)?,
         )))
     }
 }
@@ -1552,6 +1546,41 @@ mod tests {
             assert_eq!(jobs, vec!["a".to_string(), "b".to_string()]);
         }
 
+        /// An archive still being written, as hindsight's buffer is: `rows`
+        /// committed through a writer that created the file, sealed every
+        /// two rows, and the writer and its source handed back so a test can
+        /// evict while a reader is open. Retention runs through this handle;
+        /// a second writer (`ArchiveMut::open`) is refused while a reader
+        /// holds the file.
+        fn live_writer(
+            rows: &[(Snapshot, u64)],
+            path: &std::path::Path,
+        ) -> (
+            metriken_storage::ArchiveWriter,
+            metriken_storage::SourceRecorder,
+        ) {
+            let config = metriken_storage::WriterConfig {
+                seal: dendro::seal::SealPolicy {
+                    max_bytes: usize::MAX,
+                    max_rows: 2,
+                    max_age: std::time::Duration::from_secs(24 * 3600),
+                    ..dendro::seal::SealPolicy::default()
+                },
+                ..metriken_storage::WriterConfig::default()
+            };
+            let mut writer = metriken_storage::ArchiveWriter::create(path, config).unwrap();
+            let mut source = writer
+                .add_source(rez_labels(), rez_labels(), rows[0].1)
+                .unwrap();
+            for (snapshot, ts) in rows {
+                let staged = source.stage(snapshot, *ts, 0).unwrap();
+                writer.commit(vec![staged]).unwrap();
+                source.maybe_seal().unwrap();
+            }
+            source.sync().unwrap();
+            (writer, source)
+        }
+
         /// An archive is readable while it is being written, and hindsight's
         /// retention deletes as it goes — so a table that had rows when the
         /// reader probed it can have none by the time a query opens it.
@@ -1567,9 +1596,10 @@ mod tests {
             let rows = fixture_rows(6);
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("live.dendro");
-            write_v3(&rows, 2, true, &path);
+            let (_writer, mut source) = live_writer(&rows, &path);
 
             // Probe: names and spans are read now, readers are not built.
+            // The reader holds its connection from here until it is dropped.
             let reader = open(&path);
             assert!(
                 reader.counter_names().contains(&"cpu_cycles".to_string()),
@@ -1578,16 +1608,17 @@ mod tests {
 
             // ...and then retention takes every row, as it does on a rolling
             // buffer whose lookback has passed a quiet sampler by.
+            source.evict_before(i64::MAX as u64).unwrap();
+            source.sync().unwrap();
             {
-                let mut db = ArchiveMut::open(&path).unwrap();
-                let id = db.read_sources().unwrap()[0].id;
-                db.evict_before(id, i64::MAX).unwrap();
+                let db = Archive::open(&path).unwrap();
+                let id = only_source(&db);
                 assert!(
-                    db.all_streams(id)
-                        .unwrap()
-                        .iter()
-                        .all(|s| db.read_segment_meta(id, s).unwrap().is_empty()),
-                    "fixture sanity: every segment is gone"
+                    db.all_streams(id).unwrap().iter().all(|s| {
+                        db.read_segment_meta(id, s).unwrap().is_empty()
+                            && db.live_wal(id, s).unwrap().is_empty()
+                    }),
+                    "fixture sanity: every row is gone"
                 );
             }
 
@@ -1612,29 +1643,46 @@ mod tests {
         /// The busy one must still answer.
         #[test]
         fn evicting_one_table_leaves_the_others_answering() {
-            let rows = fixture_rows(6);
+            // `blockio_requests` reads at 1s..3s and then stops; `cpu_usage`
+            // reads at 1s..6s.
+            let rows: Vec<(Snapshot, u64)> = (0..6u64)
+                .map(|i| {
+                    let ts = 1_000_000_000 * (i + 1);
+                    let w = Some(Window::new(ts - 50_000_000, ts));
+                    let mut counters = vec![counter("cpu_cycles", "cpu_usage", i * 1_000, w)];
+                    if i < 3 {
+                        counters.push(counter("reads", "blockio_requests", i, w));
+                    }
+                    (snap(ts, counters, Vec::new()), ts)
+                })
+                .collect();
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("live.dendro");
-            write_v3(&rows, 2, true, &path);
+            let (_writer, mut source) = live_writer(&rows, &path);
 
             let reader = open(&path);
             // Touch neither table yet — the probe named both, the readers are
             // unbuilt, which is the state a live archive is queried in.
 
-            // Evict only `blockio_requests`, as retention would for the
-            // sampler that stopped producing rows first.
+            // A lookback that starts at 3.5s: every `blockio_requests` row is
+            // older, and `cpu_usage` keeps its segment ending at 4s and the
+            // rows after it.
+            source.evict_before(3_500_000_000).unwrap();
+            source.sync().unwrap();
             {
-                let mut db = ArchiveMut::open(&path).unwrap();
-                let id = db.read_sources().unwrap()[0].id;
-                db.evict_streams_before(id, i64::MAX, &|s| s == "blockio_requests")
-                    .unwrap();
+                let db = Archive::open(&path).unwrap();
+                let id = only_source(&db);
+                let rows_of = |s: &str| {
+                    db.read_segment_meta(id, s).unwrap().len() + db.live_wal(id, s).unwrap().len()
+                };
+                assert_eq!(rows_of("blockio_requests"), 0, "fixture sanity");
+                assert!(rows_of("cpu_usage") > 0, "fixture sanity");
             }
 
-            // The survivor answers, with real values. The fixture's rows are
-            // at 1s..6s, so this is the whole archive.
+            // The survivor answers, with real values.
             let out = reader
                 .query_range("rate(cpu_cycles[3s])", 1.0, 7.0, 1.0)
-                .expect("the untouched table must still answer");
+                .expect("the surviving table must still answer");
             let QueryResult::Matrix { result, .. } = out else {
                 panic!("a range query over a counter is a matrix");
             };

@@ -32,6 +32,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
+  query tools accepts more of the language (metriken-query 0.53.0):
+  - the functions `abs`, `ceil`, `floor`, `exp`, `ln`, `log2`, `log10`,
+    `sqrt`, `clamp`, `clamp_min`, `clamp_max`, `round`, `sgn`, `timestamp`,
+    `sort`, `sort_desc`, `label_join`, `scalar`, `vector`, `absent` and
+    `time`;
+  - the aggregations `topk`, `bottomk`, `quantile`, `count_values`, `group`,
+    `stddev` and `stdvar`, where `sum`, `avg`, `min`, `max` and `count` were
+    the only ones;
+  - the set operators `and`, `or` and `unless`, so `x{alias="b"} or y`
+    answers with `y` in a combined view where only recording `a` holds `x`;
+  - `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)`
+    of a histogram. `histogram_quantile` over `rate(...)`, or over a `sum`
+    of one, is still refused.
 - **The Cgroups page has a Throttled Periods % plot** for each selected
   cgroup: the share of its CFS bandwidth periods in which it was throttled,
   `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the
@@ -1092,6 +1106,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- In a combined view or a scoped query, a selector naming a metric that
+  only other recordings hold now has no series, and the rest of the query
+  is evaluated. Before, the whole query returned an empty result. When
+  only recording `a` holds the gauge `x`, `sum(x{alias="b"}) or vector(0)`
+  is now 0. A metric the archive does not hold is still an error.
+  (metriken-query 0.53.0)
+- A chart over more points than it has room for groups them into buckets
+  whose width is a whole multiple of the query step, so each bucket holds
+  the same number of step points. Before, a 3 s step could get 5 s buckets,
+  which held two, two and then one point in turn. (metriken-query 0.53.0)
 - **The packages install `/etc/rezolus/{agent,exporter,hindsight}.toml` as
   files that set nothing, and create empty `agent.d/`, `exporter.d/` and
   `hindsight.d/` beside them.** The fully commented reference configs move

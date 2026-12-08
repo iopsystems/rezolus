@@ -901,8 +901,9 @@ mod tests {
     }
 
     /// A file renamed over the path after a refresh and before the first
-    /// query is not read by that reader: its tables refuse to open, and the
-    /// next refresh reads the new file.
+    /// query is not read by that reader: its tables read through the
+    /// connection the refresh opened, so it answers from the file it opened,
+    /// and the next refresh reads the new file.
     #[test]
     fn a_file_renamed_over_the_path_after_a_refresh_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -912,15 +913,11 @@ mod tests {
         let before = answer(&live, "mem_free");
         live.refresh().unwrap();
         rename_over(&other, &path);
-        let (lo, hi) = live.time_range_ns().unwrap();
-        let mixed = live.query_range("mem_free", lo as f64 / 1e9, hi as f64 / 1e9, 1.0);
-        let values = match mixed {
-            Ok(metriken_query::QueryResult::Matrix { result, .. }) => {
-                result.into_iter().flat_map(|m| m.values).collect()
-            }
-            _ => Vec::new(),
-        };
-        assert!(values.is_empty(), "read from the replaced file: {values:?}");
+        assert_eq!(
+            answer(&live, "mem_free"),
+            before,
+            "read from the file renamed over the path"
+        );
 
         live.refresh().unwrap();
         let fresh = LiveReader::open(&path, None, Arc::clone(&pool)).unwrap();
