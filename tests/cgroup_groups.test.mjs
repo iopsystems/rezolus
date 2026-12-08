@@ -234,13 +234,17 @@ const queries = [];
     }
 })(section);
 const individual = queries.filter((q) => q.includes('name=~"__SELECTED_CGROUPS__"'));
+// A query over a value that does not add up across cgroups (a CPU count)
+// takes `max by (name)`, and a group gets no line from it.
+const summed = individual.filter((q) => /sum by \(name\)/.test(q));
+const unsummed = individual.filter((q) => !/sum by \(name\)/.test(q));
 const aggregate = queries.filter((q) => q.includes('name!~"__SELECTED_CGROUPS__"'));
 
 test('every individual query is one query that names each group member by its group', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
     const sel = resolveCgroupSelection([`${VM}/`, '/system.slice/ssh.service'], groups);
-    assert.ok(individual.length > 5);
-    for (const t of individual) {
+    assert.ok(summed.length > 5);
+    for (const t of summed) {
         const variants = cgroupQueryVariants(t, sel);
         assert.deepEqual(variants.map((v) => v.label), [null], t);
         const out = substituteCgroupPattern(variants[0].query, variants[0].selection);
@@ -272,10 +276,20 @@ test('the one-query form matches the fixture the engine test runs', () => {
 test('only groups selected: one query, still summed by name', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
     const sel = resolveCgroupSelection([`${VM}/`], groups);
-    for (const t of individual) {
+    for (const t of summed) {
         const variants = cgroupQueryVariants(t, sel);
         assert.deepEqual(variants.map((v) => v.label), [null]);
         assert.match(variants[0].query, /sum by \(name\) \(label_replace\(/);
+    }
+});
+
+test('an individual query with no sum by (name) draws the selected names and no group', () => {
+    const groups = deriveCgroupGroups(new Set(NAMES));
+    assert.deepEqual(unsummed, ['max by (name) (cgroup_cpuset_cpus{name=~"__SELECTED_CGROUPS__"})']);
+    for (const t of unsummed) {
+        assert.deepEqual(cgroupQueryVariants(t, resolveCgroupSelection([`${VM}/`], groups)), []);
+        const both = resolveCgroupSelection([`${VM}/`, '/system.slice/ssh.service'], groups);
+        assert.deepEqual(cgroupQueryVariants(t, both), [{ query: t, label: null, selection: both }]);
     }
 });
 

@@ -207,7 +207,7 @@ enabled = true
 # BPF sampler that collects CPU CFS bandwidth control and throttling stats,
 # and each cgroup's cpuset CPU count (`cgroup_cpuset_cpus`). The cpuset files
 # are read after an event that can change them, at most once per `interval`
-# (default 10s).
+# (default 10s; an `interval` in [defaults] applies here too).
 [samplers.cpu_bandwidth]
 # interval = "10s"
 

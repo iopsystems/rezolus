@@ -104,7 +104,9 @@ pub fn find() -> Option<Hierarchy> {
 
 /// Start the thread that walks `hierarchy` when [`sweep`] reports a new
 /// event count, at most once per `interval`. Called once, after the
-/// sampler's BPF programs are attached.
+/// sampler's BPF programs are attached. If the thread cannot be started the
+/// programs stay attached, counting events nothing reads, and the failure is
+/// logged; `cgroup_cpuset_cpus` is then never published.
 pub fn start(hierarchy: Hierarchy, interval: Duration) {
     let mut cpusets = Cpusets::new(
         hierarchy.root,
