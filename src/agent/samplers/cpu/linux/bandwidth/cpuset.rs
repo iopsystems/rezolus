@@ -12,9 +12,13 @@
 //! walk too, for the cgroups that existed before the agent started.
 //!
 //! The walk runs off the BPF sampler's thread, so a refresh does not wait for
-//! it, and starts at most once per [`MIN_WALK_INTERVAL`], so cgroup churn
-//! costs at most one walk per interval. A count read after a burst of events
-//! can be up to that interval late.
+//! it, and starts at most once per `interval` (the sampler's `interval`
+//! setting, default [`DEFAULT_INTERVAL`]), so cgroup churn costs at most one
+//! walk per interval. This departs from principle 10: the walk is a
+//! cost-bearing read of cgroupfs, not an mmap load (principle 17). A change
+//! after a quiet spell is read at once; under churn it can be up to one
+//! interval late. Either way its value reaches the first snapshot taken after
+//! the walk finishes, not the one whose refresh saw the event.
 //!
 //! cgroupfs rather than BPF for the values themselves, because no event
 //! reaches the cgroups that existed when the agent started, and the cgroupfs
@@ -55,13 +59,13 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// GaugeGroup's unset sentinel: a slot holding it is not published.
 const UNSET: i64 = i64::MIN;
 
-/// The least time from the start of one walk to the start of the next. An
-/// event after a quiet spell is read at once; under cgroup churn (a node
-/// that starts and stops containers every second) walks are this far apart,
-/// and events in between are read together by the next one. A walk of 4523
-/// cpuset cgroups took 100 ms (p50; 123 ms max) on a 32-CPU Zen 4 host, so
-/// continuous churn costs at most about 1% of one CPU at this interval.
-const MIN_WALK_INTERVAL: Duration = Duration::from_secs(10);
+/// The default least time from the start of one walk to the start of the
+/// next. Under cgroup churn (a node that starts and stops containers every
+/// second) walks are this far apart, and events in between are read together
+/// by the next one. A walk of 4523 cpuset cgroups took 100 ms (p50; 123 ms
+/// max) on a 32-CPU Zen 4 host, so continuous churn costs about 1% of one
+/// CPU at this interval.
+pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
 
 static IDENTITY: SlotIdentity = SlotIdentity::new(&[&CGROUP_CPUSET_CPUS]);
 
@@ -81,37 +85,51 @@ fn hierarchy(root: &Path) -> Option<(PathBuf, &'static str)> {
     }
 }
 
-/// Find the hierarchy once, at the sampler's init, and when there is one start
-/// the thread that walks it. Returns whether there is one.
-pub fn init() -> bool {
+/// The cpuset hierarchy, from [`find`].
+pub struct Hierarchy {
+    root: PathBuf,
+    file: &'static str,
+}
+
+/// Find the cpuset hierarchy under the cgroupfs mount, at the sampler's init.
+/// `None` when the host has none.
+pub fn find() -> Option<Hierarchy> {
     let Some((root, file)) = hierarchy(Path::new(CGROUP_ROOT)) else {
         debug!("{NAME}: no cpuset hierarchy under {CGROUP_ROOT}; no cgroup_cpuset_cpus");
-        return false;
+        return None;
     };
     debug!("{NAME}: cpuset counts from {}/**/{file}", root.display());
-    let mut cpusets = Cpusets::new(root, file, &CGROUP_CPUSET_CPUS, &IDENTITY);
+    Some(Hierarchy { root, file })
+}
+
+/// Start the thread that walks `hierarchy` when [`sweep`] reports a new
+/// event count, at most once per `interval`. Called once, after the
+/// sampler's BPF programs are attached.
+pub fn start(hierarchy: Hierarchy, interval: Duration) {
+    let mut cpusets = Cpusets::new(
+        hierarchy.root,
+        hierarchy.file,
+        &CGROUP_CPUSET_CPUS,
+        &IDENTITY,
+    );
     let spawned = std::thread::Builder::new()
         .name(format!("{NAME}_cpuset"))
         .spawn(move || {
             let mut last_walk = None;
             loop {
-                let count = TRIGGER.wait(cpusets.read_at, &mut last_walk, MIN_WALK_INTERVAL);
+                let count = TRIGGER.wait(cpusets.read_at, &mut last_walk, interval);
                 cpusets.update(count);
             }
         });
-    match spawned {
-        Ok(_) => true,
-        Err(e) => {
-            warn!("{NAME}: starting the cpuset thread: {e}; no cgroup_cpuset_cpus");
-            false
-        }
+    if let Err(e) = spawned {
+        warn!("{NAME}: starting the cpuset thread: {e}; no cgroup_cpuset_cpus");
     }
 }
 
 /// The `map_sweep` callback for `cpuset_changes`, on the BPF sampler's
 /// thread: hand the event count to the walker thread. It does not wait for
-/// the walk, so a refresh costs one atomic load, and a lock only when the
-/// count moved.
+/// the walk, so a refresh costs one atomic load and one atomic swap, and a
+/// lock only when the count moved.
 pub fn sweep(changes: &[AtomicU64]) {
     if let Some(count) = changes.first().map(|c| c.load(Ordering::Relaxed)) {
         TRIGGER.signal(count);
@@ -232,6 +250,8 @@ struct Cpusets {
     /// The event count at the last read; `None` before the first.
     read_at: Option<u64>,
     warned_capacity: bool,
+    /// Whether the last walk failed, so a failing walk warns once.
+    failing: bool,
 }
 
 impl Cpusets {
@@ -249,6 +269,7 @@ impl Cpusets {
             slots: HashMap::new(),
             read_at: None,
             warned_capacity: false,
+            failing: false,
         }
     }
 
@@ -269,9 +290,16 @@ impl Cpusets {
                 );
                 self.publish(found);
                 self.read_at = Some(count);
+                self.failing = false;
             }
-            // Keep what is published; the next refresh tries again.
-            Err(e) => warn!("{NAME}: reading {}: {e}", self.root.display()),
+            // Keep what is published. `read_at` is unchanged, so the walker
+            // tries again one interval after this walk started.
+            Err(e) => {
+                if !self.failing {
+                    warn!("{NAME}: reading {}: {e}; retrying", self.root.display());
+                }
+                self.failing = true;
+            }
         }
     }
 

@@ -731,7 +731,12 @@ two ringbuf-populated cgroup gauges (`cgroup_cpu_bandwidth_quota`,
 `cgroup_cpu_bandwidth_period_duration` — set via a `ringbuf_handler`, not
 mmap-attached, so they are not `PackedCounters` and wave-2 Part A's
 reader-stamped migration does not cover them; they still fall into their
-sampler's windowless default group), plus external metrics (`record`/
+sampler's windowless default group) and `cgroup_cpuset_cpus` (set by
+`cpu_bandwidth`'s cpuset walk, which runs on its own thread only after an event
+and at most once per interval; a window stamped by the walk would advance only
+then, and `/metrics/stream` sends a group only when its window advances, so the
+gauge would reach a recording once per walk, possibly once per agent run; it
+stays in the windowless default group, sent every tick), plus external metrics (`record`/
 push-ingested values carried on `ExternalMetric`, which stamps its own
 per-value `Window` from the *source's* observation, not a Rezolus read
 section — structurally outside acquisition-group discipline, not a pending

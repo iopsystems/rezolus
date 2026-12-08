@@ -14,10 +14,11 @@
 //! * `cgroup_cpu_bandwidth_throttled_periods`
 //! * `cgroup_cpu_bandwidth_throttled_time`
 //!
-//! And counts the events that can change a cgroup's cpuset (cgroup creation
-//! and removal, the cpuset controller enabled or disabled, cpuset and
-//! partition writes, CPU hotplug), reading cgroupfs after one to produce
-//! `cgroup_cpuset_cpus`; see [`cpuset`].
+//! And counts the events that can change a cgroup's cpuset (cgroup creation,
+//! v1 rename and removal, the cpuset controller enabled or disabled, cpuset
+//! and partition writes, CPU hotplug), reading cgroupfs after one, on a
+//! thread of its own and at most once per `interval` (default 10s), to
+//! produce `cgroup_cpuset_cpus`; see [`cpuset`].
 
 const NAME: &str = "cpu_bandwidth";
 
@@ -154,9 +155,10 @@ type Hook = (&'static str, &'static str, &'static str);
 /// The events after which `cgroup_cpuset_cpus` is read again, each with the
 /// functions that can report it: `(label, hooks)`. An event is covered when
 /// the kernel has at least one of its functions; each function present gets
-/// one program, and a missing one gets none. All of these functions are
-/// kernfs or cftype callbacks, work functions or global, so none is inlined.
-/// See the comment above the programs in mod.bpf.c.
+/// one program, and a missing one gets none. Each function has an
+/// out-of-line symbol to attach to: its address is taken (a kernfs, cftype
+/// or cgroup_subsys callback, or a work function) or it is called from
+/// another file. See the comment above the programs in mod.bpf.c.
 const CPUSET_EVENTS: [(&str, &[Hook]); 6] = [
     (
         "cpuset: cgroup creation",
@@ -343,8 +345,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
 
     let mut disabled =
         disabled_programs(kernel_has_function("tg_set_bandwidth"), kernel_can_fentry);
-    let has_hierarchy = cpuset::init();
-    let cpuset = cpuset_programs(kernel_can_fentry, kernel_has_function, has_hierarchy);
+    let hierarchy = cpuset::find();
+    let cpuset = cpuset_programs(kernel_can_fentry, kernel_has_function, hierarchy.is_some());
     disabled.extend(cpuset.disabled);
 
     let bpf = BpfBuilder::new(
@@ -387,6 +389,15 @@ fn init(config: Arc<Config>) -> SamplerResult {
     .disabled_programs(&disabled)
     .unavailable_programs(&cpuset.unavailable)
     .build()?;
+
+    // Only once the probes are attached, so a sampler that failed to load
+    // leaves no thread behind.
+    if let Some(hierarchy) = hierarchy {
+        let interval = config
+            .sampler_interval(NAME)
+            .unwrap_or(cpuset::DEFAULT_INTERVAL);
+        cpuset::start(hierarchy, interval);
+    }
 
     Ok(Some(Box::new(bpf)))
 }
