@@ -221,6 +221,18 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             ),
         );
 
+        // Beside the quota: the smaller of the two bounds what the cgroup can
+        // use.
+        plot(
+            group,
+            Plot::gauge("Cpuset CPUs", "individual-cpuset-cpus", Unit::Count).with_description(
+                "The number of CPUs in the cgroup's cpuset.cpus.effective: the CPUs its \
+                 tasks may run on. The smaller of this and CPU Quota (Cores) bounds the CPU \
+                 time per second the cgroup can use.",
+            ),
+            format!("sum by (name) (cgroup_cpuset_cpus{{{filter}}})"),
+        );
+
         // Both counters advance once per period of the cgroup's quota timer,
         // so the ratio is the fraction of periods that ended throttled. An
         // interval with no periods (no quota, or an idle cgroup whose timer

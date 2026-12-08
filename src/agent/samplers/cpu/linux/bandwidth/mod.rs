@@ -160,19 +160,38 @@ type Hook = (&'static str, &'static str, &'static str);
 const CPUSET_EVENTS: [(&str, &[Hook]); 6] = [
     (
         "cpuset: cgroup creation",
-        &[(
-            "cgroup_mkdir",
-            "cgroup_mkdir_fexit",
-            "cgroup_mkdir_kretprobe",
-        )],
+        &[
+            (
+                "cgroup_mkdir",
+                "cgroup_mkdir_fexit",
+                "cgroup_mkdir_kretprobe",
+            ),
+            // A v1 rename publishes the cgroup under its new path. cgroup v2
+            // has no rename, and the event is covered by cgroup_mkdir alone.
+            (
+                "cgroup1_rename",
+                "cgroup1_rename_fexit",
+                "cgroup1_rename_kretprobe",
+            ),
+        ],
     ),
     (
         "cpuset: cgroup removal",
-        &[(
-            "cgroup_rmdir",
-            "cgroup_rmdir_fexit",
-            "cgroup_rmdir_kretprobe",
-        )],
+        &[
+            (
+                "cgroup_rmdir",
+                "cgroup_rmdir_fexit",
+                "cgroup_rmdir_kretprobe",
+            ),
+            // Before 6.15, removing a partition root gives its CPUs back to
+            // the parent here, in work queued after cgroup_rmdir returns
+            // (from 6.15 cpuset_css_killed does it inside cgroup_rmdir).
+            (
+                "cpuset_css_offline",
+                "cpuset_css_offline_fexit",
+                "cpuset_css_offline_kretprobe",
+            ),
+        ],
     ),
     (
         "cpuset: controller enabled or disabled",
@@ -233,7 +252,8 @@ struct CpusetPrograms {
     /// One `(program, label, reason)` per uncovered event, for
     /// `unavailable_programs`, so the sampler reads unsupported rather than
     /// healthy while `cgroup_cpuset_cpus` can go stale. Empty when the host
-    /// has no cpuset hierarchy, where there is nothing to read.
+    /// has no cpuset hierarchy, where every program is in `disabled`: there
+    /// is nothing to read, so no probe is attached.
     unavailable: Vec<(&'static str, &'static str, &'static str)>,
 }
 
@@ -244,6 +264,13 @@ fn cpuset_programs(
 ) -> CpusetPrograms {
     let mut programs = CpusetPrograms::default();
     for (label, hooks) in CPUSET_EVENTS {
+        // No hierarchy: nothing to read, so no event is worth a probe.
+        if !has_hierarchy {
+            for (_, fexit, kretprobe) in hooks.iter().copied() {
+                programs.disabled.extend([fexit, kretprobe]);
+            }
+            continue;
+        }
         let mut covered = false;
         for (function, fexit, kretprobe) in hooks.iter().copied() {
             if can_fentry(function) {
@@ -257,7 +284,7 @@ fn cpuset_programs(
                 programs.disabled.extend([fexit, kretprobe]);
             }
         }
-        if !covered && has_hierarchy {
+        if !covered {
             // Reported through the first function's fexit, taken back out of
             // `disabled` so it is named once.
             let fexit = hooks[0].1;
@@ -468,7 +495,9 @@ mod tests {
             loaded(&p),
             [
                 "cgroup_mkdir_fexit",
+                "cgroup1_rename_fexit",
                 "cgroup_rmdir_fexit",
+                "cpuset_css_offline_fexit",
                 "cgroup_subtree_control_write_fexit",
                 "cpuset_write_resmask_fexit",
                 "cpuset_partition_write_fexit",
@@ -485,7 +514,9 @@ mod tests {
             loaded(&p),
             [
                 "cgroup_mkdir_fexit",
+                "cgroup1_rename_fexit",
                 "cgroup_rmdir_fexit",
+                "cpuset_css_offline_fexit",
                 "cgroup_subtree_control_write_fexit",
                 "cpuset_write_resmask_fexit",
                 "sched_partition_write_fexit",
@@ -515,8 +546,17 @@ mod tests {
             ]
         );
 
-        // No cpuset hierarchy: nothing loads and nothing is reported.
-        let p = cpuset_programs(|_| false, |_| false, false);
+        // A kernel without cgroup1_rename (cgroup v2 has no rename):
+        // creation is still covered by cgroup_mkdir, so nothing is reported.
+        let no_rename = |f: &str| on_6_6(f) && f != "cgroup1_rename";
+        let p = cpuset_programs(no_rename, no_rename, true);
+        assert!(!loaded(&p).contains(&"cgroup1_rename_fexit"));
+        assert!(loaded(&p).contains(&"cgroup_mkdir_fexit"));
+        assert!(p.unavailable.is_empty());
+
+        // No cpuset hierarchy, on a kernel that has every hook: nothing
+        // loads and nothing is reported.
+        let p = cpuset_programs(on_7_2, on_7_2, false);
         assert!(loaded(&p).is_empty());
         assert!(p.unavailable.is_empty());
     }

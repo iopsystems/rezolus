@@ -3,24 +3,35 @@
 //! cgroup's tasks may run on.
 //!
 //! The value changes only on an event: a write to a cpuset file, a partition
-//! change, a CPU going online or offline, a cgroup being created or removed,
-//! or the cpuset controller being enabled or disabled for a cgroup's
-//! children. The BPF programs count those events in `cpuset_changes`, and
-//! [`sweep`] reads cgroupfs again only when the count has moved since the last
-//! read (principle 15), once at most per refresh. The first refresh reads it
-//! too, for the cgroups that existed before the agent started.
+//! change, a CPU going online or offline, a cgroup being created, renamed
+//! (v1) or removed, or the cpuset controller being enabled or disabled for a
+//! cgroup's children. The BPF programs count those events in
+//! `cpuset_changes`, and [`sweep`], on every refresh, hands the count to a
+//! thread of this module's own, which walks cgroupfs again only when the count
+//! has moved since its last walk (principle 15). The first refresh starts a
+//! walk too, for the cgroups that existed before the agent started.
+//!
+//! The walk runs off the BPF sampler's thread, so a refresh does not wait for
+//! it, and starts at most once per [`MIN_WALK_INTERVAL`], so cgroup churn
+//! costs at most one walk per interval. A count read after a burst of events
+//! can be up to that interval late.
 //!
 //! cgroupfs rather than BPF for the values themselves, because no event
 //! reaches the cgroups that existed when the agent started, and the cgroupfs
 //! inode, the cgroup's id, names the same cgroup across agent restarts. A
-//! read walks the cpuset hierarchy, descending only into cgroups that have the
-//! file: on cgroup v2 a cgroup without the cpuset controller has no
-//! descendant with it. The root cgroup is left out; its effective set is the
-//! online CPUs, which `cpu_cores` counts.
+//! walk descends only into cgroups that have the file: on cgroup v2 a cgroup
+//! without the cpuset controller has no descendant with it. The root cgroup
+//! is left out, as `memory_cgroup` leaves it out. Its effective set is the
+//! online CPUs less any CPUs given to partition roots below it (cgroup v2
+//! `cpuset.cpus.partition`), so it can be smaller than `cpu_cores`.
 //!
 //! Each cgroup is labelled as `memory_cgroup` labels it: `name` (the last
 //! three path components, as the BPF cgroup samplers spell it), `path` (under
-//! the hierarchy's root) and `id` (the directory's inode).
+//! the hierarchy's root) and `id` (the directory's inode). At most
+//! `MAX_CGROUPS` (4096) cgroups are published, the first in path order at
+//! the walk that found them; past that the rest are left out, with one
+//! warning, until a removal frees a slot. A cgroup renamed (v1 only) is
+//! published under its new path as a new series.
 
 use super::stats::CGROUP_CPUSET_CPUS;
 use crate::agent::pmu::parse_cpu_list;
@@ -32,7 +43,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 const NAME: &str = "cpu_bandwidth";
@@ -43,11 +55,18 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// GaugeGroup's unset sentinel: a slot holding it is not published.
 const UNSET: i64 = i64::MIN;
 
+/// The least time from the start of one walk to the start of the next. An
+/// event after a quiet spell is read at once; under cgroup churn (a node
+/// that starts and stops containers every second) walks are this far apart,
+/// and events in between are read together by the next one. A walk of 4523
+/// cpuset cgroups took 100 ms (p50; 123 ms max) on a 32-CPU Zen 4 host, so
+/// continuous churn costs at most about 1% of one CPU at this interval.
+const MIN_WALK_INTERVAL: Duration = Duration::from_secs(10);
+
 static IDENTITY: SlotIdentity = SlotIdentity::new(&[&CGROUP_CPUSET_CPUS]);
 
-/// The cpuset hierarchy, from [`init`]. `None` until then, and when the host
-/// has none, when [`sweep`] does nothing.
-static STATE: Mutex<Option<Cpusets>> = Mutex::new(None);
+/// The event count the walker is asked to read at, from [`sweep`].
+static TRIGGER: Trigger = Trigger::new();
 
 /// Find the cpuset hierarchy under `root` (the cgroupfs mount): the root
 /// itself on cgroup v2, `cpuset/` on a v1 or hybrid host. `None` when there is
@@ -62,28 +81,94 @@ fn hierarchy(root: &Path) -> Option<(PathBuf, &'static str)> {
     }
 }
 
-/// Find the hierarchy once, at the sampler's init. Returns whether there is
-/// one.
+/// Find the hierarchy once, at the sampler's init, and when there is one start
+/// the thread that walks it. Returns whether there is one.
 pub fn init() -> bool {
-    let found = hierarchy(Path::new(CGROUP_ROOT));
-    match &found {
-        Some((root, file)) => debug!("{NAME}: cpuset counts from {}/**/{file}", root.display()),
-        None => debug!("{NAME}: no cpuset hierarchy under {CGROUP_ROOT}; no cgroup_cpuset_cpus"),
+    let Some((root, file)) = hierarchy(Path::new(CGROUP_ROOT)) else {
+        debug!("{NAME}: no cpuset hierarchy under {CGROUP_ROOT}; no cgroup_cpuset_cpus");
+        return false;
+    };
+    debug!("{NAME}: cpuset counts from {}/**/{file}", root.display());
+    let mut cpusets = Cpusets::new(root, file, &CGROUP_CPUSET_CPUS, &IDENTITY);
+    let spawned = std::thread::Builder::new()
+        .name(format!("{NAME}_cpuset"))
+        .spawn(move || {
+            let mut last_walk = None;
+            loop {
+                let count = TRIGGER.wait(cpusets.read_at, &mut last_walk, MIN_WALK_INTERVAL);
+                cpusets.update(count);
+            }
+        });
+    match spawned {
+        Ok(_) => true,
+        Err(e) => {
+            warn!("{NAME}: starting the cpuset thread: {e}; no cgroup_cpuset_cpus");
+            false
+        }
     }
-    let has = found.is_some();
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) =
-        found.map(|(root, file)| Cpusets::new(root, file, &CGROUP_CPUSET_CPUS, &IDENTITY));
-    has
 }
 
-/// The `map_sweep` callback for `cpuset_changes`: read cgroupfs again when the
-/// event count has moved since the last read.
+/// The `map_sweep` callback for `cpuset_changes`, on the BPF sampler's
+/// thread: hand the event count to the walker thread. It does not wait for
+/// the walk, so a refresh costs one atomic load, and a lock only when the
+/// count moved.
 pub fn sweep(changes: &[AtomicU64]) {
-    let Some(count) = changes.first().map(|c| c.load(Ordering::Relaxed)) else {
-        return;
-    };
-    if let Some(cpusets) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        cpusets.update(count);
+    if let Some(count) = changes.first().map(|c| c.load(Ordering::Relaxed)) {
+        TRIGGER.signal(count);
+    }
+}
+
+/// Hands the latest event count from [`sweep`] to the walker thread.
+struct Trigger {
+    /// The count last signalled, `u64::MAX` before the first, so a signal of
+    /// an unchanged count takes no lock.
+    seen: AtomicU64,
+    latest: Mutex<Option<u64>>,
+    moved: Condvar,
+}
+
+impl Trigger {
+    const fn new() -> Self {
+        Self {
+            seen: AtomicU64::new(u64::MAX),
+            latest: Mutex::new(None),
+            moved: Condvar::new(),
+        }
+    }
+
+    fn signal(&self, count: u64) {
+        if self.seen.swap(count, Ordering::Relaxed) == count {
+            return;
+        }
+        *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(count);
+        self.moved.notify_one();
+    }
+
+    /// Block until a count other than `read_at` has been signalled (any
+    /// count, when `read_at` is `None`), and until `min` has passed since
+    /// `last_walk`. Returns the latest count, read after that wait, so
+    /// events during it are read in the same walk, and sets `last_walk` to
+    /// now.
+    fn wait(&self, read_at: Option<u64>, last_walk: &mut Option<Instant>, min: Duration) -> u64 {
+        let wanted = |latest: &Option<u64>| latest.is_some() && *latest != read_at;
+        {
+            let latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let _latest = self
+                .moved
+                .wait_while(latest, |l| !wanted(l))
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(due) = last_walk.map(|t| t + min) {
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            }
+        }
+        *last_walk = Some(Instant::now());
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .expect("a count was signalled")
     }
 }
 
@@ -292,6 +377,54 @@ mod tests {
                 ("system.slice".to_string(), 32),
             ]
         );
+    }
+
+    /// The walker waits for a count it has not read, waits out the least
+    /// interval after its last walk, and then takes the newest count, so a
+    /// burst of events costs one walk.
+    #[test]
+    fn the_walker_waits_for_a_new_count_and_the_least_interval() {
+        let trigger = std::sync::Arc::new(Trigger::new());
+        let min = Duration::from_millis(300);
+
+        // The first count is taken at once.
+        trigger.signal(7);
+        let mut last_walk = None;
+        let start = Instant::now();
+        assert_eq!(trigger.wait(None, &mut last_walk, min), 7);
+        assert!(start.elapsed() < min);
+
+        // A count already read does not wake the walker; a new one does,
+        // but not before `min` after the last walk, and the walker takes the
+        // newest count signalled meanwhile.
+        let signaller = {
+            let trigger = trigger.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                trigger.signal(7);
+                std::thread::sleep(Duration::from_millis(50));
+                trigger.signal(8);
+                std::thread::sleep(Duration::from_millis(50));
+                trigger.signal(9);
+            })
+        };
+        let walked = last_walk.unwrap();
+        assert_eq!(trigger.wait(Some(7), &mut last_walk, min), 9);
+        assert!(walked.elapsed() >= min);
+        signaller.join().unwrap();
+
+        // Nothing new: the walker is still waiting after a while.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let trigger = trigger.clone();
+            std::thread::spawn(move || {
+                let mut last = None;
+                let _ = done_tx.send(trigger.wait(Some(9), &mut last, Duration::ZERO));
+            });
+        }
+        assert!(done_rx.recv_timeout(Duration::from_millis(200)).is_err());
+        trigger.signal(10);
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)), Ok(10));
     }
 
     #[test]

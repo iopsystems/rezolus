@@ -211,17 +211,22 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective` (cgroup v1: `cpuset.effective_cpus`): the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under the cpuset hierarchy's root, `id`: its directory's inode, which on cgroup v2 is its cgroup id |
 
 `cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled,
-except the root, whose effective CPUs are the online CPUs (`cpu_cores`). The
-sampler reads the cpuset files at startup and again only after an event that
-can change them: a cgroup created or removed, the cpuset controller enabled or
-disabled in `cgroup.subtree_control`, a write to `cpuset.cpus`,
-`cpuset.cpus.exclusive` or `cpuset.cpus.partition`, or a CPU going online or
-offline, each counted by a BPF probe. When the kernel has no probe point for
-one of these events, `rezolus status` reports the sampler unsupported, naming
-the event, and changes of that kind are not seen until another event. On
-cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does not
-account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU time
-on those CPUs.
+except the root. The root's effective CPUs are the online CPUs less any given
+to partition roots below it (cgroup v2 `cpuset.cpus.partition`), so they can
+be fewer than `cpu_cores`. The sampler reads the cpuset files at startup and
+again only after an event that can change them: a cgroup created, renamed
+(cgroup v1) or removed, the cpuset controller enabled or disabled in
+`cgroup.subtree_control`, a write to `cpuset.cpus`, `cpuset.cpus.exclusive` or
+`cpuset.cpus.partition`, or a CPU going online or offline, each counted by a
+BPF probe. The read runs on a thread of its own, at most once every 10
+seconds, so on a host that creates and removes cgroups continuously a change
+can show up to 10 seconds late. When the kernel has no probe point for one of these events,
+`rezolus status` reports the sampler unsupported, naming the event, and
+changes of that kind are not seen until another event. Up to 4096 cgroups are
+published; past that the rest are left out, with one warning, until a removed
+cgroup frees a slot. On cgroup v2 its labels are those of
+`cgroup_memory_usage`. The figure does not account for a CPU quota
+(`cgroup_cpu_bandwidth_quota`), which limits CPU time on those CPUs.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from

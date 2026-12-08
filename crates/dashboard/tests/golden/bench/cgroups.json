@@ -1280,6 +1280,25 @@
             {
               "data": [],
               "opts": {
+                "title": "Cpuset CPUs",
+                "id": "individual-cpuset-cpus",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "The number of CPUs in the cgroup's cpuset.cpus.effective: the CPUs its tasks may run on. The smaller of this and CPU Quota (Cores) bounds the CPU time per second the cgroup can use.",
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (cgroup_cpuset_cpus{name=~\"__SELECTED_CGROUPS__\"})"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "Throttled Periods %",
                 "id": "individual-cpu-throttled-periods-pct",
                 "type": "delta_counter",

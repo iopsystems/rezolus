@@ -172,10 +172,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - **`cgroup_cpuset_cpus`, from the `cpu_bandwidth` sampler on Linux: the
   number of CPUs in each cgroup's `cpuset.cpus.effective`** (cgroup v1:
   `cpuset.effective_cpus`), labelled `name`, `path` and `id` (on cgroup v2,
-  as `cgroup_memory_usage` is). BPF probes count cgroup creation and
-  removal, the cpuset controller enabled or disabled, cpuset and partition
-  writes and CPU hotplug, and the sampler reads the cpuset files at startup
-  and after each such event, not on every refresh. (#1773)
+  as `cgroup_memory_usage` is), and plotted as Cpuset CPUs beside CPU Quota
+  (Cores) for the selected cgroups in the Cgroups section. BPF probes count
+  cgroup creation, rename (v1) and removal, the cpuset controller enabled or
+  disabled, cpuset and partition writes and CPU hotplug, and the sampler
+  reads the cpuset files at startup and after such an event, on a thread of
+  its own and at most once every 10 seconds, not on every refresh. Up to 4096
+  cgroups are published. (#1773)
 
 - **`isolated` label on the per-CPU `cpu_usage` and `cpu_usage_exited_tasks`
   series on Linux**: `true` for a CPU in `/sys/devices/system/cpu/isolated`,
@@ -188,7 +191,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - **The CPU section plots busy % over the housekeeping CPUs and over the
   isolated CPUs** when some CPU is isolated: `cpu_usage{isolated="false"}`
   over `cpu_cores - cpu_isolated`, and `cpu_usage{isolated="true"}` over
-  `cpu_isolated`. Busy % keeps `cpu_cores` as its denominator. A recording
+  `cpu_isolated` (no points while no isolated CPU is online). Busy % keeps `cpu_cores` as its denominator. A recording
   without the `isolated` label does not show the new plots. (#1773)
 
 - **`rezolus status` shows a sampler that degrades while running.**
