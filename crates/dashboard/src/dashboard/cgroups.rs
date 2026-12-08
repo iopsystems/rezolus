@@ -223,15 +223,19 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
 
         // Beside the quota: the smaller of the two bounds what the cgroup can
         // use. `max`, not `sum`: CPU counts of cgroups that share a name, or
-        // of a selected group's members, do not add up. With no
-        // `sum by (name)` the selector draws no line for a group
+        // of a selected group's members, do not add up. The selector folds a
+        // selected group's members into one line by `max`
         // (cgroup_selection.js `cgroupQueryVariants`).
         plot(
             group,
             Plot::gauge("Cpuset CPUs", "individual-cpuset-cpus", Unit::Count).with_description(
                 "The number of CPUs in the cgroup's cpuset.cpus.effective: the CPUs its \
                  tasks may run on. The smaller of this and CPU Quota (Cores) bounds the CPU \
-                 time per second the cgroup can use.",
+                 time per second the cgroup can use. A cgroup group shows its largest \
+                 member's count rather than the sum, since members can share CPUs. The \
+                 members' cpusets together hold at least that many CPUs. A member with no \
+                 tasks of its own, such as a VM's scope above its pinned vcpu cgroups, is \
+                 counted too, so the group's tasks can be limited to fewer CPUs.",
             ),
             format!("max by (name) (cgroup_cpuset_cpus{{{filter}}})"),
         );

@@ -4,13 +4,14 @@
 //! archive. The queries come from tests/fixtures/cgroup_group_query.json,
 //! which tests/cgroup_groups.test.mjs checks the JS still generates. Each
 //! query must answer with one series per selected name and one per selected
-//! group, a group's value computed from its members' sums. The archive also
+//! group, a group's value computed from its members' sums, or for the cpuset
+//! CPU count from the largest member's. The archive also
 //! holds the fixture's `unlisted` cgroups, which the selection was not made
 //! from, as the other arm of a comparison can hold cgroups the first lacks.
 
 use std::collections::{BTreeMap, HashMap};
 
-use metriken_exposition::Counter;
+use metriken_exposition::{Counter, Gauge};
 use metriken_query::QueryResult;
 
 const SECOND: u64 = 1_000_000_000;
@@ -43,6 +44,12 @@ fn rates(i: u64) -> (u64, u64, u64, u64) {
     )
 }
 
+/// The cpuset CPU count of the cgroup at index `i`: not monotonic in `i`, so
+/// a group's largest member is not its last.
+fn cpus(i: u64) -> i64 {
+    (i * 7 % 11) as i64 + 1
+}
+
 fn counter(metric: &str, name: &str, state: Option<&str>, value: u64) -> Counter {
     let mut meta = HashMap::from([
         ("metric".to_string(), metric.to_string()),
@@ -59,8 +66,17 @@ fn counter(metric: &str, name: &str, state: Option<&str>, value: u64) -> Counter
     Counter::new(key, value, meta)
 }
 
+fn cpuset_gauge(name: &str, value: i64) -> Gauge {
+    let meta = HashMap::from([
+        ("metric".to_string(), "cgroup_cpuset_cpus".to_string()),
+        ("sampler".to_string(), "cpu_bandwidth".to_string()),
+        ("name".to_string(), name.to_string()),
+    ]);
+    Gauge::new(format!("cgroup_cpuset_cpus/{name}"), value, meta)
+}
+
 #[test]
-fn a_cgroup_groups_line_sums_its_members_in_one_query() {
+fn a_cgroup_groups_line_folds_its_members_in_one_query() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/cgroup_group_query.json"
@@ -84,7 +100,12 @@ fn a_cgroup_groups_line_sums_its_members_in_one_query() {
                     ]
                 })
                 .collect();
-            (::rez::fixtures::snap_counters(ts, counters), ts)
+            let gauges = recorded
+                .iter()
+                .enumerate()
+                .map(|(i, name)| cpuset_gauge(name, cpus(i as u64)))
+                .collect();
+            (::rez::fixtures::snap(ts, counters, gauges), ts)
         })
         .collect();
     let dir = tempfile::tempdir().unwrap();
@@ -101,6 +122,7 @@ fn a_cgroup_groups_line_sums_its_members_in_one_query() {
     let index = |name: &str| recorded.iter().position(|n| *n == name).unwrap() as u64;
     for q in &fixture.queries {
         let ipc = q.template.contains("cgroup_cpu_instructions");
+        let cpuset = q.template.contains("cgroup_cpuset_cpus");
         let expected: BTreeMap<&str, f64> = fixture
             .series
             .iter()
@@ -108,7 +130,9 @@ fn a_cgroup_groups_line_sums_its_members_in_one_query() {
                 let sum = |f: fn((u64, u64, u64, u64)) -> u64| {
                     members.iter().map(|m| f(rates(index(m)))).sum::<u64>() as f64
                 };
-                let value = if ipc {
+                let value = if cpuset {
+                    members.iter().map(|m| cpus(index(m))).max().unwrap() as f64
+                } else if ipc {
                     sum(|r| r.0) / sum(|r| r.1)
                 } else {
                     sum(|r| r.2 + r.3)
