@@ -1107,9 +1107,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 ### Changed
 
 - In a combined view or a scoped query, a selector naming a metric that
-  only other recordings hold now matches no series, where it was an
-  error: `sum(x{alias="b"})` is an empty result when only recording `a`
-  holds `x`. A metric the archive does not hold is still an error.
+  only other recordings hold now has no series, and the rest of the query
+  is evaluated. Before, the whole query returned an empty result. When
+  only recording `a` holds the gauge `x`, `sum(x{alias="b"}) or vector(0)`
+  is now 0. A metric the archive does not hold is still an error.
   (metriken-query 0.53.0)
 - A chart over more points than it has room for groups them into buckets
   whose width is a whole multiple of the query step, so each bucket holds
