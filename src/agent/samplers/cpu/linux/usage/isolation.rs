@@ -97,6 +97,13 @@ fn value(isolated: &[usize], cpu: usize) -> &'static str {
 
 /// Set the label on every slot in `cpus` of every group. `isolated` is sorted
 /// (`parse_cpu_list` returns it so).
+///
+/// Not atomic: a snapshot taken while this runs can see some CPUs (or one
+/// CPU's three groups) under the old value and the rest under the new, for
+/// one interval. A relabel happens only when the kernel's isolated list
+/// changes, and `isolcpus=` sets that list at boot; making the relabel atomic
+/// would need a lock the snapshot path takes, so the mixed interval is
+/// accepted.
 fn label(groups: &[&CounterGroup], cpus: &[usize], isolated: &[usize]) {
     for cpu in cpus {
         let value = value(isolated, *cpu);
