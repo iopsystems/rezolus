@@ -152,8 +152,13 @@ pub(crate) fn upgrade_dendro(
         let dest = output.unwrap_or(&target);
         let staging = legacy::staging_dir(dest)?;
         let staged = staging.path().join("upgraded.dendro");
-        crate::dendro_copy::copy(src, &staged, &dendro::rewrite::CopySpec::everything())?;
-        let reindexed = metriken_storage::reindex::reindex(&staged)?;
+        // Indexed through the copy's own write handle: a reopen of `staged`
+        // can be refused while a child process shares the dropped writer lock
+        // (`dendro_copy::copy_open_with`).
+        let (mut dst, _) =
+            crate::dendro_copy::copy_open(src, &staged, &dendro::rewrite::CopySpec::everything())?;
+        let reindexed = metriken_storage::reindex::reindex_archive(&mut dst)?;
+        drop(dst);
         #[cfg(test)]
         BEFORE_RENAME.with(|hook| {
             if let Some(hook) = hook.borrow_mut().take() {
@@ -648,6 +653,29 @@ mod dendro_command_tests {
         });
         upgrade_dendro(&path, None, "rezolus").unwrap();
         assert_eq!(*seen.borrow(), [(false, false)]);
+    }
+
+    /// A child process forked while the copy's write handle is open shares
+    /// its lock until it execs, so a reopen by path is refused. The test holds
+    /// a duplicate of the lock to stand in for that child (`share_locks_under`). The copying upgrade re-indexes
+    /// through the handle and is not refused.
+    #[cfg(unix)]
+    #[test]
+    fn upgrade_copy_reindexes_through_its_handle_while_its_lock_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = earlier(dir.path());
+        let out = dir.path().join("new.dendro");
+        let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let slot = held.clone();
+        let dir_path = dir.path().to_path_buf();
+        crate::dendro_copy::AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                *slot.borrow_mut() = crate::dendro_copy::share_locks_under(&dir_path);
+            }))
+        });
+        let up = upgrade_dendro(&path, Some(&out), "rezolus").unwrap();
+        assert!(up.copied, "{up:?}");
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
     }
 
     /// `upgrade` in place of a symlink upgrades the file it names, keeping
