@@ -1106,6 +1106,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Times a query returns and times it takes are converted between seconds and
+  nanoseconds as Prometheus converts a millisecond time, to the nearest
+  `f64` (metriken-query 0.53.1). This covers a point's timestamp,
+  `timestamp(x)`, `time()`, and the start, end, evaluation time and step.
+  A sample at a whole millisecond is read when its time is given as that many
+  seconds, and two expressions that report one instant return the same
+  number. It applies to the viewer's query explorer, `rezolus mcp query` and
+  the MCP query tools.
+- The instant-vector functions (such as `abs`, `ceil` and `round`) and
+  `label_join` accept `histogram_quantile` as their argument. The result has
+  no metric name and its points stay at the histogram's row times rather
+  than on the query's step grid, so a binary operator against a vector, or an
+  aggregation, over it is refused, as over `histogram_quantile` itself.
 - In a combined view or a scoped query, a selector naming a metric that
   only other recordings hold now has no series, and the rest of the query
   is evaluated. Before, the whole query returned an empty result. When

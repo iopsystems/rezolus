@@ -226,6 +226,15 @@ fn ask(archive: &Path, queries: &[String]) -> BTreeMap<String, Value> {
     answers
 }
 
+/// The point of `points` within a microsecond of `t`. A release before
+/// metriken-query 0.53.1 converted nanoseconds to seconds through `as f64`,
+/// which rounds a time of 1.7e18 ns to a multiple of 256 ns, so its golden
+/// times can differ from the correctly rounded ones by a fraction of a
+/// microsecond, and a rounding to microseconds can land on the next one.
+fn near<V>(points: &BTreeMap<Micros, V>, t: Micros) -> Option<&V> {
+    points.range(t - 1..=t + 1).next().map(|(_, v)| v)
+}
+
 /// Every golden point is in `got` with the same value; `got` may add one
 /// point a second before the golden series' first and one a second after its
 /// last, and no others. For a pair whose rows are not whole seconds apart,
@@ -268,8 +277,7 @@ fn assert_matches(fixture: &Fixture, archive: &str, query: &str, golden: &Value,
         let first = *want.keys().next().unwrap();
         let last = *want.keys().next_back().unwrap();
         for (t, w) in want {
-            let h = have
-                .get(t)
+            let h = near(have, *t)
                 .unwrap_or_else(|| panic!("{archive}: {query}: {key:?}: no point at {t} us"));
             let scale = w.abs().max(h.abs()).max(1e-12);
             assert!(
@@ -277,7 +285,7 @@ fn assert_matches(fixture: &Fixture, archive: &str, query: &str, golden: &Value,
                 "{archive}: {query}: {key:?} at {t} us: {release} {w}, now {h}"
             );
         }
-        for t in have.keys().filter(|t| !want.contains_key(t)) {
+        for t in have.keys().filter(|t| near(want, **t).is_none()) {
             assert!(
                 *t + SECOND == first || *t == last + SECOND,
                 "{archive}: {query}: {key:?}: extra point at {t} us"

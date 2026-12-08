@@ -227,8 +227,6 @@ fn filter_dendro(
             dst.evict_streams_before(source.id, i64::MAX, &orphan)?;
         }
     }
-    drop(dst);
-
     if kept == 0 {
         return Err(format!(
             "filtering {} kept no tables — refusing to overwrite it with an empty archive; \
@@ -239,14 +237,12 @@ fn filter_dendro(
         .into());
     }
     // A projection re-encodes each segment and dendro drops its index, which
-    // described the columns before it; the copy is indexed again here.
-    // `reindex` opens the file by path, so it can still be refused while a
-    // child process shares the writer lock dropped above
-    // (`dendro_copy::copy_open_with`); metriken-storage has no
-    // `reindex` over an open handle.
+    // described the columns before it; the copy is indexed again here,
+    // through the write handle that made it.
     if keep_columns.is_some() {
-        metriken_storage::reindex::reindex(&staged)?;
+        metriken_storage::reindex::reindex_archive(&mut dst)?;
     }
+    drop(dst);
     // In place, the filtered copy replaces the input, as asked; to a new
     // output, nothing that appeared there meanwhile is replaced.
     if in_place {
@@ -430,6 +426,29 @@ mod tests {
                 "threads/tasks/occupants".to_string()
             ]
         );
+    }
+
+    /// A child process forked while the copy's write handle is open shares
+    /// its lock until it execs, so a reopen by path is refused. The test holds
+    /// a duplicate of the lock to stand in for that child; the column
+    /// projection re-indexes through the handle and is not.
+    #[cfg(unix)]
+    #[test]
+    fn filter_dendro_by_metric_reindexes_through_its_handle_while_its_lock_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("rec.dendro");
+        crate::dendro_copy::fixtures::recorded(&src, 10, true);
+        let out = dir.path().join("mem.dendro");
+        let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let slot = held.clone();
+        let dir_path = dir.path().to_path_buf();
+        crate::dendro_copy::AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                *slot.borrow_mut() = crate::dendro_copy::share_locks_under(&dir_path);
+            }))
+        });
+        filter_dendro(&src, &keep(None, Some(&set(&["mem_free"]))), Some(&out)).unwrap();
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
     }
 
     /// `--metrics` trims columns and keeps a long table long; a table with no

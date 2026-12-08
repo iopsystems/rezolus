@@ -98,7 +98,60 @@ pub(crate) fn copy_open_with<'s, S: std::borrow::Borrow<CopySpec<'s>>>(
             })
         })
         .map_err(err)?;
+    #[cfg(test)]
+    AFTER_COPY.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook()
+        }
+    });
     Ok((dst, copied))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Run by `copy_open_with` once the copy is made and its write handle is
+    /// still open, on the thread that called it.
+    pub(crate) static AFTER_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Duplicate the descriptors this process holds open on a `-lock` file under
+/// `dir`, as a child forked now would hold them. A duplicate shares the open
+/// file description, so it keeps the `flock` when the original is closed, and
+/// it is the only one: unlike a fork, it leaves other tests' locks alone.
+/// Dropping the returned descriptors releases the locks.
+#[cfg(all(test, unix))]
+pub(crate) fn share_locks_under(dir: &Path) -> Vec<std::os::fd::OwnedFd> {
+    use std::os::fd::{BorrowedFd, RawFd};
+    let path_of = |fd: RawFd| -> Option<std::path::PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut buf = [0u8; libc::PATH_MAX as usize];
+            // SAFETY: F_GETPATH writes a NUL-terminated path into `buf`.
+            let r = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
+            if r < 0 {
+                return None;
+            }
+            let end = buf.iter().position(|&b| b == 0)?;
+            Some(String::from_utf8_lossy(&buf[..end]).into_owned().into())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+        }
+    };
+    // Resolve `dir` as the descriptor's path is: macOS reports /private/var.
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let mut held = Vec::new();
+    for fd in 3..1024 {
+        let Some(path) = path_of(fd) else { continue };
+        if path.starts_with(&dir) && path.to_string_lossy().ends_with("-lock") {
+            // SAFETY: `fd` is open, as `path_of` just read it.
+            let dup = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned();
+            held.extend(dup.ok());
+        }
+    }
+    held
 }
 
 /// Test fixtures: dendro archives recorded through metriken-storage's writer,
