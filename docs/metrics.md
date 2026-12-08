@@ -245,7 +245,10 @@ no isolated CPUs, absent if the agent cannot open
 `/sys/devices/system/cpu/isolated`, and absent on macOS. It does not account
 for a cgroup's `cpuset.cpus.effective` or CPU quota. CPUs in a cpuset isolated
 partition are not counted; cgroup v2 lists those in the root cgroup's
-`cpuset.cpus.isolated`. The dashboards still divide by `cpu_cores`.
+`cpuset.cpus.isolated`. The dashboards still divide by `cpu_cores`; when some
+CPU is isolated the CPU section adds busy % over the housekeeping CPUs
+(`cpu_usage{isolated="false"}` over `cpu_cores - cpu_isolated`) and over the
+isolated ones.
 
 On macOS there is no `cpu_cores` sampler; the `cpu_usage` sampler sets
 `cpu_cores`.

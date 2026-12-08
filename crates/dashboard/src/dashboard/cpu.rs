@@ -41,6 +41,44 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         );
     }
 
+    // Only when some CPU is isolated: otherwise the housekeeping plot repeats
+    // Busy %. A recording made before the `isolated` label has no such
+    // series, so the subgroup is left out. The existing plots keep
+    // `cpu_cores` as the denominator: isolated CPUs can run pinned work (a
+    // hypervisor's vCPU threads), and dividing all CPUs' time by the
+    // housekeeping CPUs alone would read above 100%.
+    if data
+        .label_values("cpu_usage", "isolated")
+        .iter()
+        .any(|v| v == "true")
+    {
+        let isolation = utilization.subgroup("Housekeeping and Isolated CPUs");
+        isolation.describe(
+            "Busy time over the online CPUs the scheduler balances load across, and over the \
+             online CPUs isolated from load balancing (isolcpus). Each plot counts only its own \
+             CPUs' time.",
+        );
+        isolation.plot_promql(
+            Plot::counter(
+                "Busy % (Housekeeping CPUs)",
+                "busy-pct-housekeeping",
+                Unit::Percentage,
+            )
+            .percentage_range(),
+            "sum(irate(cpu_usage{isolated=\"false\"}[5m])) / (cpu_cores - cpu_isolated) / 1000000000"
+                .to_string(),
+        );
+        isolation.plot_promql(
+            Plot::counter(
+                "Busy % (Isolated CPUs)",
+                "busy-pct-isolated",
+                Unit::Percentage,
+            )
+            .percentage_range(),
+            "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / cpu_isolated / 1000000000".to_string(),
+        );
+    }
+
     let by_state = utilization.subgroup("CPU Time by State");
     by_state.describe("Kernel vs. user-space CPU time, aggregate and per-core.");
     for state in &["user", "system"] {

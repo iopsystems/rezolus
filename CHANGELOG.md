@@ -177,6 +177,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   the upgrade, and a vector match of per-CPU `cpu_usage` against another
   metric's per-CPU series must ignore `isolated`. (#1773)
 
+- **The CPU section plots busy % over the housekeeping CPUs and over the
+  isolated CPUs** when some CPU is isolated: `cpu_usage{isolated="false"}`
+  over `cpu_cores - cpu_isolated`, and `cpu_usage{isolated="true"}` over
+  `cpu_isolated`. Busy % keeps `cpu_cores` as its denominator. A recording
+  without the `isolated` label does not show the new plots. (#1773)
+
 - **`rezolus status` shows a sampler that degrades while running.**
   `/status` and `/samplers` give each such sampler `runtime_degraded`, a list
   of `{condition, reason}`, and health `degraded`, so `rezolus status` exits 1
