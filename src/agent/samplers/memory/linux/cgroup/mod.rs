@@ -362,21 +362,10 @@ fn set_optional(metric: &GaugeGroup, slot: usize, value: Option<i64>) {
     metric.set(slot, value.unwrap_or(i64::MIN));
 }
 
-/// Match BPF's last-three-component display name (63 bytes per component,
-/// including its systemd \x2d decoding). The full path remains a separate label.
+/// Match BPF's last-three-component display name. The full path remains a
+/// separate label.
 fn memory_name(relative: &Path) -> String {
-    let parts: Vec<_> = relative
-        .components()
-        .map(|c| c.as_os_str().as_encoded_bytes())
-        .collect();
-    let part = |back: usize| {
-        parts
-            .len()
-            .checked_sub(back + 1)
-            .map(|i| &parts[i][..parts[i].len().min(63)])
-            .unwrap_or(&[])
-    };
-    crate::agent::bpf::cgroup_name_label(part(0), part(1), part(2), parts.len() as i32)
+    crate::agent::bpf::cgroup_path_name(relative)
 }
 
 /// Label `slot` with the cgroup's `name`, its `path` under the cgroupfs root,

@@ -169,6 +169,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   saturating the 8 it can use read as 12.5% busy. `cpu_cores - cpu_isolated`
   is the number it can use. The dashboards still divide by `cpu_cores`. (#1043)
 
+- **`cgroup_cpuset_cpus`, from the `cpu_bandwidth` sampler on Linux: the
+  number of CPUs in each cgroup's `cpuset.cpus.effective`** (cgroup v1:
+  `cpuset.effective_cpus`), labelled `name`, `path` and `id` (on cgroup v2,
+  as `cgroup_memory_usage` is). BPF probes count cgroup creation and
+  removal, the cpuset controller enabled or disabled, cpuset and partition
+  writes and CPU hotplug, and the sampler reads the cpuset files at startup
+  and after each such event, not on every refresh. (#1773)
+
 - **`isolated` label on the per-CPU `cpu_usage` and `cpu_usage_exited_tasks`
   series on Linux**: `true` for a CPU in `/sys/devices/system/cpu/isolated`,
   `false` otherwise, updated when the list changes while the `cpu_cores`

@@ -971,6 +971,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         "cgroup_cpu_bandwidth_periods", // Total periods elapsed - not actionable
         "cgroup_cpu_bandwidth_period_duration", // Static config value
         "cgroup_cpu_bandwidth_quota",   // Static config value
+        "cgroup_cpuset_cpus",           // Static config value
     ];
 
     let mut metrics_to_analyze = Vec::new();

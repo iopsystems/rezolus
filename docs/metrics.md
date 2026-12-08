@@ -208,6 +208,20 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+| `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective` (cgroup v1: `cpuset.effective_cpus`): the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under the cpuset hierarchy's root, `id`: its directory's inode, which on cgroup v2 is its cgroup id |
+
+`cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled,
+except the root, whose effective CPUs are the online CPUs (`cpu_cores`). The
+sampler reads the cpuset files at startup and again only after an event that
+can change them: a cgroup created or removed, the cpuset controller enabled or
+disabled in `cgroup.subtree_control`, a write to `cpuset.cpus`,
+`cpuset.cpus.exclusive` or `cpuset.cpus.partition`, or a CPU going online or
+offline, each counted by a BPF probe. When the kernel has no probe point for
+one of these events, `rezolus status` reports the sampler unsupported, naming
+the event, and changes of that kind are not seen until another event. On
+cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does not
+account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU time
+on those CPUs.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from
@@ -484,6 +498,15 @@ optimizing workloads.
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
 
+On Linux, `isolated` is `true` for a CPU listed in
+`/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
+otherwise, so `sum(irate(cpu_usage{isolated="false"}[5m]))` is the busy time
+of the CPUs the load balancer uses. The sampler reads the list at startup, and
+`cpu_cores`, which reads it every refresh, relabels the series when it
+changes; with the `cpu_cores` sampler disabled the label keeps its startup
+value. The label is absent when the file cannot be read, and in recordings
+from agents that predate it.
+
 On Linux, `user` is each task's `utime`, which includes niced and guest
 time, and `system` is its `stime`. Idle and steal time are not recorded.
 Interrupt and softirq time are in `system` only when the kernel does not
@@ -497,15 +520,6 @@ with `nohz_full` (`CONFIG_VIRT_CPU_ACCOUNTING_GEN` alone does not change
 this): each tick goes to the task running when it fires. Summed over a CPU
 the ticks are exact, so `cpu_usage` is as accurate as `/proc/stat`. For one
 cgroup, task or process they can be off when its runs line up with the tick.
-On Linux, `isolated` is `true` for a CPU listed in
-`/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
-otherwise, so `sum(irate(cpu_usage{isolated="false"}[5m]))` is the busy time
-of the CPUs the load balancer uses. The sampler reads the list at startup, and
-`cpu_cores`, which reads it every refresh, relabels the series when it
-changes; with the `cpu_cores` sampler disabled the label keeps its startup
-value. The label is absent when the file cannot be read, and in recordings
-from agents that predate it.
-
 That happens under a CPU quota, whose period is a whole number of ticks and
 whose throttle, for a task that does not block, starts at a tick. It also
 happens for tasks that run in bursts shorter than a few ticks. `cpu.stat`

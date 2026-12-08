@@ -1663,6 +1663,24 @@ pub(crate) fn cgroup_name_label(
     }
 }
 
+/// [`cgroup_name_label`] for a cgroup found in cgroupfs, from its path under
+/// the hierarchy's root: the last three components, each cut to 63 bytes as
+/// BPF's 64-byte NUL-terminated buffers cut them.
+pub(crate) fn cgroup_path_name(relative: &std::path::Path) -> String {
+    let parts: Vec<_> = relative
+        .components()
+        .map(|c| c.as_os_str().as_encoded_bytes())
+        .collect();
+    let part = |back: usize| {
+        parts
+            .len()
+            .checked_sub(back + 1)
+            .map(|i| &parts[i][..parts[i].len().min(63)])
+            .unwrap_or(&[])
+    };
+    cgroup_name_label(part(0), part(1), part(2), parts.len() as i32)
+}
+
 pub fn process_cgroup_info<T>(data: &[u8], identity: &'static metriken::group::SlotIdentity) -> i32
 where
     T: CgroupInfo + plain::Plain + Default,

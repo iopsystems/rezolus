@@ -2,7 +2,9 @@
 // Copyright (c) 2025 The Rezolus Authors
 
 // This BPF program probes CFS throttling events and changes to CFS bandwidth
-// settings to capture metrics about throttling and cpu quota
+// settings to capture metrics about throttling and cpu quota. It also counts
+// events that can change a cgroup's cpuset.cpus.effective, so userspace reads
+// the cpuset files only after one.
 
 #include <vmlinux.h>
 #include "../../../agent/bpf/cgroup.h"
@@ -117,6 +119,17 @@ struct {
     __type(value, u64);
     __uint(max_entries, MAX_CGROUPS);
 } bandwidth_throttled_time SEC(".maps");
+
+// The number of events that can have changed a cgroup's
+// cpuset.cpus.effective, or the set of cgroups: entry 0, the only one.
+// Userspace reads cgroupfs again when it changes (see cpuset.rs).
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, 1);
+} cpuset_changes SEC(".maps");
 
 // fentry/kprobe twins share these handlers; only the attach mechanism differs.
 // fentry is the cheaper dispatch (see
@@ -483,6 +496,110 @@ int BPF_PROG(unthrottle_cfs_rq_fentry, struct cfs_rq* cfs_rq) {
 SEC("kprobe/unthrottle_cfs_rq")
 int BPF_KPROBE(unthrottle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
     return handle_unthrottle_cfs_rq(cfs_rq);
+}
+
+// Events after which a cgroup's cpuset.cpus.effective, or the set of cgroups,
+// may differ. Each is an fexit, or where fentry cannot attach a kretprobe, so
+// the counter moves only once the change is visible in cgroupfs; mod.rs loads
+// one of the two per function, or neither when the kernel lacks it.
+//
+// - cgroup_mkdir, cgroup_rmdir: a cgroup created or removed (v1 and v2).
+//   mkdir returns after the new directory is visible.
+// - cgroup_subtree_control_write: a controller enabled or disabled for a
+//   cgroup's children, which adds or removes their cpuset files.
+// - cpuset_write_resmask: a write to cpuset.cpus or cpuset.cpus.exclusive
+//   (and cpuset.mems), which can change the effective CPUs of the cgroup and
+//   its descendants.
+// - cpuset_partition_write (6.15+), sched_partition_write (before 6.15):
+//   cpuset.cpus.partition (v2).
+// - cpuset_update_active_cpus: a CPU going online or offline. From 6.10 it
+//   updates the cpusets before returning.
+// - cpuset_hotplug_workfn: before 6.10, the work that cpuset_update_active_cpus
+//   queues, which updates the cpusets.
+
+static __always_inline int cpuset_changed(void) {
+    array_incr(&cpuset_changes, 0);
+    return 0;
+}
+
+SEC("fexit/cgroup_mkdir")
+int BPF_PROG(cgroup_mkdir_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cgroup_mkdir")
+int BPF_KRETPROBE(cgroup_mkdir_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cgroup_rmdir")
+int BPF_PROG(cgroup_rmdir_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cgroup_rmdir")
+int BPF_KRETPROBE(cgroup_rmdir_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cgroup_subtree_control_write")
+int BPF_PROG(cgroup_subtree_control_write_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cgroup_subtree_control_write")
+int BPF_KRETPROBE(cgroup_subtree_control_write_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/sched_partition_write")
+int BPF_PROG(sched_partition_write_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/sched_partition_write")
+int BPF_KRETPROBE(sched_partition_write_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cpuset_write_resmask")
+int BPF_PROG(cpuset_write_resmask_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cpuset_write_resmask")
+int BPF_KRETPROBE(cpuset_write_resmask_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cpuset_partition_write")
+int BPF_PROG(cpuset_partition_write_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cpuset_partition_write")
+int BPF_KRETPROBE(cpuset_partition_write_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cpuset_update_active_cpus")
+int BPF_PROG(cpuset_update_active_cpus_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cpuset_update_active_cpus")
+int BPF_KRETPROBE(cpuset_update_active_cpus_kretprobe) {
+    return cpuset_changed();
+}
+
+SEC("fexit/cpuset_hotplug_workfn")
+int BPF_PROG(cpuset_hotplug_workfn_fexit) {
+    return cpuset_changed();
+}
+
+SEC("kretprobe/cpuset_hotplug_workfn")
+int BPF_KRETPROBE(cpuset_hotplug_workfn_kretprobe) {
+    return cpuset_changed();
 }
 
 char LICENSE[] SEC("license") = "GPL";
