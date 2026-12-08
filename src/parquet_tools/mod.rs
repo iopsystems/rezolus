@@ -657,8 +657,8 @@ mod dendro_command_tests {
 
     /// A child process forked while the copy's write handle is open shares
     /// its lock until it execs, so a reopen by path is refused. The test holds
-    /// a duplicate of the lock to stand in for that child (`share_locks_under`). The copying upgrade re-indexes
-    /// through the handle and is not refused.
+    /// a duplicate of the lock to stand in for that child (`share_locks_under`).
+    /// The copying upgrade re-indexes through the handle and is not refused.
     #[cfg(unix)]
     #[test]
     fn upgrade_copy_reindexes_through_its_handle_while_its_lock_is_shared() {
