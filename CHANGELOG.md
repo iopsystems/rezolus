@@ -41,13 +41,11 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   - the aggregations `topk`, `bottomk`, `quantile`, `count_values`, `group`,
     `stddev` and `stdvar`, where `sum`, `avg`, `min`, `max` and `count` were
     the only ones;
-  - the set operators `and`, `or` and `unless`. In a combined view or a
-    scoped query, a metric that only other recordings hold has no series,
-    so `x{source="b"} or y` answers with `y` when only recording `a` holds
-    `x`. A metric the archive does not hold is still an error;
+  - the set operators `and`, `or` and `unless`, so `x{alias="b"} or y`
+    answers with `y` in a combined view where only recording `a` holds `x`;
   - `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)`
-    of a histogram. `histogram_quantile(q, sum by (le) (rate(h[5m])))` is
-    still refused.
+    of a histogram. `histogram_quantile` over `rate(...)`, or over a `sum`
+    of one, is still refused.
 - **The Cgroups page has a Throttled Periods % plot** for each selected
   cgroup: the share of its CFS bandwidth periods in which it was throttled,
   `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the
@@ -1108,6 +1106,11 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- In a combined view or a scoped query, a selector naming a metric that
+  only other recordings hold now matches no series, where it was an
+  error: `sum(x{alias="b"})` is an empty result when only recording `a`
+  holds `x`. A metric the archive does not hold is still an error.
+  (metriken-query 0.53.0)
 - A chart over more points than it has room for groups them into buckets
   whose width is a whole multiple of the query step, so each bucket holds
   the same number of step points. Before, a 3 s step could get 5 s buckets,
