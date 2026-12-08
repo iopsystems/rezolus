@@ -169,6 +169,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   saturating the 8 it can use read as 12.5% busy. `cpu_cores - cpu_isolated`
   is the number it can use. The dashboards still divide by `cpu_cores`. (#1043)
 
+- **`isolated` label on the per-CPU `cpu_usage` and `cpu_usage_exited_tasks`
+  series on Linux**: `true` for a CPU in `/sys/devices/system/cpu/isolated`,
+  `false` otherwise, updated when the list changes while the `cpu_cores`
+  sampler is enabled. Every per-CPU series gains the label, on hosts with no
+  isolated CPUs too, so a Prometheus scrape sees a new series per CPU after
+  the upgrade, and a vector match of per-CPU `cpu_usage` against another
+  metric's per-CPU series must ignore `isolated`. (#1773)
+
 - **`rezolus status` shows a sampler that degrades while running.**
   `/status` and `/samplers` give each such sampler `runtime_degraded`, a list
   of `{condition, reason}`, and health `degraded`, so `rezolus status` exits 1

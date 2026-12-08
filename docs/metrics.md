@@ -472,11 +472,11 @@ optimizing workloads.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cpu_usage` | The amount of CPU time spent in different CPU states | `state={user,system}`, `id`: the CPU |
+| `cpu_usage` | The amount of CPU time spent in different CPU states | `state={user,system}`, `id`: the CPU, `isolated={true,false}`: whether the CPU is isolated from load balancing (Linux) |
 | `cgroup_cpu_usage` | The amount of CPU time spent in different CPU states on a per-cgroup basis, from tick-sampled `utime`/`stime` (see below) | `state={user,system}`, `name`: the name of the cgroup |
 | `softirq` | The count of softirqs | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
 | `softirq_time` | The time spent in softirq handlers | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
-| `cpu_usage_exited_tasks` | CPU time of tasks that have exited, per CPU the exit ran on; includes the CPU a thread used under its own thread id before it exec'd from outside the group leader | `id` |
+| `cpu_usage_exited_tasks` | CPU time of tasks that have exited, per CPU the exit ran on; includes the CPU a thread used under its own thread id before it exec'd from outside the group leader | `id`, `isolated` |
 | `cgroup_cpu_usage_exited_tasks` | CPU time of a cgroup's tasks that have exited | `name` |
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
@@ -494,6 +494,15 @@ with `nohz_full` (`CONFIG_VIRT_CPU_ACCOUNTING_GEN` alone does not change
 this): each tick goes to the task running when it fires. Summed over a CPU
 the ticks are exact, so `cpu_usage` is as accurate as `/proc/stat`. For one
 cgroup, task or process they can be off when its runs line up with the tick.
+On Linux, `isolated` is `true` for a CPU listed in
+`/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
+otherwise, so `sum(irate(cpu_usage{isolated="false"}[5m]))` is the busy time
+of the CPUs the load balancer uses. The sampler reads the list at startup, and
+`cpu_cores`, which reads it every refresh, relabels the series when it
+changes; with the `cpu_cores` sampler disabled the label keeps its startup
+value. The label is absent when the file cannot be read, and in recordings
+from agents that predate it.
+
 That happens under a CPU quota, whose period is a whole number of ticks and
 whose throttle, for a task that does not block, starts at a tick. It also
 happens for tasks that run in bursts shorter than a few ticks. `cpu.stat`
