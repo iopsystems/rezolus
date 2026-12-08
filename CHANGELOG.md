@@ -41,9 +41,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   - the aggregations `topk`, `bottomk`, `quantile`, `count_values`, `group`,
     `stddev` and `stdvar`, where `sum`, `avg`, `min`, `max` and `count` were
     the only ones;
-  - the set operators `and`, `or` and `unless`. A metric the recording does
-    not hold is read as one with no series, so `x or y` answers with `y`
-    when `x` is absent;
+  - the set operators `and`, `or` and `unless`. In a combined view or a
+    scoped query, a metric that only other recordings hold has no series,
+    so `x{source="b"} or y` answers with `y` when only recording `a` holds
+    `x`. A metric the archive does not hold is still an error;
   - `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)`
     of a histogram. `histogram_quantile(q, sum by (le) (rate(h[5m])))` is
     still refused.
@@ -1109,8 +1110,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 - A chart over more points than it has room for groups them into buckets
   whose width is a whole multiple of the query step, so each bucket holds
-  the same number of step points; a width such as 5 s over a 3 s step
-  alternated between one and two. (metriken-query 0.53.0)
+  the same number of step points. Before, a 3 s step could get 5 s buckets,
+  which held two, two and then one point in turn. (metriken-query 0.53.0)
 - **The packages install `/etc/rezolus/{agent,exporter,hindsight}.toml` as
   files that set nothing, and create empty `agent.d/`, `exporter.d/` and
   `hindsight.d/` beside them.** The fully commented reference configs move
