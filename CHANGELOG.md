@@ -33,12 +33,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 ### Added
 
 - PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
-  query tools accepts the instant-vector functions `abs`, `ceil`, `floor`,
-  `exp`, `ln`, `log2`, `log10`, `sqrt`, `clamp`, `clamp_min`, `clamp_max`,
-  `round`, `sgn`, `timestamp`, `sort`, `sort_desc` and `label_join`, and
-  `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)` of
-  a histogram. `histogram_quantile(q, sum by (le) (rate(h[5m])))` is still
-  refused. (metriken-query 0.53.0)
+  query tools accepts more of the language (metriken-query 0.53.0):
+  - the functions `abs`, `ceil`, `floor`, `exp`, `ln`, `log2`, `log10`,
+    `sqrt`, `clamp`, `clamp_min`, `clamp_max`, `round`, `sgn`, `timestamp`,
+    `sort`, `sort_desc`, `label_join`, `scalar`, `vector`, `absent` and
+    `time`;
+  - the aggregations `topk`, `bottomk`, `quantile`, `count_values`, `group`,
+    `stddev` and `stdvar`, where `sum`, `avg`, `min`, `max` and `count` were
+    the only ones;
+  - the set operators `and`, `or` and `unless`. A metric the recording does
+    not hold is read as one with no series, so `x or y` answers with `y`
+    when `x` is absent;
+  - `histogram_quantile` over `sum`, `sum by (...)` and `sum without (...)`
+    of a histogram. `histogram_quantile(q, sum by (le) (rate(h[5m])))` is
+    still refused.
 - **The Cgroups page has a Throttled Periods % plot** for each selected
   cgroup: the share of its CFS bandwidth periods in which it was throttled,
   `cpu.stat` `nr_throttled` over `nr_periods`. An interval in which the
@@ -1099,6 +1107,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- A chart over more points than it has room for groups them into buckets
+  whose width is a whole multiple of the query step, so each bucket holds
+  the same number of step points; a width such as 5 s over a 3 s step
+  alternated between one and two. (metriken-query 0.53.0)
 - **The packages install `/etc/rezolus/{agent,exporter,hindsight}.toml` as
   files that set nothing, and create empty `agent.d/`, `exporter.d/` and
   `hindsight.d/` beside them.** The fully commented reference configs move

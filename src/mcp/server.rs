@@ -2920,10 +2920,10 @@ mod tests {
         }
     }
 
-    /// A cached reader holds the archive, and dendro
-    /// refuses to open a held archive for writing, so every write tool must
-    /// drop the cached readers first: a query, then add_event, then
-    /// run_checks with annotate, then remove_events, on one server.
+    /// A cached reader holds the archive, and dendro refuses to open a held
+    /// archive for writing, so every write tool must drop the cached readers
+    /// first: a query, then add_event, then run_checks with annotate, then
+    /// remove_events, on one server.
     #[tokio::test]
     async fn a_write_after_a_query_on_the_same_file_succeeds() {
         let dir = tempfile::tempdir().unwrap();
