@@ -234,23 +234,26 @@ const queries = [];
     }
 })(section);
 const individual = queries.filter((q) => q.includes('name=~"__SELECTED_CGROUPS__"'));
-// A query over a value that does not add up across cgroups (a CPU count)
-// takes `max by (name)`, and a group gets no line from it.
-const summed = individual.filter((q) => /sum by \(name\)/.test(q));
-const unsummed = individual.filter((q) => !/sum by \(name\)/.test(q));
+// A query over a value that adds up across cgroups takes `sum by (name)`; one
+// that does not (a CPU count) takes `max by (name)`. A group is folded into
+// one line by either.
+const folded = individual.filter((q) => /\b(sum|max) by \(name\)/.test(q));
+const unfolded = individual.filter((q) => !/\b(sum|max) by \(name\)/.test(q));
+const maxed = individual.filter((q) => /max by \(name\)/.test(q));
 const aggregate = queries.filter((q) => q.includes('name!~"__SELECTED_CGROUPS__"'));
 
 test('every individual query is one query that names each group member by its group', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
     const sel = resolveCgroupSelection([`${VM}/`, '/system.slice/ssh.service'], groups);
-    assert.ok(summed.length > 5);
-    for (const t of summed) {
+    assert.ok(folded.length > 5);
+    assert.deepEqual(unfolded, []);
+    for (const t of folded) {
         const variants = cgroupQueryVariants(t, sel);
         assert.deepEqual(variants.map((v) => v.label), [null], t);
         const out = substituteCgroupPattern(variants[0].query, variants[0].selection);
         assert.ok(out.includes(`name=~"${sel.excluded}"`), out);
         assert.ok(out.includes(`"name", "${VM}/", "name", "${sel.groups[0].pattern}")`), out);
-        assert.equal(out.match(/sum by \(name\)/g).length, t.match(/sum by \(name\)/g).length, out);
+        assert.equal(out.match(/\b(sum|max) by \(name\)/g).length, t.match(/\b(sum|max) by \(name\)/g).length, out);
         assert.doesNotMatch(out, /__SELECTED_CGROUPS__/);
     }
 });
@@ -273,27 +276,32 @@ test('the one-query form matches the fixture the engine test runs', () => {
     assert.deepEqual(queries, fixture.queries);
 });
 
-test('only groups selected: one query, still summed by name', () => {
+test('only groups selected: one query, still folded by name', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
     const sel = resolveCgroupSelection([`${VM}/`], groups);
-    for (const t of summed) {
+    for (const t of folded) {
         const variants = cgroupQueryVariants(t, sel);
         assert.deepEqual(variants.map((v) => v.label), [null]);
-        assert.match(variants[0].query, /sum by \(name\) \(label_replace\(/);
+        assert.match(variants[0].query, /\b(sum|max) by \(name\) \(label_replace\(/);
     }
 });
 
-test('an individual query with no sum by (name) draws the selected names and no group', () => {
+// The Cpuset CPUs card: a group's line is its largest member's CPU count,
+// since summing would count CPUs that members share more than once.
+test('only a group selected on a max by (name) template: one line, the group, by max', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
-    assert.deepEqual(unsummed, ['max by (name) (cgroup_cpuset_cpus{name=~"__SELECTED_CGROUPS__"})']);
-    for (const t of unsummed) {
-        assert.deepEqual(cgroupQueryVariants(t, resolveCgroupSelection([`${VM}/`], groups)), []);
-        const both = resolveCgroupSelection([`${VM}/`, '/system.slice/ssh.service'], groups);
-        assert.deepEqual(cgroupQueryVariants(t, both), [{ query: t, label: null, selection: both }]);
-    }
+    assert.deepEqual(maxed, ['max by (name) (cgroup_cpuset_cpus{name=~"__SELECTED_CGROUPS__"})']);
+    const sel = resolveCgroupSelection([`${VM}/`], groups);
+    assert.equal(sel.leaf, null);
+    const variants = cgroupQueryVariants(maxed[0], sel);
+    assert.equal(variants.length, 1);
+    const out = substituteCgroupPattern(variants[0].query, variants[0].selection);
+    assert.equal(out, 'max by (name) (label_replace(label_replace(cgroup_cpuset_cpus'
+        + `{name=~"${sel.excluded}"}, "cgroup_member", "$1", "name", "(.*)"), `
+        + `"name", "${VM}/", "name", "${sel.groups[0].pattern}"))`);
 });
 
-test('a template with no sum by (name) runs for the selected names only', () => {
+test('a template with neither sum nor max by (name) runs for the selected names only', () => {
     const groups = deriveCgroupGroups(new Set(NAMES));
     const t = 'irate(cgroup_cpu_usage{name=~"__SELECTED_CGROUPS__"}[5m])';
     assert.deepEqual(cgroupQueryVariants(t, resolveCgroupSelection([`${VM}/`], groups)), []);

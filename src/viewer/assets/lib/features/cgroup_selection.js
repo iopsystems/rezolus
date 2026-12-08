@@ -301,10 +301,14 @@ export const resolveCgroupSelection = (keys, groups) => {
     };
 };
 
-const SUM_BY_NAME = /sum\s+by\s*\(\s*name\s*\)\s*\(/g;
+// The aggregations a group's members are folded into: `sum by (name)` for
+// values that add up across cgroups (CPU time, events), `max by (name)` for
+// one that does not (a cpuset's CPU count, where members can share CPUs).
+const BY_NAME = /\b(?:sum|max)\s+by\s*\(\s*name\s*\)\s*\(/g;
 
 // The label a member's own name is copied to before `name` is set to its
-// group's key, so two members of a group stay two series until summed.
+// group's key, so two members of a group stay two series until folded by
+// `sum` or `max`.
 const MEMBER_LABEL = 'cgroup_member';
 
 // The index just past the `)` closing the `(` before `open`, skipping
@@ -338,13 +342,14 @@ const renameGroupMembers = (expr, groups) => groups.reduce(
  * The queries an individual cgroup chart runs for a selection, each with the
  * selection to substitute into it. With groups selected, the template's
  * selector takes every selected name and group (`excluded`), and the
- * argument of each `sum by (name) (...)` has the `name` of each cgroup a
- * group's pattern matches replaced by the group's key (`label_replace`), so
- * the chart's one query draws a line per
+ * argument of each `sum by (name) (...)` or `max by (name) (...)` has the
+ * `name` of each cgroup a group's pattern matches replaced by the group's
+ * key (`label_replace`), so the chart's one query draws a line per
  * individually selected name and one per group. A group's IPC is then
- * sum(instructions) / sum(cycles) over its members. A template with groups
- * but no `sum by (name)` cannot sum a group: it runs for the individually
- * selected names, or not at all. A template without a `name=~` placeholder,
+ * sum(instructions) / sum(cycles) over its members, and its cpuset CPU count
+ * the largest member's. A template with groups but neither aggregation
+ * cannot fold a group: it runs for the individually selected names, or not
+ * at all. A template without a `name=~` placeholder,
  * or a selection with no groups, gives the template alone.
  */
 export const cgroupQueryVariants = (template, selection) => {
@@ -352,12 +357,12 @@ export const cgroupQueryVariants = (template, selection) => {
         || !template.includes('name=~"__SELECTED_CGROUPS__"')) {
         return [{ query: template, label: null, selection }];
     }
-    if (!template.match(SUM_BY_NAME)) {
+    if (!template.match(BY_NAME)) {
         return selection.leaf ? [{ query: template, label: null, selection }] : [];
     }
     let query = '';
     let rest = 0;
-    for (const m of template.matchAll(SUM_BY_NAME)) {
+    for (const m of template.matchAll(BY_NAME)) {
         const open = m.index + m[0].length;
         if (open < rest) continue;
         const close = closingParen(template, open);
