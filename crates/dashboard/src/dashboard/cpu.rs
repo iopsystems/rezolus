@@ -75,7 +75,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
                 Unit::Percentage,
             )
             .percentage_range(),
-            "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / cpu_isolated / 1000000000".to_string(),
+            "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / (cpu_isolated > 0) / 1000000000"
+                .to_string(),
         );
     }
 

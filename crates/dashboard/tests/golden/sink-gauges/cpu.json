@@ -102,7 +102,7 @@
                   "value_label": null
                 }
               },
-              "promql_query": "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / cpu_isolated / 1000000000"
+              "promql_query": "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / (cpu_isolated > 0) / 1000000000"
             }
           ]
         },

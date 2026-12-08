@@ -84,7 +84,7 @@
                   "title": "Busy % (Isolated CPUs)",
                   "id": "busy-pct-isolated",
                   "unit": "percentage",
-                  "query": "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / cpu_isolated / 1000000000",
+                  "query": "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / (cpu_isolated > 0) / 1000000000",
                   "percentage_range": true
                 }
               ]
