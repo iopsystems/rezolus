@@ -415,7 +415,9 @@ mod tests {
     #[test]
     fn the_walker_waits_for_a_new_count_and_the_least_interval() {
         let trigger = std::sync::Arc::new(Trigger::new());
-        let min = Duration::from_millis(300);
+        // Wide enough that the signaller below, which needs about 150 ms, finishes
+        // well inside it on a loaded runner.
+        let min = Duration::from_secs(2);
 
         // The first count is taken at once.
         trigger.signal(7);
