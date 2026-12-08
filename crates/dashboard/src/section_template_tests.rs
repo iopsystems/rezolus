@@ -129,6 +129,30 @@ impl Catalog {
         }
     }
 
+    /// Every series with `key="value"` added.
+    fn with_label(&self, key: &str, value: &str) -> Self {
+        let add = |m: &BTreeMap<String, Vec<Labels>>| {
+            m.iter()
+                .map(|(k, v)| {
+                    let v = v
+                        .iter()
+                        .map(|l| {
+                            let mut l = l.clone();
+                            l.insert(key.to_string(), value.to_string());
+                            l
+                        })
+                        .collect();
+                    (k.clone(), v)
+                })
+                .collect()
+        };
+        Self {
+            counters: add(&self.counters),
+            gauges: add(&self.gauges),
+            histograms: add(&self.histograms),
+        }
+    }
+
     fn rename(&mut self, from: &str, to: &str) {
         for m in [&mut self.counters, &mut self.gauges, &mut self.histograms] {
             if let Some(v) = m.remove(from) {
@@ -283,6 +307,7 @@ fn sink(bench: &Catalog) -> Catalog {
             ("name", "coretemp temp1 native-0"),
             ("kind", "net_rx"),
             ("rail", "vdd"),
+            ("isolated", "false"),
         ]),
         labels(&[
             ("id", "1"),
@@ -297,6 +322,7 @@ fn sink(bench: &Catalog) -> Catalog {
             ("name", "coretemp temp1 native-1"),
             ("kind", "timer"),
             ("rail", "soc"),
+            ("isolated", "true"),
         ]),
     ];
     let mut out = Catalog::default();
@@ -1322,4 +1348,33 @@ fn section_template_matches_the_generator_with_connect_outcomes() {
         assert!(json.contains(query), "{query} missing from {json}");
     }
     assert!(!json.contains(r#""tcp_connect_latency""#), "{json}");
+}
+
+/// The Housekeeping and Isolated CPUs subgroup is drawn only when some CPU is
+/// labelled `isolated="true"`: a host whose CPUs are all `isolated="false"`
+/// would draw a housekeeping plot that repeats Busy %, and a recording made
+/// before the label has neither value.
+#[test]
+fn the_isolation_plots_need_an_isolated_cpu() {
+    const SUBGROUP: &str = "Housekeeping and Isolated CPUs";
+    let t = template();
+    let bench = Catalog::from_json(include_str!("../tests/fixtures/catalogs/bench.json"));
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let with_isolated = sink(&bench);
+    let none_isolated = with_isolated
+        .without_label("isolated")
+        .with_label("isolated", "false");
+    let unlabelled = with_isolated.without_label("isolated");
+    for (name, data, shown) in [
+        ("an isolated CPU", &with_isolated, true),
+        ("no isolated CPU", &none_isolated, false),
+        ("no label", &unlabelled, false),
+    ] {
+        for (renderer, json) in [
+            ("generator", render_generator(data, "/cpu", &ctx)),
+            ("template", render_template(&t, data, "/cpu", &ctx)),
+        ] {
+            assert_eq!(json.contains(SUBGROUP), shown, "{renderer} with {name}");
+        }
+    }
 }

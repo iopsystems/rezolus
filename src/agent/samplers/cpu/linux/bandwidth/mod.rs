@@ -13,6 +13,12 @@
 //! * `cgroup_cpu_bandwidth_periods`
 //! * `cgroup_cpu_bandwidth_throttled_periods`
 //! * `cgroup_cpu_bandwidth_throttled_time`
+//!
+//! And counts the events that can change a cgroup's cpuset (cgroup creation,
+//! v1 rename and removal, the cpuset controller enabled or disabled, cpuset
+//! and partition writes, CPU hotplug), reading cgroupfs after one, on a
+//! thread of its own and at most once per `interval` (default 10s), to
+//! produce `cgroup_cpuset_cpus`; see [`cpuset`].
 
 const NAME: &str = "cpu_bandwidth";
 
@@ -20,6 +26,7 @@ mod bpf {
     include!(concat!(env!("OUT_DIR"), "/cpu_bandwidth.bpf.rs"));
 }
 
+mod cpuset;
 mod stats;
 
 use bpf::*;
@@ -142,6 +149,158 @@ const SET_BANDWIDTH_HOOKS: [(&str, &str, &str); 2] = [
     ),
 ];
 
+/// A cpuset hook, `(function, fexit program, kretprobe program)`.
+type Hook = (&'static str, &'static str, &'static str);
+
+/// The events after which `cgroup_cpuset_cpus` is read again, each with the
+/// functions that can report it: `(label, hooks)`. An event is covered when
+/// the kernel has at least one of its functions; each function present gets
+/// one program, and a missing one gets none. Each function has an
+/// out-of-line symbol to attach to: its address is taken (a kernfs, cftype
+/// or cgroup_subsys callback, or a work function) or it is called from
+/// another file. See the comment above the programs in mod.bpf.c.
+const CPUSET_EVENTS: [(&str, &[Hook]); 6] = [
+    (
+        "cpuset: cgroup creation",
+        &[
+            (
+                "cgroup_mkdir",
+                "cgroup_mkdir_fexit",
+                "cgroup_mkdir_kretprobe",
+            ),
+            // A v1 rename publishes the cgroup under its new path. cgroup v2
+            // has no rename, and the event is covered by cgroup_mkdir alone.
+            (
+                "cgroup1_rename",
+                "cgroup1_rename_fexit",
+                "cgroup1_rename_kretprobe",
+            ),
+        ],
+    ),
+    (
+        "cpuset: cgroup removal",
+        &[
+            (
+                "cgroup_rmdir",
+                "cgroup_rmdir_fexit",
+                "cgroup_rmdir_kretprobe",
+            ),
+            // Before 6.15, removing a partition root gives its CPUs back to
+            // the parent here, in work queued after cgroup_rmdir returns
+            // (from 6.15 cpuset_css_killed does it inside cgroup_rmdir).
+            (
+                "cpuset_css_offline",
+                "cpuset_css_offline_fexit",
+                "cpuset_css_offline_kretprobe",
+            ),
+        ],
+    ),
+    (
+        "cpuset: controller enabled or disabled",
+        &[(
+            "cgroup_subtree_control_write",
+            "cgroup_subtree_control_write_fexit",
+            "cgroup_subtree_control_write_kretprobe",
+        )],
+    ),
+    (
+        "cpuset: cpuset.cpus writes",
+        &[(
+            "cpuset_write_resmask",
+            "cpuset_write_resmask_fexit",
+            "cpuset_write_resmask_kretprobe",
+        )],
+    ),
+    (
+        "cpuset: partition changes",
+        &[
+            (
+                "cpuset_partition_write",
+                "cpuset_partition_write_fexit",
+                "cpuset_partition_write_kretprobe",
+            ),
+            (
+                "sched_partition_write",
+                "sched_partition_write_fexit",
+                "sched_partition_write_kretprobe",
+            ),
+        ],
+    ),
+    (
+        "cpuset: CPU hotplug",
+        &[
+            (
+                "cpuset_update_active_cpus",
+                "cpuset_update_active_cpus_fexit",
+                "cpuset_update_active_cpus_kretprobe",
+            ),
+            (
+                "cpuset_hotplug_workfn",
+                "cpuset_hotplug_workfn_fexit",
+                "cpuset_hotplug_workfn_kretprobe",
+            ),
+        ],
+    ),
+];
+
+/// Which cpuset hook programs to leave unloaded, and which events no function
+/// of this kernel covers.
+#[derive(Debug, Default, PartialEq)]
+struct CpusetPrograms {
+    /// The kretprobe where fentry can attach, else the fexit, and both where
+    /// the kernel lacks the function: an fexit naming a function missing from
+    /// BTF fails to load, and takes the whole skeleton with it.
+    disabled: Vec<&'static str>,
+    /// One `(program, label, reason)` per uncovered event, for
+    /// `unavailable_programs`, so the sampler reads unsupported rather than
+    /// healthy while `cgroup_cpuset_cpus` can go stale. Empty when the host
+    /// has no cpuset hierarchy, where every program is in `disabled`: there
+    /// is nothing to read, so no probe is attached.
+    unavailable: Vec<(&'static str, &'static str, &'static str)>,
+}
+
+fn cpuset_programs(
+    can_fentry: impl Fn(&str) -> bool,
+    has_function: impl Fn(&str) -> bool,
+    has_hierarchy: bool,
+) -> CpusetPrograms {
+    let mut programs = CpusetPrograms::default();
+    for (label, hooks) in CPUSET_EVENTS {
+        // No hierarchy: nothing to read, so no event is worth a probe.
+        if !has_hierarchy {
+            for (_, fexit, kretprobe) in hooks.iter().copied() {
+                programs.disabled.extend([fexit, kretprobe]);
+            }
+            continue;
+        }
+        let mut covered = false;
+        for (function, fexit, kretprobe) in hooks.iter().copied() {
+            if can_fentry(function) {
+                programs.disabled.push(kretprobe);
+                covered = true;
+            } else if has_function(function) {
+                debug!("{NAME}: fentry cannot attach to `{function}`, using a kretprobe");
+                programs.disabled.push(fexit);
+                covered = true;
+            } else {
+                programs.disabled.extend([fexit, kretprobe]);
+            }
+        }
+        if !covered {
+            // Reported through the first function's fexit, taken back out of
+            // `disabled` so it is named once.
+            let fexit = hooks[0].1;
+            programs.disabled.retain(|p| *p != fexit);
+            programs.unavailable.push((
+                fexit,
+                label,
+                "no hook function in this kernel; cgroup_cpuset_cpus can miss these changes",
+            ));
+        }
+    }
+    programs
+}
+
 /// The programs to leave unloaded, given whether the kernel has
 /// `tg_set_bandwidth` and which functions fentry can attach to.
 ///
@@ -184,7 +343,11 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
-    let disabled = disabled_programs(kernel_has_function("tg_set_bandwidth"), kernel_can_fentry);
+    let mut disabled =
+        disabled_programs(kernel_has_function("tg_set_bandwidth"), kernel_can_fentry);
+    let hierarchy = cpuset::find();
+    let cpuset = cpuset_programs(kernel_can_fentry, kernel_has_function, hierarchy.is_some());
+    disabled.extend(cpuset.disabled);
 
     let bpf = BpfBuilder::new(
         &config,
@@ -222,8 +385,19 @@ fn init(config: Arc<Config>) -> SamplerResult {
     )
     .ringbuf_handler("cgroup_info", handle_cgroup_info)
     .ringbuf_handler("bandwidth_info", handle_bandwidth_info)
+    .map_sweep("cpuset_changes", cpuset::sweep)
     .disabled_programs(&disabled)
+    .unavailable_programs(&cpuset.unavailable)
     .build()?;
+
+    // Only once the probes are attached, so a sampler that failed to load
+    // leaves no thread behind.
+    if let Some(hierarchy) = hierarchy {
+        let interval = config
+            .sampler_interval(NAME)
+            .unwrap_or(cpuset::DEFAULT_INTERVAL);
+        cpuset::start(hierarchy, interval);
+    }
 
     Ok(Some(Box::new(bpf)))
 }
@@ -245,6 +419,7 @@ impl SkelExt for ModSkel<'_> {
             "bandwidth_periods" => &self.maps.bandwidth_periods,
             "bandwidth_throttled_periods" => &self.maps.bandwidth_throttled_periods,
             "bandwidth_throttled_time" => &self.maps.bandwidth_throttled_time,
+            "cpuset_changes" => &self.maps.cpuset_changes,
             _ => unimplemented!(),
         }
     }
@@ -299,7 +474,103 @@ impl OpenSkelExt for ModSkel<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{disabled_programs, quota_gauge, QUOTA_UNLIMITED, RUNTIME_INF};
+    use super::{
+        cpuset_programs, disabled_programs, quota_gauge, CpusetPrograms, CPUSET_EVENTS,
+        QUOTA_UNLIMITED, RUNTIME_INF,
+    };
+
+    /// Each cpuset hook function the kernel has loads exactly one program,
+    /// the fexit when fentry can attach; a missing function loads none, and
+    /// an event none of whose functions exists is reported unavailable.
+    #[test]
+    fn each_cpuset_hook_loads_one_program_or_none() {
+        let all: Vec<_> = CPUSET_EVENTS
+            .iter()
+            .flat_map(|(_, hooks)| hooks.iter())
+            .flat_map(|(_, fexit, kretprobe)| [*fexit, *kretprobe])
+            .collect();
+        let loaded = |p: &CpusetPrograms| -> Vec<&str> {
+            all.iter()
+                .copied()
+                .filter(|n| !p.disabled.contains(n) && !p.unavailable.iter().any(|u| u.0 == *n))
+                .collect()
+        };
+        let unavailable =
+            |p: &CpusetPrograms| -> Vec<&str> { p.unavailable.iter().map(|u| u.1).collect() };
+
+        // Kernel 7.2: no cpuset_hotplug_workfn (hotplug is synchronous from
+        // 6.10) and no sched_partition_write (renamed in 6.15).
+        let on_7_2 = |f: &str| f != "cpuset_hotplug_workfn" && f != "sched_partition_write";
+        let p = cpuset_programs(on_7_2, on_7_2, true);
+        assert_eq!(
+            loaded(&p),
+            [
+                "cgroup_mkdir_fexit",
+                "cgroup1_rename_fexit",
+                "cgroup_rmdir_fexit",
+                "cpuset_css_offline_fexit",
+                "cgroup_subtree_control_write_fexit",
+                "cpuset_write_resmask_fexit",
+                "cpuset_partition_write_fexit",
+                "cpuset_update_active_cpus_fexit",
+            ]
+        );
+        assert!(p.unavailable.is_empty());
+
+        // Kernel 6.6: the partition write is sched_partition_write, and
+        // hotplug runs in cpuset_hotplug_workfn.
+        let on_6_6 = |f: &str| f != "cpuset_partition_write";
+        let p = cpuset_programs(on_6_6, on_6_6, true);
+        assert_eq!(
+            loaded(&p),
+            [
+                "cgroup_mkdir_fexit",
+                "cgroup1_rename_fexit",
+                "cgroup_rmdir_fexit",
+                "cpuset_css_offline_fexit",
+                "cgroup_subtree_control_write_fexit",
+                "cpuset_write_resmask_fexit",
+                "sched_partition_write_fexit",
+                "cpuset_update_active_cpus_fexit",
+                "cpuset_hotplug_workfn_fexit",
+            ]
+        );
+        assert!(p.unavailable.is_empty());
+
+        // No BTF, and kallsyms lists only the cgroup core functions: the
+        // events no function covers are reported, not left to read healthy.
+        let p = cpuset_programs(|_| false, |f| f.starts_with("cgroup_"), true);
+        assert_eq!(
+            loaded(&p),
+            [
+                "cgroup_mkdir_kretprobe",
+                "cgroup_rmdir_kretprobe",
+                "cgroup_subtree_control_write_kretprobe",
+            ]
+        );
+        assert_eq!(
+            unavailable(&p),
+            [
+                "cpuset: cpuset.cpus writes",
+                "cpuset: partition changes",
+                "cpuset: CPU hotplug",
+            ]
+        );
+
+        // A kernel without cgroup1_rename (cgroup v2 has no rename):
+        // creation is still covered by cgroup_mkdir, so nothing is reported.
+        let no_rename = |f: &str| on_6_6(f) && f != "cgroup1_rename";
+        let p = cpuset_programs(no_rename, no_rename, true);
+        assert!(!loaded(&p).contains(&"cgroup1_rename_fexit"));
+        assert!(loaded(&p).contains(&"cgroup_mkdir_fexit"));
+        assert!(p.unavailable.is_empty());
+
+        // No cpuset hierarchy, on a kernel that has every hook: nothing
+        // loads and nothing is reported.
+        let p = cpuset_programs(on_7_2, on_7_2, false);
+        assert!(loaded(&p).is_empty());
+        assert!(p.unavailable.is_empty());
+    }
 
     /// The programs not in `disabled`, after checking that every name in it
     /// is a program of this skeleton.

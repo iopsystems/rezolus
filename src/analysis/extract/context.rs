@@ -158,6 +158,7 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cgroup_cpu_tlb_flush", "cpu_tlb_flush"),
     ("cgroup_cpu_usage", "cpu_usage"),
     ("cgroup_cpu_usage_exited_tasks", "cpu_usage"),
+    ("cgroup_cpuset_cpus", "cpu_bandwidth"),
     ("cgroup_ext4_op_time", "ext4_ops"),
     ("cgroup_ext4_ops", "ext4_ops"),
     ("cgroup_memory_events", "memory_cgroup"),

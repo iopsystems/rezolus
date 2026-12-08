@@ -59,6 +59,39 @@
           ]
         },
         {
+          "when": {
+            "has_label": {
+              "metric": "cpu_usage",
+              "label": "isolated",
+              "value": "true"
+            }
+          },
+          "then": [
+            {
+              "name": "Housekeeping and Isolated CPUs",
+              "description": "Busy time over the online CPUs the scheduler balances load across, and over the online CPUs isolated from load balancing (isolcpus). Each plot counts only its own CPUs' time.",
+              "plots": [
+                {
+                  "kind": "counter",
+                  "title": "Busy % (Housekeeping CPUs)",
+                  "id": "busy-pct-housekeeping",
+                  "unit": "percentage",
+                  "query": "sum(irate(cpu_usage{isolated=\"false\"}[5m])) / (cpu_cores - cpu_isolated) / 1000000000",
+                  "percentage_range": true
+                },
+                {
+                  "kind": "counter",
+                  "title": "Busy % (Isolated CPUs)",
+                  "id": "busy-pct-isolated",
+                  "unit": "percentage",
+                  "query": "sum(irate(cpu_usage{isolated=\"true\"}[5m])) / (cpu_isolated > 0) / 1000000000",
+                  "percentage_range": true
+                }
+              ]
+            }
+          ]
+        },
+        {
           "name": "CPU Time by State",
           "description": "Kernel vs. user-space CPU time, aggregate and per-core.",
           "plots": [

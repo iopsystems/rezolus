@@ -11,11 +11,7 @@ mod stats;
 
 use stats::*;
 
-/// The kernel's list of CPUs isolated from scheduler load balancing: those
-/// named by `isolcpus=` with the `domain` flag (the default). The load balancer
-/// places no work there. The kernel removes them from init's affinity mask at
-/// boot, but a task's mask can include them again, so `nproc` can count them.
-const ISOLATED: &str = "/sys/devices/system/cpu/isolated";
+use super::usage::isolation::{self, ISOLATED};
 
 fn init(config: Arc<Config>) -> SamplerResult {
     if !config.enabled(NAME) {
@@ -53,20 +49,22 @@ async fn read_list(file: &Mutex<File>) -> std::io::Result<String> {
 }
 
 /// The number of online CPUs, and of online CPUs that are also isolated, from
-/// the two sysfs lists. `None` when either list does not parse. An isolated CPU
-/// that is offline is not counted, so `cpu_cores - cpu_isolated` is the number
-/// of online CPUs the load balancer uses.
-fn counts(online: &str, isolated: Option<&str>) -> Option<(usize, Option<usize>)> {
+/// the two sysfs lists, with the isolated list itself. `None` when either list
+/// does not parse. An isolated CPU that is offline is not counted, so
+/// `cpu_cores - cpu_isolated` is the number of online CPUs the load balancer
+/// uses.
+type Counts = (usize, Option<(usize, Vec<usize>)>);
+
+fn counts(online: &str, isolated: Option<&str>) -> Option<Counts> {
     let online = parse_cpu_list(online)?;
     let isolated = match isolated {
         Some(list) => {
             let isolated = parse_cpu_list(list)?;
-            Some(
-                isolated
-                    .iter()
-                    .filter(|c| online.binary_search(c).is_ok())
-                    .count(),
-            )
+            let count = isolated
+                .iter()
+                .filter(|c| online.binary_search(c).is_ok())
+                .count();
+            Some((count, isolated))
         }
         None => None,
     };
@@ -100,8 +98,10 @@ impl Sampler for Cores {
         };
 
         CPU_CORES.set(online as _);
-        if let Some(isolated) = isolated {
-            CPU_ISOLATED.set(isolated as _);
+        if let Some((count, list)) = isolated {
+            CPU_ISOLATED.set(count as _);
+            // Relabels `cpu_usage` only when the list changed.
+            isolation::apply(&list);
         }
         guard.finish();
     }
@@ -114,14 +114,22 @@ mod tests {
     #[test]
     fn isolated_cpus_are_counted_only_while_online() {
         // isolcpus=domain,0-23,28-55,60-63 on 64 CPUs: 8 left to the balancer.
+        let count = |online: &str, isolated: Option<&str>| {
+            counts(online, isolated).map(|(n, i)| (n, i.map(|i| i.0)))
+        };
         assert_eq!(
-            counts("0-63\n", Some("0-23,28-55,60-63\n")),
+            count("0-63\n", Some("0-23,28-55,60-63\n")),
             Some((64, Some(56)))
         );
         // No isolcpus: the file holds an empty line.
-        assert_eq!(counts("0-31\n", Some("\n")), Some((32, Some(0))));
-        // CPUs 4-7 taken offline: online `0-3,8-15`, isolated `4-11`.
-        assert_eq!(counts("0-3,8-15\n", Some("4-11\n")), Some((12, Some(4))));
+        assert_eq!(count("0-31\n", Some("\n")), Some((32, Some(0))));
+        // CPUs 4-7 taken offline: online `0-3,8-15`, isolated `4-11`. The
+        // list is passed on whole, offline CPUs included, for the label.
+        assert_eq!(count("0-3,8-15\n", Some("4-11\n")), Some((12, Some(4))));
+        assert_eq!(
+            counts("0-3,8-15\n", Some("4-11\n")).unwrap().1.unwrap().1,
+            (4..=11).collect::<Vec<_>>()
+        );
         // No `isolated` file.
         assert_eq!(counts("0-7\n", None), Some((8, None)));
         // Either list unparseable: nothing is set.

@@ -169,6 +169,32 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   saturating the 8 it can use read as 12.5% busy. `cpu_cores - cpu_isolated`
   is the number it can use. The dashboards still divide by `cpu_cores`. (#1043)
 
+- **`cgroup_cpuset_cpus`, from the `cpu_bandwidth` sampler on Linux: the
+  number of CPUs in each cgroup's `cpuset.cpus.effective`** (cgroup v1:
+  `cpuset.effective_cpus`), labelled `name`, `path` and `id` (on cgroup v2,
+  as `cgroup_memory_usage` is), and plotted as Cpuset CPUs beside CPU Quota
+  (Cores) for the selected cgroups in the Cgroups section. BPF probes count
+  cgroup creation, rename (v1) and removal, the cpuset controller enabled or
+  disabled, cpuset and partition writes and CPU hotplug, and the sampler
+  reads the cpuset files after its first refresh and after such an event, on
+  a thread of its own and at most once per its `interval` (default 10s), not
+  on every refresh. Up to 4096 cgroups are published. (#1773)
+
+- **`isolated` label on the per-CPU `cpu_usage` and `cpu_usage_exited_tasks`
+  series on Linux**: `true` for a CPU in `/sys/devices/system/cpu/isolated`,
+  `false` otherwise, updated when the list changes while the `cpu_cores`
+  sampler is enabled. Every per-CPU series gains the label, on hosts with no
+  isolated CPUs too, so a Prometheus scrape sees a new series per CPU after
+  the upgrade, and a vector match of per-CPU `cpu_usage` against another
+  metric's per-CPU series must ignore `isolated`. (#1773)
+
+- **The CPU section plots busy % over the housekeeping CPUs and over the
+  isolated CPUs** when some CPU is isolated: `cpu_usage{isolated="false"}`
+  over `cpu_cores - cpu_isolated`, and `cpu_usage{isolated="true"}` over
+  `cpu_isolated` (no points while no isolated CPU is online). Busy % keeps
+  `cpu_cores` as its denominator. A recording without the `isolated` label
+  does not show the new plots. (#1773)
+
 - **`rezolus status` shows a sampler that degrades while running.**
   `/status` and `/samplers` give each such sampler `runtime_degraded`, a list
   of `{condition, reason}`, and health `degraded`, so `rezolus status` exits 1

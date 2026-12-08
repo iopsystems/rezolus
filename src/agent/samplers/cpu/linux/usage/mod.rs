@@ -32,6 +32,7 @@ use crate::agent::*;
 
 use std::sync::Arc;
 
+pub(super) mod isolation;
 mod process_table;
 mod stats;
 
@@ -464,6 +465,15 @@ fn handle_task_exit(data: &[u8]) -> i32 {
 fn init(config: Arc<Config>) -> SamplerResult {
     if !config.enabled(NAME) {
         return Ok(None);
+    }
+
+    // Before the first snapshot, so the per-CPU series carry `isolated` from
+    // the start. A file that is missing or does not parse labels nothing.
+    if let Some(isolated) = std::fs::read_to_string(isolation::ISOLATED)
+        .ok()
+        .and_then(|list| crate::agent::pmu::parse_cpu_list(&list))
+    {
+        isolation::enable(isolated);
     }
 
     // order must match the offsets in mod.bpf.c

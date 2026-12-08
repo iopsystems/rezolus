@@ -208,6 +208,27 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+| `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective` (cgroup v1: `cpuset.effective_cpus`): the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under the cpuset hierarchy's root, `id`: its directory's inode, which on cgroup v2 is its cgroup id |
+
+`cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled,
+except the root. The root's effective CPUs are the online CPUs less any given
+to partition roots below it (cgroup v2 `cpuset.cpus.partition`), so they can
+be fewer than `cpu_cores`. The sampler reads the cpuset files after its first
+refresh, and again only after an event that can change them: a cgroup
+created, renamed (cgroup v1) or removed, the cpuset controller enabled or
+disabled in `cgroup.subtree_control`, a write to `cpuset.cpus`,
+`cpuset.cpus.exclusive` or `cpuset.cpus.partition`, or a CPU going online or
+offline, each counted by a BPF probe. The read runs on a thread of its own, at
+most once per the sampler's `interval` (default 10s), and its values appear in
+the first snapshot taken after it finishes. On a host that creates and removes
+cgroups continuously a change can therefore show up one interval late. When
+the kernel has no probe point for one of these events, `rezolus status`
+reports the sampler unsupported, naming the event, and changes of that kind
+are not seen until another event. Up to 4096 cgroups are published; past that
+the rest are left out, with one warning, until a removed cgroup frees a slot.
+On cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does
+not account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU
+time on those CPUs.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from
@@ -245,7 +266,10 @@ no isolated CPUs, absent if the agent cannot open
 `/sys/devices/system/cpu/isolated`, and absent on macOS. It does not account
 for a cgroup's `cpuset.cpus.effective` or CPU quota. CPUs in a cpuset isolated
 partition are not counted; cgroup v2 lists those in the root cgroup's
-`cpuset.cpus.isolated`. The dashboards still divide by `cpu_cores`.
+`cpuset.cpus.isolated`. The dashboards still divide by `cpu_cores`; when some
+CPU is isolated the CPU section adds busy % over the housekeeping CPUs
+(`cpu_usage{isolated="false"}` over `cpu_cores - cpu_isolated`) and over the
+isolated ones.
 
 On macOS there is no `cpu_cores` sampler; the `cpu_usage` sampler sets
 `cpu_cores`.
@@ -472,14 +496,23 @@ optimizing workloads.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cpu_usage` | The amount of CPU time spent in different CPU states | `state={user,system}`, `id`: the CPU |
+| `cpu_usage` | The amount of CPU time spent in different CPU states | `state={user,system}`, `id`: the CPU, `isolated={true,false}`: whether the CPU is isolated from load balancing (Linux) |
 | `cgroup_cpu_usage` | The amount of CPU time spent in different CPU states on a per-cgroup basis, from tick-sampled `utime`/`stime` (see below) | `state={user,system}`, `name`: the name of the cgroup |
 | `softirq` | The count of softirqs | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
 | `softirq_time` | The time spent in softirq handlers | `kind={hi,timer,net_tx,net_rx,block,irq_poll,tasklet,sched,hrtimer,rcu}` |
-| `cpu_usage_exited_tasks` | CPU time of tasks that have exited, per CPU the exit ran on; includes the CPU a thread used under its own thread id before it exec'd from outside the group leader | `id` |
+| `cpu_usage_exited_tasks` | CPU time of tasks that have exited, per CPU the exit ran on; includes the CPU a thread used under its own thread id before it exec'd from outside the group leader | `id`, `isolated` |
 | `cgroup_cpu_usage_exited_tasks` | CPU time of a cgroup's tasks that have exited | `name` |
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
+
+On Linux, `isolated` is `true` for a CPU listed in
+`/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
+otherwise, so `sum(irate(cpu_usage{isolated="false"}[5m]))` is the busy time
+of the CPUs the load balancer uses. The sampler reads the list at startup, and
+`cpu_cores`, which reads it every refresh, relabels the series when it
+changes; with the `cpu_cores` sampler disabled the label keeps its startup
+value. The label is absent when the file cannot be read, and in recordings
+from agents that predate it.
 
 On Linux, `user` is each task's `utime`, which includes niced and guest
 time, and `system` is its `stime`. Idle and steal time are not recorded.

@@ -11,8 +11,9 @@ pub struct Sampler {
     #[serde(default)]
     gpu_perf_level: Option<String>,
     /// Read interval for samplers that poll a slow, expensive source on their
-    /// own cadence rather than on the scrape/TTL sample cycle (currently
-    /// `drivehealth` and `memory_cgroup`). A humantime string (e.g. `"60s"`).
+    /// own cadence rather than on the scrape/TTL sample cycle (the samplers
+    /// listed at `Config::sampler_interval`). A humantime string (e.g.
+    /// `"60s"`).
     /// `None` means use the sampler's built-in default.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[serde(default)]
