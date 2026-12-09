@@ -61,6 +61,10 @@ fn main() {
         std::process::exit(101);
     }));
 
+    // rustls 0.23.48 deprecates the ring provider because it has no
+    // post-quantum key exchange. It is still supported in 0.23; moving to
+    // another provider is a separate change.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("failed to install rustls ring crypto provider");

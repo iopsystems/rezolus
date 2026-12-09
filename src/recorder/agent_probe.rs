@@ -534,6 +534,7 @@ mod tests {
     }
 
     fn client() -> Client {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         Client::builder().http1_only().build().unwrap()
     }
