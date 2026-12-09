@@ -510,6 +510,7 @@ mod stream_tests {
         // `main` installs this; a test binary never runs `main`. A second
         // install returns `Err` rather than panicking, so ignoring the result
         // is what makes this safe to call from any test that needs a client.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder().http1_only().build().unwrap();
         let base = reqwest::Url::parse(&format!("http://{addr}")).unwrap();
@@ -579,6 +580,7 @@ mod stream_tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app(state)).await;
         });
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder().http1_only().build().unwrap();
         let base = reqwest::Url::parse(&format!("http://{addr}")).unwrap();
@@ -985,6 +987,7 @@ mod stream_tests {
     }
 
     fn test_client() -> reqwest::Client {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder().http1_only().build().unwrap()
     }

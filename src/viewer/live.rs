@@ -623,6 +623,7 @@ mod tests {
     /// are built.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_live_view_renders_the_agents_section_template() {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let url = crate::agent::exposition::http::serve_for_test().await;
         let client = Client::builder().http1_only().build().unwrap();
@@ -688,6 +689,7 @@ mod tests {
     /// the built-in sections from the agent's template.
     #[test]
     fn view_of_a_live_agent_renders_the_agents_section_template() {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -733,6 +735,7 @@ mod tests {
     /// `connect_agent` builds renders from the agent's template.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connecting_to_a_live_agent_renders_the_agents_section_template() {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let url = crate::agent::exposition::http::serve_for_test().await;
         let state = Arc::new(super::super::state::AppState::new(

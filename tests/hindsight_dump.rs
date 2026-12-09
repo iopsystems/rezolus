@@ -277,6 +277,7 @@ fn serve_stream(
 fn http_client() -> reqwest::blocking::Client {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     reqwest::blocking::Client::builder()
