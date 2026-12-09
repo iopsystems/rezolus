@@ -122,6 +122,19 @@ fixtures when they run. Regenerate one, only when the converter changes, with
 after removing the old file. Two conversions of one input are not
 byte-identical, so no test pins these files' bytes.
 
+## `raw/duplicate-names-v1.raw`, `raw/duplicate-names-v2.raw`
+
+Raw msgpack captures (V1 and V2 snapshots, six one second apart) in which
+one snapshot carries several metrics under one name: per-CPU counters, two
+counters without `metric` metadata, a third entry with one's name, kind and
+metadata and a different value, a gauge named like a counter, two
+`""`-named external metrics, and two histograms. Built by `capture` in
+`tests/convert_duplicate_names.rs`, whose tests convert them with
+`recording convert` and pin the series names, labels and values.
+Regenerate, only when the capture is meant to change, with
+
+    REZOLUS_BLESS=1 cargo test --test convert_duplicate_names fixtures_match_the_generator
+
 ## `released/`
 
 Pairs of a `.rez` and a `.dendro` that a released rezolus wrote (5.29.2 on
