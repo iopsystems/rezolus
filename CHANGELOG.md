@@ -408,6 +408,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
+  alphas through alpha.201 installed no tracing subscriber for `recording`,
+  so a dependency's warning was discarded: `recording convert` dropped a
+  repeated entry of a V1/V2 snapshot without a message. Warnings and errors
+  now go to stderr at a fixed level: there is no `-v` flag, INFO lines stay
+  off, and `RUST_LOG` is not read. (#1813)
 - **`cpu_bandwidth` reports `cpu.max` changes on kernel 6.17 and later, and
   reads healthy there.** From 6.17 the kernel applies a `cpu.max` write in
   `tg_set_bandwidth`, and `tg_set_cfs_bandwidth`, the function the sampler

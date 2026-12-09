@@ -9,8 +9,8 @@
 //! first under the name and a later one under `<name>#<n>`, with the name
 //! added as `metric` metadata unless the entry has one. An entry with the
 //! same name, kind and metadata as an earlier one in its snapshot is
-//! dropped and the earlier one kept; `recording convert` prints no warning
-//! for it.
+//! dropped and the earlier one kept, with a warning on stderr (once per
+//! sampler).
 //!
 //! Before 0.15 (rezolus 6.0.0-alpha.195, on metriken-storage 0.14.2) most of
 //! these shapes did not convert. Each one alone, except a counter and a
@@ -491,4 +491,26 @@ fn a_v1_capture_with_duplicate_names_converts_each_distinct_entry_to_its_own_ser
 #[test]
 fn a_v2_capture_with_duplicate_names_converts_each_distinct_entry_to_its_own_series() {
     converts_each_distinct_entry_to_its_own_series(2);
+}
+
+/// A repeated entry is dropped; the library says so with a `tracing::warn!`,
+/// which reaches stderr only when `recording` installs a subscriber.
+#[test]
+fn convert_warns_on_stderr_about_the_dropped_duplicate_entry() {
+    for version in [1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new(bin())
+            .args(["recording", "convert"])
+            .arg(fixture(version))
+            .arg("-o")
+            .arg(dir.path().join("out.dendro"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("WARN") && stderr.contains("repeats the entry \"requests\""),
+            "V{version}: stderr: {stderr}"
+        );
+    }
 }
