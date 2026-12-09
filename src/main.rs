@@ -151,7 +151,13 @@ fn main() {
         Some(("recording", args)) => {
             use clap::FromArgMatches;
             let cmd = parquet_tools::Recording::from_arg_matches(args).unwrap_or_else(|e| e.exit());
-            std::process::exit(recording_host().run(cmd));
+            // WARN, not the INFO default of the other modes: these are file
+            // tools, and a dependency's INFO lines would be new stderr noise.
+            // `std::process::exit` skips drops, so the drain goes first.
+            let drain = common::configure_logging(tracing::Level::WARN);
+            let code = recording_host().run(cmd);
+            drop(drain);
+            std::process::exit(code);
         }
         Some(("record", args)) => {
             // A usage error here is the user's typo, not a bug: `expect` sent
