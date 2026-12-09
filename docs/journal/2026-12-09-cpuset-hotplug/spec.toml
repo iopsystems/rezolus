@@ -1,0 +1,48 @@
+# cgroup_cpuset_cpus and isolated label across CPU 1 hotplug.
+#   systemslab submit spec.toml --context "$CTX" -p ARM=x86 -p HOSTTAG=ec2-c7i-large -p DEBFILE=...
+name = "cpuset-hotplug-{ARM}"
+
+[params]
+ARM = "x86"
+HOSTTAG = "ec2-c7i-large"
+DEBFILE = "debian_trixie_x86_rezolus_6.0.0-alpha.201-0_amd64.deb"
+
+[[jobs]]
+name = "hotplug"
+tags = ["{HOSTTAG}"]
+
+[[jobs.steps]]
+uses = "systemslab/download-artifact"
+label = "fetch the procedure"
+name = "hotplug-run-v1.sh"  # run.sh, uploaded to the context under this name
+path = "hotplug-run-v1.sh"
+
+[[jobs.steps]]
+uses = "systemslab/shell"
+label = "run the procedure on {ARM}"
+run = '''
+set +e
+export HOME=${HOME:-/tmp}
+if [ "$(id -u)" = 0 ]; then SU=""; else SU="sudo -n"; fi
+mkdir -p out
+echo 1 > out/status
+echo "-- start {ARM} $(date -u +%FT%TZ) as $(id -un)"
+{
+  $SU timeout --kill-after=60 1500 bash ./hotplug-run-v1.sh "$PWD/out" "{DEBFILE}"
+  echo $? > out/status
+} 2>&1 | tee out/work.log
+$SU chown -R "$(id -u):$(id -g)" out
+echo "-- end {ARM} $(date -u +%FT%TZ) status $(cat out/status)"
+tar czf out-{ARM}.tgz out
+exit 0
+'''
+
+[[jobs.steps]]
+uses = "systemslab/upload-artifact"
+label = "upload results"
+path = "out-{ARM}.tgz"
+
+[[jobs.steps]]
+uses = "systemslab/shell"
+label = "re-raise the procedure's status"
+run = 'rc=$(cat out/status); echo "procedure exited $rc"; exit "$rc"'
