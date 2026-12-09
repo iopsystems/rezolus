@@ -196,7 +196,7 @@ pub(crate) fn add_events_selected(
     // Resolved on the input first, so a selector that names nothing is
     // refused before anything is written.
     one_target(path, selector, program)?;
-    let edit = super::legacy::edit_target(path, output, program)?;
+    let mut edit = super::legacy::edit_target(path, output, program)?;
     let target_path = edit.path().to_path_buf();
     let (target, total) = one_target(&target_path, selector, program)?;
     // The same append the writer applies, run here first so the counts
@@ -216,7 +216,8 @@ pub(crate) fn add_events_selected(
         report: super::annotate::ReportSink::capture(),
     };
     drop(target.reader);
-    super::annotate::annotate_archive_as(&target_path, edit.shown(), &annotation)?;
+    let handle = edit.take_handle();
+    super::annotate::annotate_archive_as(&target_path, edit.shown(), &annotation, handle)?;
     let note = edit.note();
     edit.commit()?;
     Ok(WriteReport {
@@ -292,7 +293,7 @@ pub(crate) fn remove_events_selected(
             .into());
     }
     one_target(path, selector, program)?;
-    let edit = super::legacy::edit_target(path, output, program)?;
+    let mut edit = super::legacy::edit_target(path, output, program)?;
     let target_path = edit.path().to_path_buf();
     let (target, total) = one_target(&target_path, selector, program)?;
     // The recording's events as a reader shows them: every source's, as one
@@ -319,7 +320,8 @@ pub(crate) fn remove_events_selected(
         report: super::annotate::ReportSink::capture(),
     };
     drop(target.reader);
-    super::annotate::annotate_archive_as(&target_path, edit.shown(), &annotation)?;
+    let handle = edit.take_handle();
+    super::annotate::annotate_archive_as(&target_path, edit.shown(), &annotation, handle)?;
     let note = edit.note();
     edit.commit()?;
     Ok(RemoveReport {
@@ -1083,7 +1085,7 @@ mod tests {
             systeminfo: None,
             report: super::super::annotate::ReportSink::capture(),
         };
-        super::super::annotate::annotate_archive_as(&path, &path, &annotation).unwrap();
+        super::super::annotate::annotate_archive_as(&path, &path, &annotation, None).unwrap();
 
         let any = crate::parquet_tools::select::RecordingSelector::default();
         let event =
@@ -1110,5 +1112,101 @@ mod tests {
         );
         super::super::check::annotate_events(&path, None, run.per_recording_events, "rezolus")
             .unwrap();
+    }
+
+    /// An `-o` edit writes through the handle the copy returned. A child's
+    /// shared copy of the staged file's lock (stood in for by
+    /// `share_locks_under`) refuses a reopen of the staged path, so each
+    /// entry point below fails with `InUse` if it drops the handle and
+    /// reopens: `add_events_selected` (the MCP `add_event` tool),
+    /// `remove_events_selected` (the MCP `remove_events` tool), `recording
+    /// annotate -o`, and `check::annotate_events` (`recording check
+    /// --annotate -o` and the MCP `run_checks` tool).
+    #[cfg(unix)]
+    #[test]
+    fn an_output_edit_writes_through_the_copys_handle() {
+        use ::rez::fixtures::{counter, map, snap_counters, write_dendro, Finish, Source, ANCHOR};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.dendro");
+        let source = Source {
+            labels: map(&[("source", "rezolus")]),
+            metadata: map(&[("producer_epoch", "E")]),
+            rows: (0..6u64)
+                .map(|i| {
+                    let ts = ANCHOR + i * 1_000_000_000;
+                    let w = Some(::rez::window::Window::new(ts - 50_000_000, ts));
+                    (snap_counters(ts, vec![counter("ops", "s", i * 10, w)]), ts)
+                })
+                .collect(),
+        };
+        write_dendro(&path, &[source], None, Finish::Finalized);
+
+        let share = |dir: &Path| {
+            let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let slot = held.clone();
+            let dir = dir.to_path_buf();
+            crate::dendro_copy::AFTER_COPY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    *slot.borrow_mut() = crate::dendro_copy::share_locks_under(&dir);
+                }))
+            });
+            held
+        };
+        let event = || parse_inline_event(&format!("time={},id=E1,description=x", ANCHOR + 1));
+
+        let any = crate::parquet_tools::select::RecordingSelector::default();
+        let out = dir.path().join("events.dendro");
+        let held = share(dir.path());
+        add_events_selected(&path, Some(&out), &any, vec![event().unwrap()], "rezolus").unwrap();
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
+        drop(held);
+        assert!(out.exists());
+
+        let out = dir.path().join("removed.dendro");
+        let held = share(dir.path());
+        let filter = RemoveFilter {
+            ids: vec!["E1".to_string()],
+            ..Default::default()
+        };
+        remove_events_selected(&path, Some(&out), &any, &filter, "rezolus").unwrap();
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
+        drop(held);
+        assert!(out.exists());
+
+        let out = dir.path().join("kpis.dendro");
+        let queries = dir.path().join("q.json");
+        std::fs::write(&queries, r#"{"service_name": "t", "kpis": []}"#).unwrap();
+        let held = share(dir.path());
+        let crate::parquet_tools::Recording::Annotate(args) =
+            crate::parquet_tools::test_support::parse([
+                "rezolus".to_string(),
+                "annotate".to_string(),
+                path.display().to_string(),
+                "--queries".to_string(),
+                queries.display().to_string(),
+                "-o".to_string(),
+                out.display().to_string(),
+            ])
+        else {
+            panic!("annotate parses as Annotate");
+        };
+        super::super::annotate::run_inner(&crate::parquet_tools::test_support::host(), &args)
+            .unwrap();
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
+        drop(held);
+        assert!(out.exists());
+
+        let out = dir.path().join("checks.dendro");
+        let held = share(dir.path());
+        super::super::check::annotate_events(
+            &path,
+            Some(&out),
+            vec![vec![event().unwrap()]],
+            "rezolus",
+        )
+        .unwrap();
+        assert!(!held.borrow().is_empty(), "the hook held the copy's lock");
+        drop(held);
+        assert!(out.exists());
     }
 }

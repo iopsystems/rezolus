@@ -840,7 +840,7 @@ pub(crate) fn annotate_events(
     per_recording: Vec<Vec<Event>>,
     program: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let edit = super::legacy::edit_target(path, output, program)?;
+    let mut edit = super::legacy::edit_target(path, output, program)?;
     let annotation = super::annotate::RezAnnotation {
         program,
         ext_json: None,
@@ -851,7 +851,8 @@ pub(crate) fn annotate_events(
         systeminfo: None,
         report: super::annotate::ReportSink::capture(),
     };
-    super::annotate::annotate_archive_as(edit.path(), edit.shown(), &annotation)?;
+    let handle = edit.take_handle();
+    super::annotate::annotate_archive_as(edit.path(), edit.shown(), &annotation, handle)?;
     let line = annotation
         .report
         .captured()

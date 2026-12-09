@@ -166,10 +166,20 @@ pub(crate) fn dendro_beside(input: &Path) -> PathBuf {
 pub(crate) struct EditTarget {
     path: PathBuf,
     note: Option<String>,
+    /// The write handle the copy into the staged file returned, still open.
+    /// Declared before `staged` so it closes before the staging directory is
+    /// removed.
+    handle: Option<dendro::archive::ArchiveMut>,
     staged: Option<(tempfile::TempDir, PathBuf)>,
 }
 
 impl EditTarget {
+    /// The staged copy's write handle, for the edit to write through; none
+    /// for an in-place edit, which opens the archive itself. Taken once.
+    pub(crate) fn take_handle(&mut self) -> Option<dendro::archive::ArchiveMut> {
+        self.handle.take()
+    }
+
     /// The archive to edit.
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -189,8 +199,10 @@ impl EditTarget {
     }
 
     /// Move a staged edit to its output ([`publish`]), which must still not
-    /// exist.
-    pub(crate) fn commit(self) -> Result<(), Box<dyn std::error::Error>> {
+    /// exist. A handle not taken is closed first, so the staged file is
+    /// complete when it is linked.
+    pub(crate) fn commit(mut self) -> Result<(), Box<dyn std::error::Error>> {
+        drop(self.handle.take());
         if let Some((dir, output)) = self.staged {
             publish(&self.path, &output)?;
             drop(dir);
@@ -294,13 +306,19 @@ pub(crate) fn edit_target(
             path: input.to_path_buf(),
             note: None,
             staged: None,
+            handle: None,
         }),
         (Container::Dendro, Some(output)) => {
             check_new_dendro(output)?;
             let (dir, staged) = stage_beside(output)?;
             let src = dendro::archive::Archive::open(input)?;
-            crate::dendro_copy::copy(&src, &staged, &dendro::rewrite::CopySpec::everything())?;
+            let (handle, _) = crate::dendro_copy::copy_open(
+                &src,
+                &staged,
+                &dendro::rewrite::CopySpec::everything(),
+            )?;
             Ok(EditTarget {
+                handle: Some(handle),
                 path: staged,
                 note: Some(format!(
                     "copied {} to {}",

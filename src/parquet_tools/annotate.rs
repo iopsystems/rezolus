@@ -15,7 +15,7 @@ pub(super) fn run(host: &super::Host, args: &super::cli::AnnotateArgs) -> i32 {
     }
 }
 
-fn run_inner(host: &super::Host, args: &super::cli::AnnotateArgs) -> Result<(), String> {
+pub(super) fn run_inner(host: &super::Host, args: &super::cli::AnnotateArgs) -> Result<(), String> {
     let path = &args.file;
     let output = args.output.as_deref();
 
@@ -83,7 +83,7 @@ fn run_inner(host: &super::Host, args: &super::cli::AnnotateArgs) -> Result<(), 
         );
     }
 
-    let target = legacy::edit_target(path, output, program).map_err(|e| e.to_string())?;
+    let mut target = legacy::edit_target(path, output, program).map_err(|e| e.to_string())?;
 
     let events = events_requested.then(|| EventOps {
         add_files: &event_files,
@@ -104,11 +104,13 @@ fn run_inner(host: &super::Host, args: &super::cli::AnnotateArgs) -> Result<(), 
         report: ReportSink::capture(),
     };
 
-    let result = annotate_archive_as(target.path(), target.shown(), &annotation).and_then(|()| {
-        let note = target.note();
-        target.commit()?;
-        Ok(note)
-    });
+    let handle = target.take_handle();
+    let result =
+        annotate_archive_as(target.path(), target.shown(), &annotation, handle).and_then(|()| {
+            let note = target.note();
+            target.commit()?;
+            Ok(note)
+        });
     match result {
         Ok(note) => {
             if let Some(note) = note {
@@ -248,15 +250,19 @@ pub(crate) fn annotate_archive(
     path: &Path,
     annotation: &RezAnnotation,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    annotate_archive_as(path, path, annotation)
+    annotate_archive_as(path, path, annotation, None)
 }
 
 /// [`annotate_archive`] of the archive at `path`, reported as `shown`: the
-/// output a staged edit is moved to (`legacy::EditTarget`).
+/// output a staged edit is moved to (`legacy::EditTarget`). `handle` is the
+/// write handle a staged copy was made through; the edit writes through it
+/// rather than opening `path` again, and must be open on `path`; with `None`
+/// the archive is opened by path.
 pub(crate) fn annotate_archive_as(
     path: &Path,
     shown: &Path,
     annotation: &RezAnnotation,
+    handle: Option<dendro::archive::ArchiveMut>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ::dashboard::keys::KEY_EVENTS;
     use ::dashboard::Events;
@@ -268,8 +274,10 @@ pub(crate) fn annotate_archive_as(
     // Validated per recording, not once: a KPI's query is only meaningful
     // against the metrics that recording actually holds, and a
     // multi-recording archive can hold different sets. All of it before the
-    // archive is opened for writing, which is refused while a reader holds
-    // the file.
+    // archive is opened for writing by path, which `ArchiveMut::open` refuses
+    // while a reader holds the file. A staged copy's handle comes from
+    // `ArchiveMut::create`, which does not set `locking_mode=EXCLUSIVE`, so
+    // these readers open beside it.
     let mut kpis: Option<usize> = None;
     let ext_jsons: Vec<Option<String>> = readers
         .iter()
@@ -292,11 +300,14 @@ pub(crate) fn annotate_archive_as(
         .map(|(_, r)| r.sources().iter().map(|s| s.catalog_index).collect())
         .collect();
     let recordings = readers.len();
-    // A reader holds the file from open until drop, queried or not, and the
-    // writer refuses a file in use.
+    // A reader holds the file until dropped, queried or not, and
+    // `ArchiveMut::open` refuses a file in use.
     drop(readers);
 
-    let mut db = dendro::archive::ArchiveMut::open(path)?;
+    let mut db = match handle {
+        Some(db) => db,
+        None => dendro::archive::ArchiveMut::open(path)?,
+    };
     let sources = db.read_sources()?;
     let covered: usize = members.iter().map(Vec::len).sum();
     if covered != sources.len() || members.iter().flatten().any(|&i| i >= sources.len()) {
