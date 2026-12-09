@@ -170,12 +170,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   is the number it can use. The dashboards still divide by `cpu_cores`. (#1043)
 
 - **`cgroup_cpuset_cpus`, from the `cpu_bandwidth` sampler on Linux: the
-  number of CPUs in each cgroup's `cpuset.cpus.effective`** (cgroup v1:
-  `cpuset.effective_cpus`), labelled `name`, `path` and `id` (on cgroup v2,
-  as `cgroup_memory_usage` is), and plotted as Cpuset CPUs beside CPU Quota
-  (Cores) for the selected cgroups in the Cgroups section. BPF probes count
-  cgroup creation, rename (v1) and removal, the cpuset controller enabled or
-  disabled, cpuset and partition writes and CPU hotplug, and the sampler
+  number of CPUs in each cgroup's `cpuset.cpus.effective`**, on cgroup v2
+  hosts only (a cgroup v1 or hybrid host publishes none, since its cpuset
+  cgroups are not the ones the other cgroup metrics label), labelled `name`,
+  `path` and `id` (as `cgroup_memory_usage` is), and plotted as Cpuset CPUs
+  beside CPU Quota (Cores) for the selected cgroups in the Cgroups section.
+  BPF probes count cgroup creation and removal, the cpuset controller enabled
+  or disabled, cpuset and partition writes and CPU hotplug, and the sampler
   reads the cpuset files after its first refresh and after such an event, on
   a thread of its own and at most once per its `interval` (default 10s), not
   on every refresh. Up to 4096 cgroups are published. (#1773)

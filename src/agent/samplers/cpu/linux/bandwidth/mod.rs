@@ -14,8 +14,8 @@
 //! * `cgroup_cpu_bandwidth_throttled_periods`
 //! * `cgroup_cpu_bandwidth_throttled_time`
 //!
-//! And counts the events that can change a cgroup's cpuset (cgroup creation,
-//! v1 rename and removal, the cpuset controller enabled or disabled, cpuset
+//! And counts the events that can change a cgroup's cpuset (cgroup creation and
+//! removal, the cpuset controller enabled or disabled, cpuset
 //! and partition writes, CPU hotplug), reading cgroupfs after one, on a
 //! thread of its own and at most once per `interval` (default 10s), to
 //! produce `cgroup_cpuset_cpus`; see [`cpuset`].
@@ -162,20 +162,11 @@ type Hook = (&'static str, &'static str, &'static str);
 const CPUSET_EVENTS: [(&str, &[Hook]); 6] = [
     (
         "cpuset: cgroup creation",
-        &[
-            (
-                "cgroup_mkdir",
-                "cgroup_mkdir_fexit",
-                "cgroup_mkdir_kretprobe",
-            ),
-            // A v1 rename publishes the cgroup under its new path. cgroup v2
-            // has no rename, and the event is covered by cgroup_mkdir alone.
-            (
-                "cgroup1_rename",
-                "cgroup1_rename_fexit",
-                "cgroup1_rename_kretprobe",
-            ),
-        ],
+        &[(
+            "cgroup_mkdir",
+            "cgroup_mkdir_fexit",
+            "cgroup_mkdir_kretprobe",
+        )],
     ),
     (
         "cpuset: cgroup removal",
@@ -506,7 +497,6 @@ mod tests {
             loaded(&p),
             [
                 "cgroup_mkdir_fexit",
-                "cgroup1_rename_fexit",
                 "cgroup_rmdir_fexit",
                 "cpuset_css_offline_fexit",
                 "cgroup_subtree_control_write_fexit",
@@ -525,7 +515,6 @@ mod tests {
             loaded(&p),
             [
                 "cgroup_mkdir_fexit",
-                "cgroup1_rename_fexit",
                 "cgroup_rmdir_fexit",
                 "cpuset_css_offline_fexit",
                 "cgroup_subtree_control_write_fexit",
@@ -556,14 +545,6 @@ mod tests {
                 "cpuset: CPU hotplug",
             ]
         );
-
-        // A kernel without cgroup1_rename (cgroup v2 has no rename):
-        // creation is still covered by cgroup_mkdir, so nothing is reported.
-        let no_rename = |f: &str| on_6_6(f) && f != "cgroup1_rename";
-        let p = cpuset_programs(no_rename, no_rename, true);
-        assert!(!loaded(&p).contains(&"cgroup1_rename_fexit"));
-        assert!(loaded(&p).contains(&"cgroup_mkdir_fexit"));
-        assert!(p.unavailable.is_empty());
 
         // No cpuset hierarchy, on a kernel that has every hook: nothing
         // loads and nothing is reported.

@@ -503,9 +503,8 @@ int BPF_KPROBE(unthrottle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
 // the counter moves only once the change is visible in cgroupfs; mod.rs loads
 // one of the two per function, or neither when the kernel lacks it.
 //
-// - cgroup_mkdir, cgroup_rmdir: a cgroup created or removed (v1 and v2).
+// - cgroup_mkdir, cgroup_rmdir: a cgroup created or removed.
 //   mkdir returns after the new directory is visible.
-// - cgroup1_rename: a v1 cgroup renamed, which moves it to a new path.
 // - cpuset_css_offline: before 6.15, removing a partition root returns its
 //   CPUs to the parent here, in work queued after cgroup_rmdir returns.
 // - cgroup_subtree_control_write: a controller enabled or disabled for a
@@ -542,16 +541,6 @@ int BPF_PROG(cgroup_rmdir_fexit) {
 
 SEC("kretprobe/cgroup_rmdir")
 int BPF_KRETPROBE(cgroup_rmdir_kretprobe) {
-    return cpuset_changed();
-}
-
-SEC("fexit/cgroup1_rename")
-int BPF_PROG(cgroup1_rename_fexit) {
-    return cpuset_changed();
-}
-
-SEC("kretprobe/cgroup1_rename")
-int BPF_KRETPROBE(cgroup1_rename_kretprobe) {
     return cpuset_changed();
 }
 

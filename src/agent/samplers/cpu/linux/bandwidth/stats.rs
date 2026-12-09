@@ -119,6 +119,6 @@ pub static CGROUP_CPU_BANDWIDTH_THROTTLED_TIME: CounterGroup = CounterGroup::new
 
 #[metric(
     name = "cgroup_cpuset_cpus",
-    description = "The number of CPUs in the cgroup's cpuset.cpus.effective (cgroup v1: cpuset.effective_cpus): the CPUs its tasks may run on"
+    description = "The number of CPUs in the cgroup's cpuset.cpus.effective (cgroup v2 only): the CPUs its tasks may run on"
 )]
 pub static CGROUP_CPUSET_CPUS: GaugeGroup = GaugeGroup::new(MAX_CGROUPS);

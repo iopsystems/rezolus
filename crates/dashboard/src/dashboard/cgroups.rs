@@ -235,7 +235,7 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
                  member's count rather than the sum, since members can share CPUs. The \
                  members' cpusets together hold at least that many CPUs. A member with no \
                  tasks of its own, such as a VM's scope above its pinned vcpu cgroups, is \
-                 counted too, so the group's tasks can be limited to fewer CPUs.",
+                 counted too, so the group's tasks can be limited to fewer CPUs. Reported on cgroup v2 hosts only.",
             ),
             format!("max by (name) (cgroup_cpuset_cpus{{{filter}}})"),
         );
