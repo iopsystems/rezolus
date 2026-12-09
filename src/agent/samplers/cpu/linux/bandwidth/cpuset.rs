@@ -1,10 +1,11 @@
 //! `cgroup_cpuset_cpus`: the number of CPUs in each cgroup's
-//! `cpuset.cpus.effective` (cgroup v1: `cpuset.effective_cpus`), the CPUs the
-//! cgroup's tasks may run on.
+//! `cpuset.cpus.effective`, the CPUs the cgroup's tasks may run on. cgroup v2
+//! only: on a cgroup v1 or hybrid host nothing is published (see
+//! [`hierarchy`]).
 //!
 //! The value changes only on an event: a write to a cpuset file, a partition
-//! change, a CPU going online or offline, a cgroup being created, renamed
-//! (v1) or removed, or the cpuset controller being enabled or disabled for a
+//! change, a CPU going online or offline, a cgroup being created or
+//! removed, or the cpuset controller being enabled or disabled for a
 //! cgroup's children. The BPF programs count those events in
 //! `cpuset_changes`, and [`sweep`], on every refresh, hands the count to a
 //! thread of this module's own, which walks cgroupfs again only when the count
@@ -34,8 +35,7 @@
 //! the hierarchy's root) and `id` (the directory's inode). At most
 //! `MAX_CGROUPS` (4096) cgroups are published, the first in path order at
 //! the walk that found them; past that the rest are left out, with one
-//! warning, until a removal frees a slot. A cgroup renamed (v1 only) is
-//! published under its new path as a new series.
+//! warning, until a removal frees a slot.
 
 use super::stats::CGROUP_CPUSET_CPUS;
 use crate::agent::pmu::parse_cpu_list;
@@ -72,14 +72,21 @@ static IDENTITY: SlotIdentity = SlotIdentity::new(&[&CGROUP_CPUSET_CPUS]);
 /// The event count the walker is asked to read at, from [`sweep`].
 static TRIGGER: Trigger = Trigger::new();
 
-/// Find the cpuset hierarchy under `root` (the cgroupfs mount): the root
-/// itself on cgroup v2, `cpuset/` on a v1 or hybrid host. `None` when there is
-/// neither.
+/// Find the cgroup v2 cpuset hierarchy under `root` (the cgroupfs mount): the
+/// root itself. `None` on a host without one, including a cgroup v1 or hybrid
+/// host.
+///
+/// A v1 cpuset hierarchy (`cpuset/cpuset.effective_cpus`) is deliberately not
+/// read. Its directories are in the cpuset controller's own hierarchy, so a
+/// cgroup's inode and path there are not the ones of the cgroup the BPF
+/// cgroup samplers label (their `name` comes from the cpu controller's
+/// hierarchy, from `task->sched_task_group`), and a query joining them could
+/// match nothing or the wrong cgroup. On a hybrid host `/sys/fs/cgroup` is a
+/// tmpfs holding the v1 controller mounts and the v2 hierarchy is under
+/// `unified/`, so the root has no `cpuset.cpus.effective` either.
 fn hierarchy(root: &Path) -> Option<(PathBuf, &'static str)> {
     if root.join("cpuset.cpus.effective").exists() {
         Some((root.to_path_buf(), "cpuset.cpus.effective"))
-    } else if root.join("cpuset/cpuset.effective_cpus").exists() {
-        Some((root.join("cpuset"), "cpuset.effective_cpus"))
     } else {
         None
     }
@@ -95,7 +102,15 @@ pub struct Hierarchy {
 /// `None` when the host has none.
 pub fn find() -> Option<Hierarchy> {
     let Some((root, file)) = hierarchy(Path::new(CGROUP_ROOT)) else {
-        debug!("{NAME}: no cpuset hierarchy under {CGROUP_ROOT}; no cgroup_cpuset_cpus");
+        let reason = if Path::new(CGROUP_ROOT)
+            .join("cpuset/cpuset.effective_cpus")
+            .exists()
+        {
+            "a cgroup v1 or hybrid cpuset hierarchy, whose cgroups do not match the ids and names of the other cgroup metrics"
+        } else {
+            "no cpuset hierarchy"
+        };
+        debug!("{NAME}: {reason} under {CGROUP_ROOT}; no cgroup_cpuset_cpus (cgroup v2 only)");
         return None;
     };
     debug!("{NAME}: cpuset counts from {}/**/{file}", root.display());
@@ -460,16 +475,17 @@ mod tests {
     }
 
     #[test]
-    fn a_v1_hierarchy_is_found_under_cpuset() {
+    fn a_v1_or_hybrid_hierarchy_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir(root.join("cpuset")).unwrap();
         std::fs::write(root.join("cpuset/cpuset.effective_cpus"), "0-3\n").unwrap();
-        assert_eq!(
-            hierarchy(root),
-            Some((root.join("cpuset"), "cpuset.effective_cpus"))
-        );
-        std::fs::remove_file(root.join("cpuset/cpuset.effective_cpus")).unwrap();
+        assert_eq!(hierarchy(root), None);
+        // A cpuset file under `unified/` (a hybrid host booted with
+        // `cgroup_no_v1=cpuset`) is not read either: the cpu controller, and
+        // so the other cgroup metrics' names, stay on v1 there.
+        std::fs::create_dir(root.join("unified")).unwrap();
+        std::fs::write(root.join("unified/cpuset.cpus.effective"), "0-3\n").unwrap();
         assert_eq!(hierarchy(root), None);
     }
 

@@ -208,14 +208,15 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
-| `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective` (cgroup v1: `cpuset.effective_cpus`): the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under the cpuset hierarchy's root, `id`: its directory's inode, which on cgroup v2 is its cgroup id |
+| `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective`, on cgroup v2 only: the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under `/sys/fs/cgroup`, `id`: its directory's inode (its cgroup id) |
 
-`cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled,
-except the root. The root's effective CPUs are the online CPUs less any given
-to partition roots below it (cgroup v2 `cpuset.cpus.partition`), so they can
+`cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled
+except the root, and only on cgroup v2: a v1 or hybrid host has no series.
+The root's effective CPUs are the online CPUs less any given to partition
+roots below it (cgroup v2 `cpuset.cpus.partition`), so they can
 be fewer than `cpu_cores`. The sampler reads the cpuset files after its first
 refresh, and again only after an event that can change them: a cgroup
-created, renamed (cgroup v1) or removed, the cpuset controller enabled or
+created or removed, the cpuset controller enabled or
 disabled in `cgroup.subtree_control`, a write to `cpuset.cpus`,
 `cpuset.cpus.exclusive` or `cpuset.cpus.partition`, or a CPU going online or
 offline, each counted by a BPF probe. The read runs on a thread of its own, at
