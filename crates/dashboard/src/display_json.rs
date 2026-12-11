@@ -313,6 +313,31 @@ mod tests {
         }
     }
 
+    /// A series of exactly `budget` points is within the budget and stays raw
+    /// while another series of the result is bucketed.
+    #[test]
+    fn a_series_of_exactly_budget_points_stays_raw() {
+        let budget = 10;
+        let at_budget = MatrixSample::new(
+            HashMap::from([("s".into(), "at".into())]),
+            (0..budget).map(|i| (i as f64, i as f64)).collect(),
+        );
+        let over = MatrixSample::new(
+            HashMap::from([("s".into(), "over".into())]),
+            (0..=budget).map(|i| (i as f64, i as f64)).collect(),
+        );
+        let result = QueryResult::Matrix {
+            result: vec![at_budget.clone(), over],
+            notices: Vec::new(),
+        };
+        let out: Value = serde_json::from_str(
+            &encode(&result, 0.0, budget as f64, 1.0, &options(budget)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["result"][0], serde_json::to_value(at_budget).unwrap());
+        assert_eq!(out["result"][1]["decimated"], true);
+    }
+
     #[test]
     fn band_controls_inner_quantiles_without_changing_extrema() {
         let result = matrix((0..100).map(|i| (i as f64, i as f64)).collect());
