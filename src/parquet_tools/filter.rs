@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::legacy::Container;
 
 /// What a filter keeps. `samplers` and `tables` select tables (a table is
-/// kept when either names it); `metrics` selects columns within the kept
+/// kept when either names it); `metrics` selects series within the kept
 /// tables. `flag` is how the host spells the table selection in messages
 /// (`--samplers` for rezolus).
 pub(super) struct Keep<'a> {
@@ -66,14 +66,14 @@ fn run_inner(host: &super::Host, args: &super::cli::FilterArgs) -> Result<(), St
     };
     let samplers = csv(&args.samplers);
     let tables = csv(&args.tables);
-    let metrics = csv(&args.metrics);
+    let metrics = metric_inputs(args)?;
     let (flag, noun) = (host.table_flag.flag(), host.table_flag.noun());
     ::rez::container::require_dendro(path, host.program)?;
 
     if samplers.is_none() && tables.is_none() && metrics.is_none() {
         return Err(format!(
             "filtering an archive requires {flag} <a,b,...> ({noun} to keep) \
-             and/or --metrics <a,b,...> (metric columns to keep)"
+             and/or --metrics <SELECTOR> / --metrics-file <PATH> (metric series to keep)"
         ));
     }
 
@@ -85,6 +85,376 @@ fn run_inner(host: &super::Host, args: &super::cli::FilterArgs) -> Result<(), St
     };
     filter(path, &keep, output, host.program)
         .map_err(|e| format!("failed to filter {}: {e}", path.display()))
+}
+
+/// CLI values may be a selector or the original comma-separated bare names.
+/// A selector is passed intact to the PromQL parser, including its commas.
+fn metric_inputs(args: &super::cli::FilterArgs) -> Result<Option<BTreeSet<String>>, String> {
+    let mut inputs = BTreeSet::new();
+    for value in &args.metrics {
+        if value.contains('{') {
+            inputs.insert(value.trim().to_string());
+        } else {
+            inputs.extend(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+    }
+    if let Some(path) = &args.metrics_file {
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read --metrics-file {}: {e}", path.display()))?;
+        for (line, value) in content.lines().enumerate() {
+            let value = value.trim();
+            if value.is_empty() || value.starts_with('#') {
+                continue;
+            }
+            MetricSelector::parse(value)
+                .map_err(|e| format!("{}:{}: {e}", path.display(), line + 1))?;
+            inputs.insert(value.to_string());
+        }
+    }
+    Ok((!args.metrics.is_empty() || args.metrics_file.is_some()).then_some(inputs))
+}
+
+struct MetricSelector {
+    names: BTreeSet<String>,
+    bare: bool,
+    labels: metriken_query::Labels,
+}
+
+impl MetricSelector {
+    fn parse(input: &str) -> Result<Self, String> {
+        let labels = metriken_query::selector_filter(input)
+            .map_err(|e| format!("invalid metric selector {input:?}: {e}"))?;
+        let names = metriken_query::referenced_metrics(input)
+            .map_err(|e| format!("invalid metric selector {input:?}: {e}"))?
+            .into_iter()
+            .collect();
+        Ok(Self {
+            names,
+            bare: !input.contains('{'),
+            labels,
+        })
+    }
+
+    fn matches(&self, field: &arrow::datatypes::Field, labels: &metriken_query::Labels) -> bool {
+        use dendro::rewrite::ColumnFilter;
+        let name_matches = if self.bare {
+            // Preserve bare names' historical physical-column aliases.
+            metriken_storage::KeepMetrics::new(&self.names).keep(field)
+        } else {
+            let name = field
+                .metadata()
+                .get("metric")
+                .map(String::as_str)
+                .unwrap_or_else(|| {
+                    field
+                        .name()
+                        .strip_suffix(":buckets")
+                        .unwrap_or(field.name())
+                });
+            self.names.is_empty() || self.names.contains(name)
+        };
+        name_matches && labels.matches(&self.labels)
+    }
+}
+
+/// Apply selectors to the sealed staging copy, never to the input. Work one
+/// segment at a time; occupancy is collected across the table before pruning
+/// restatements in its occupants stream.
+fn filter_series(
+    dst: &mut dendro::archive::ArchiveMut,
+    selectors: &[MetricSelector],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use metriken_storage::occupants;
+    for source in dst.read_sources()? {
+        let extra = metriken_query::Labels::from(source.meta.labels.clone());
+        for table in dst
+            .all_streams(source.id)?
+            .into_iter()
+            .filter(|s| occupants::table_of(s).is_none())
+        {
+            let stream = occupants::stream_of(&table);
+            let mut labels = BTreeMap::new();
+            for segment in dst.read_segments(source.id, &stream)? {
+                for (_, occupant) in occupants::decode_segment(&segment.bytes)? {
+                    labels.entry(occupant.occupant).or_insert(occupant.labels);
+                }
+            }
+            let mut used = BTreeSet::new();
+            for segment in dst.read_segment_meta(source.id, &table)? {
+                let (seq, meta) = segment;
+                let bytes = dst
+                    .read_segment_bytes(source.id, &table, seq)?
+                    .ok_or("missing copied segment")?;
+                let projected = select_segment(&bytes, selectors, &extra, &labels, &mut used)?;
+                dst.transaction(|tx| {
+                    tx.delete_segment(source.id, &table, seq)?;
+                    if let Some(bytes) = &projected {
+                        tx.insert_segment(source.id, &table, seq, &meta, bytes)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            for segment in dst.read_segments(source.id, &stream)? {
+                let rows = occupants::decode_segment(&segment.bytes)?;
+                let rows: Vec<_> = rows
+                    .iter()
+                    .filter(|(_, o)| used.contains(&o.occupant))
+                    .map(|(t, o)| (*t, o))
+                    .collect();
+                let bytes = if rows.is_empty() {
+                    None
+                } else {
+                    Some(occupants::encode_segment(&rows, segment_props())?)
+                };
+                dst.transaction(|tx| {
+                    tx.delete_segment(source.id, &stream, segment.seq)?;
+                    if let Some(bytes) = &bytes {
+                        tx.insert_segment(source.id, &stream, segment.seq, &segment.meta, bytes)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn segment_props() -> parquet::file::properties::WriterProperties {
+    metriken_storage::segment_props(metriken_storage::default_compression())
+}
+
+/// Project wide columns, or mask each long metric independently before
+/// removing rows with no remaining values. This matters when two metrics in
+/// one long table are selected with different label matchers.
+fn select_segment(
+    bytes: &[u8],
+    selectors: &[MetricSelector],
+    extra: &metriken_query::Labels,
+    occupants: &BTreeMap<u64, BTreeMap<String, String>>,
+    used: &mut BTreeSet<u64>,
+) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    use arrow::array::{Array, BooleanArray, UInt64Array};
+    use arrow::datatypes::Schema;
+    use arrow::record_batch::RecordBatch;
+    use dendro::rewrite::ColumnFilter;
+    use metriken_storage::long;
+    use parquet::arrow::{arrow_reader::ParquetRecordBatchReaderBuilder, ArrowWriter};
+    use parquet::file::metadata::KeyValue;
+    use std::sync::Arc;
+
+    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::copy_from_slice(bytes))?;
+    let schema = builder.schema().clone();
+    let mut metadata: Vec<_> = builder
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .into_iter()
+        .flatten()
+        .filter(|kv| kv.key != "ARROW:schema")
+        .cloned()
+        .collect();
+    let is_long = metadata
+        .iter()
+        .any(|kv| kv.key == long::LAYOUT_KEY && kv.value.as_deref() == Some(long::LAYOUT_LONG));
+    let empty = BTreeSet::new();
+    let structural = metriken_storage::KeepMetrics::new(&empty);
+    let data: Vec<_> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| structural.is_data(f))
+        .map(|(i, _)| i)
+        .collect();
+    let matches = |i: usize, occupant: Option<u64>| {
+        let field = schema.field(i);
+        let mut labels = metriken_query::Labels::from_metadata(field.metadata());
+        if let Some(id) = occupant {
+            labels
+                .inner
+                .insert(long::OCCUPANT_LABEL.to_string(), id.to_string());
+            if let Some(extra) = occupants.get(&id) {
+                for (k, v) in extra {
+                    labels.inner.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        metriken_storage::labeled::add_labels(&mut labels, extra);
+        selectors.iter().any(|s| s.matches(field, &labels))
+    };
+    // Match per physical column/occupant once, rather than once per sample.
+    let decisions: BTreeMap<_, Vec<bool>> = if is_long {
+        occupants
+            .keys()
+            .map(|id| {
+                (
+                    Some(*id),
+                    data.iter().map(|i| matches(*i, Some(*id))).collect(),
+                )
+            })
+            .collect()
+    } else {
+        BTreeMap::from([(None, data.iter().map(|i| matches(*i, None)).collect())])
+    };
+    let kept_data: Vec<_> = data
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| decisions.values().any(|d| d[*p]))
+        .map(|(p, i)| (*i, p))
+        .collect();
+    if kept_data.is_empty() {
+        return Ok(None);
+    }
+    let indices: Vec<_> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            if structural.is_data(f) {
+                return kept_data.iter().any(|(j, _)| j == i);
+            }
+            if structural.keep(f) {
+                return true;
+            }
+            let owner = f
+                .name()
+                .strip_suffix(":window_begin")
+                .or_else(|| f.name().strip_suffix(":window_width"));
+            owner.is_some_and(|owner| {
+                kept_data.iter().any(|(j, _)| {
+                    schema
+                        .field(*j)
+                        .name()
+                        .strip_suffix(":buckets")
+                        .unwrap_or(schema.field(*j).name())
+                        == owner
+                })
+            })
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let projected = schema.project(&indices)?;
+    let projected = Arc::new(Schema::new_with_metadata(
+        projected
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone().with_nullable(true))
+            .collect::<Vec<_>>(),
+        projected.metadata().clone(),
+    ));
+    let mut batches = Vec::new();
+    let mut column_occupants: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    let mut all_occupants = BTreeSet::new();
+    for batch in builder.build()? {
+        let batch = batch?;
+        let ids = if is_long {
+            Some(
+                batch
+                    .column_by_name(long::OCCUPANT_COLUMN)
+                    .and_then(|c| c.as_any().downcast_ref::<UInt64Array>())
+                    .ok_or("long segment has no UInt64 occupant")?,
+            )
+        } else {
+            None
+        };
+        let mut columns = Vec::new();
+        for i in &indices {
+            let column = batch.column(*i);
+            let owner = schema
+                .field(*i)
+                .name()
+                .strip_suffix(":window_begin")
+                .or_else(|| schema.field(*i).name().strip_suffix(":window_width"));
+            let position = kept_data
+                .iter()
+                .find(|(j, _)| {
+                    j == i
+                        || owner.is_some_and(|o| {
+                            schema
+                                .field(*j)
+                                .name()
+                                .strip_suffix(":buckets")
+                                .unwrap_or(schema.field(*j).name())
+                                == o
+                        })
+                })
+                .map(|(_, p)| *p);
+            let column = if let (Some(ids), Some(position)) = (ids, position) {
+                let drop = BooleanArray::from_iter((0..batch.num_rows()).map(|row| {
+                    !decisions
+                        .get(&Some(ids.value(row)))
+                        .is_some_and(|d| d[position])
+                }));
+                arrow::compute::nullif(column.as_ref(), &drop)?
+            } else {
+                column.clone()
+            };
+            columns.push(column);
+        }
+        let out = RecordBatch::try_new(projected.clone(), columns)?;
+        let retained = BooleanArray::from_iter((0..out.num_rows()).map(|row| {
+            let mut has_value = false;
+            for (i, _) in &kept_data {
+                let name = schema.field(*i).name();
+                if !out.column_by_name(name).unwrap().is_null(row) {
+                    has_value = true;
+                    if let Some(ids) = ids {
+                        column_occupants
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(ids.value(row));
+                        all_occupants.insert(ids.value(row));
+                    }
+                }
+            }
+            has_value
+        }));
+        let out = arrow::compute::filter_record_batch(&out, &retained)?;
+        if out.num_rows() > 0 {
+            batches.push(out);
+        }
+    }
+    if batches.is_empty() {
+        return Ok(None);
+    }
+    if is_long {
+        used.extend(&all_occupants);
+        metadata.retain(|kv| {
+            kv.key != long::OCCUPANTS_KEY && !kv.key.starts_with(long::COLUMN_OCCUPANTS_PREFIX)
+        });
+        metadata.push(KeyValue::new(
+            long::OCCUPANTS_KEY.to_string(),
+            long::encode_occupant_ranges(all_occupants),
+        ));
+        for (i, _) in &kept_data {
+            let name = schema.field(*i).name();
+            metadata.push(KeyValue::new(
+                long::column_occupants_key(name),
+                long::encode_occupant_ranges(column_occupants.remove(name).unwrap_or_default()),
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut writer = ArrowWriter::try_new(
+        &mut bytes,
+        projected,
+        Some(
+            segment_props()
+                .into_builder()
+                .set_key_value_metadata(Some(metadata))
+                .build(),
+        ),
+    )?;
+    for batch in batches {
+        writer.write(&batch)?;
+    }
+    writer.close()?;
+    Ok(Some(bytes))
 }
 
 /// Filter the dendro archive at `path` to what `keep` names, in place or
@@ -111,20 +481,8 @@ fn filter(
     }
 }
 
-/// Filter a dendro archive by sampler and/or by metric column, through
-/// dendro's `copy_sources_into_as_copies` (`crate::dendro_copy`).
-///
-/// - `keep_samplers` keeps a stream when its sampler is named; an occupant
-///   stream (`<table>/occupants`) counts as its table's, so it goes with it.
-/// - `keep_metrics` trims columns with metriken-storage's `KeepMetrics`,
-///   which keeps a long table long (its `occupant` column and layout
-///   markers) and copies occupant streams whole, re-encoding with the
-///   writer's properties. A table left with no kept metric is dropped by the
-///   copy, and its occupant stream is then removed here, since dendro only
-///   sees the stream's own columns.
-///
-/// The live tail of each kept stream is sealed into the copy, as a snapshot
-/// seals it.
+/// Copy the selected tables, sealing their live tails, then filter series in
+/// the private copy. This keeps long rows and their occupant labels in sync.
 fn filter_dendro(
     path: &Path,
     keep: &Keep<'_>,
@@ -142,6 +500,15 @@ fn filter_dendro(
         super::legacy::check_new_dendro(output)?;
     }
 
+    let selectors = keep
+        .metrics
+        .map(|inputs| {
+            inputs
+                .iter()
+                .map(|s| MetricSelector::parse(s))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
     let src = Archive::open(path)?;
     let tables: Vec<String> = crate::dendro_copy::streams(&src)?
         .into_iter()
@@ -194,7 +561,15 @@ fn filter_dendro(
 
     let keep_stream =
         |stream: &str| -> bool { keep.keeps_table(table_of(stream).unwrap_or(stream)) };
-    let keep_columns = keep.metrics.map(metriken_storage::KeepMetrics::new);
+    // Bare names retain the existing fast column projection. Label selectors
+    // need the occupant labels and values, so are applied after the copy.
+    let by_label = keep
+        .metrics
+        .is_some_and(|m| m.iter().any(|s| s.contains('{')));
+    let keep_columns = keep
+        .metrics
+        .filter(|_| !by_label)
+        .map(metriken_storage::KeepMetrics::new);
     let spec = CopySpec {
         keep_streams: Some(&keep_stream),
         keep_columns: keep_columns
@@ -210,6 +585,9 @@ fn filter_dendro(
     // writer lock (`dendro_copy::copy_open_with`).
     let (mut dst, _) = crate::dendro_copy::copy_open(&src, &staged, &spec)?;
     drop(src);
+    if by_label {
+        filter_series(&mut dst, selectors.as_deref().unwrap())?;
+    }
 
     // An occupant stream whose table did not survive the projection names
     // occupants of nothing.
@@ -239,7 +617,7 @@ fn filter_dendro(
     // A projection re-encodes each segment and dendro drops its index, which
     // described the columns before it; the copy is indexed again here,
     // through the write handle that made it.
-    if keep_columns.is_some() {
+    if keep.metrics.is_some() {
         metriken_storage::reindex::reindex_archive(&mut dst)?;
     }
     drop(dst);
@@ -510,6 +888,369 @@ mod tests {
             assert_eq!(report.replaced, 0, "{report:?}");
             assert!(report.current > 0, "{report:?}");
         }
+    }
+
+    fn labelled_fixture(path: &Path, long: bool, finish: ::rez::fixtures::Finish) {
+        use ::rez::fixtures::{self, ANCHOR};
+        let rows = (0..8)
+            .map(|i| {
+                let ts = ANCHOR + i * 1_000_000_000;
+                let snap = if long {
+                    crate::dendro_copy::fixtures::tick(i)
+                } else {
+                    let counters = [("api-1", "svc"), ("api-2", "svc"), ("worker", "batch")]
+                        .into_iter()
+                        .map(|(pod, namespace)| {
+                            let mut c = fixtures::counter("restarts", "pods", i, None);
+                            c.name = format!("restarts_{pod}");
+                            c.metadata.extend(fixtures::map(&[
+                                ("pod", pod),
+                                ("namespace", namespace),
+                                ("host", "exporter"),
+                            ]));
+                            c
+                        })
+                        .collect();
+                    fixtures::snap(ts, counters, vec![])
+                };
+                (snap, ts)
+            })
+            .collect();
+        fixtures::write_dendro(
+            path,
+            &[fixtures::Source {
+                labels: fixtures::map(&[("host", "cluster"), ("source", "rezolus")]),
+                metadata: BTreeMap::new(),
+                rows,
+            }],
+            Some(3),
+            finish,
+        );
+    }
+
+    fn answer(path: &Path, query: &str) -> Vec<metriken_query::MatrixSample> {
+        use metriken_query::MetricsSource;
+        let (_, reader) = ::rez::reader::RezReader::open_recordings(
+            path,
+            metriken_storage::BufferPool::new(64 * 1024 * 1024),
+        )
+        .unwrap()
+        .remove(0);
+        let (start, end) = reader.time_range().unwrap();
+        let query = if query == "mem_free" {
+            query.to_string()
+        } else {
+            format!("rate({query}[3s])")
+        };
+        let metriken_query::QueryResult::Matrix { mut result, .. } =
+            reader.query_range(&query, start, end + 1.0, 1.0).unwrap()
+        else {
+            panic!("expected matrix")
+        };
+        result.sort_by_key(|s| format!("{:?}", BTreeMap::from_iter(s.metric.clone())));
+        result
+    }
+
+    #[test]
+    fn selectors_keep_exactly_the_series_a_query_selects() {
+        for finish in [
+            ::rez::fixtures::Finish::Finalized,
+            ::rez::fixtures::Finish::Live,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("pods.dendro");
+            labelled_fixture(&src, false, finish);
+            for (n, (selector, count)) in [
+                (r#"restarts{pod="api-1"}"#, 1),
+                (r#"restarts{pod!="api-1"}"#, 2),
+                (r#"restarts{pod=~"api-.*"}"#, 2),
+                (r#"restarts{pod!~"api-.*"}"#, 1),
+                (r#"restarts{namespace="svc",pod=~".*-2"}"#, 1),
+                (r#"restarts{missing=""}"#, 3),
+                (r#"restarts{missing!="present"}"#, 3),
+                (r#"restarts{missing=~".*"}"#, 3),
+                (r#"restarts{missing!~".+"}"#, 3),
+                (r#"restarts{host="cluster",exported_host="exporter"}"#, 3),
+                ("restarts", 3),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let out = dir.path().join(format!("{n}.dendro"));
+                let expected = answer(&src, selector);
+                assert_eq!(expected.len(), count, "{selector}");
+                filter_dendro(&src, &keep(None, Some(&set(&[selector]))), Some(&out)).unwrap();
+                let actual = answer(&out, "restarts");
+                assert_eq!(actual.len(), expected.len(), "{selector}");
+                for (a, b) in actual.iter().zip(&expected) {
+                    assert_eq!(a.metric, b.metric, "{selector}");
+                    assert_eq!(a.values, b.values, "{selector}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_selectors_prune_rows_and_occupant_restatements() {
+        use ::rez::occupants;
+        use arrow::array::{Array, UInt64Array};
+        for finish in [
+            ::rez::fixtures::Finish::Finalized,
+            ::rez::fixtures::Finish::Live,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("threads.dendro");
+            labelled_fixture(&src, true, finish);
+            for (n, (selector, count)) in [
+                (r#"task_ops{comm="nginx"}"#, 1),
+                (r#"task_ops{comm!="nginx"}"#, 1),
+                (r#"task_ops{comm=~"ng.*"}"#, 1),
+                (r#"task_ops{comm!~"ng.*"}"#, 1),
+                ("task_ops", 2),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let out = dir.path().join(format!("{n}.dendro"));
+                filter_dendro(&src, &keep(None, Some(&set(&[selector]))), Some(&out)).unwrap();
+                let expected = answer(&src, selector);
+                let actual = answer(&out, "task_ops");
+                assert_eq!(actual.len(), count, "{selector}");
+                for (a, b) in actual.iter().zip(&expected) {
+                    assert_eq!(a.metric, b.metric);
+                    assert_eq!(a.values, b.values);
+                }
+                let archive = dendro::archive::Archive::open(&out).unwrap();
+                let id = archive.read_sources().unwrap()[0].id;
+                let mut ids = BTreeSet::new();
+                for segment in archive
+                    .read_segments(id, "threads/tasks/occupants")
+                    .unwrap()
+                {
+                    for (_, o) in occupants::decode_segment(&segment.bytes).unwrap() {
+                        if count == 1 {
+                            assert_eq!(
+                                o.labels["comm"],
+                                if n == 0 || n == 2 { "nginx" } else { "redis" }
+                            );
+                        }
+                        ids.insert(o.occupant);
+                    }
+                }
+                assert_eq!(ids.len(), count);
+                for segment in archive.read_segments(id, "threads/tasks").unwrap() {
+                    for batch in
+                        parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(
+                            bytes::Bytes::from(segment.bytes),
+                        )
+                        .unwrap()
+                        .build()
+                        .unwrap()
+                    {
+                        let batch = batch.unwrap();
+                        let col = batch
+                            .column_by_name("occupant")
+                            .unwrap()
+                            .as_any()
+                            .downcast_ref::<UInt64Array>()
+                            .unwrap();
+                        assert!((0..col.len()).all(|row| ids.contains(&col.value(row))));
+                    }
+                }
+                drop(archive);
+                let report = metriken_storage::reindex::reindex(&out).unwrap();
+                assert_eq!(report.replaced, 0, "{report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_table_with_no_matching_occupants_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("threads.dendro");
+        labelled_fixture(&src, true, ::rez::fixtures::Finish::Live);
+        let out = dir.path().join("memory.dendro");
+        filter_dendro(
+            &src,
+            &keep(
+                None,
+                Some(&set(&[r#"task_ops{comm="absent"}"#, "mem_free"])),
+            ),
+            Some(&out),
+        )
+        .unwrap();
+        assert_eq!(dendro_streams(&out), vec!["memory/meminfo"]);
+        assert_eq!(
+            answer(&out, "mem_free")[0].values,
+            answer(&src, "mem_free")[0].values
+        );
+        let before = std::fs::read(&src).unwrap();
+        let err = filter_dendro(
+            &src,
+            &keep(None, Some(&set(&[r#"task_ops{comm="absent"}"#]))),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("kept no tables"));
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+    }
+
+    #[test]
+    fn long_metrics_in_one_table_can_keep_different_occupants() {
+        use ::rez::fixtures::{self, ANCHOR};
+        use metriken_exposition::Snapshot;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("mixed.dendro");
+        let rows = (0..8)
+            .map(|i| {
+                let Snapshot::V3(mut snap) = crate::dendro_copy::fixtures::tick(i) else {
+                    unreachable!()
+                };
+                let Snapshot::V3(template) = crate::dendro_copy::fixtures::tick(0) else {
+                    unreachable!()
+                };
+                let group = &mut snap.groups[0];
+                group.schema = template.groups[0].schema.clone();
+                let schema = Arc::make_mut(group.schema.as_mut().unwrap());
+                let extra: Vec<_> = schema
+                    .counters
+                    .iter()
+                    .cloned()
+                    .map(|mut desc| {
+                        desc.name = format!("other_{}", desc.name);
+                        desc.metadata.insert("metric".into(), "other_ops".into());
+                        desc
+                    })
+                    .collect();
+                schema.counters.extend(extra);
+                group.schema_hash = schema.hash();
+                group.counters = vec![Some(i * 10), Some(i * 20), Some(i * 30), Some(i * 40)];
+                (Snapshot::V3(snap), ANCHOR + i * 1_000_000_000)
+            })
+            .collect();
+        fixtures::write_dendro(
+            &src,
+            &[fixtures::Source::rezolus(rows)],
+            Some(3),
+            fixtures::Finish::Live,
+        );
+        let out = dir.path().join("filtered.dendro");
+        let selectors = [r#"task_ops{comm="nginx"}"#, r#"other_ops{comm="redis"}"#];
+        filter_dendro(&src, &keep(None, Some(&set(&selectors))), Some(&out)).unwrap();
+        for (metric, selector) in ["task_ops", "other_ops"].into_iter().zip(selectors) {
+            let (actual, expected) = (answer(&out, metric), answer(&src, selector));
+            assert_eq!(expected.len(), 1, "fixture: {selector}");
+            assert_eq!(actual.len(), 1, "filtered: {selector}");
+            assert_eq!(actual[0].metric, expected[0].metric);
+            assert_eq!(actual[0].values, expected[0].values);
+        }
+    }
+
+    fn cli_args(values: &[&str]) -> super::super::cli::FilterArgs {
+        use clap::FromArgMatches;
+        let command = super::super::test_support::host().command();
+        let matches = command.try_get_matches_from(values).unwrap();
+        let args = super::super::cli::Recording::from_arg_matches(&matches).unwrap();
+        let super::super::cli::Recording::Filter(args) = args else {
+            panic!("filter")
+        };
+        args
+    }
+
+    #[test]
+    fn metrics_file_and_repeated_flags_keep_the_same_union() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pods.dendro");
+        labelled_fixture(&src, false, ::rez::fixtures::Finish::Live);
+        let file = dir.path().join("metrics.txt");
+        std::fs::write(&file, "\n # KPI selectors\nrestarts{pod=\"api-1\", namespace=\"svc\"}\n\nrestarts{pod=\"worker\"}\n").unwrap();
+        let selectors = [
+            r#"restarts{pod="api-1", namespace="svc"}"#,
+            r#"restarts{pod="worker"}"#,
+        ];
+        let flag = cli_args(&[
+            "recording",
+            "filter",
+            src.to_str().unwrap(),
+            "--metrics",
+            selectors[0],
+            "--metrics",
+            selectors[1],
+        ]);
+        let from_file = cli_args(&[
+            "recording",
+            "filter",
+            src.to_str().unwrap(),
+            "--metrics-file",
+            file.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            metric_inputs(&flag).unwrap(),
+            metric_inputs(&from_file).unwrap()
+        );
+        for (n, mut args) in [flag, from_file].into_iter().enumerate() {
+            args.output = Some(dir.path().join(format!("{n}.dendro")));
+            run_inner(&super::super::test_support::host(), &args).unwrap();
+        }
+        let (a, b) = (
+            answer(&dir.path().join("0.dendro"), "restarts"),
+            answer(&dir.path().join("1.dendro"), "restarts"),
+        );
+        assert_eq!(a.len(), 2);
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.metric, b.metric);
+            assert_eq!(a.values, b.values);
+        }
+        let both = cli_args(&[
+            "recording",
+            "filter",
+            src.to_str().unwrap(),
+            "--metrics",
+            "other,third",
+            "--metrics-file",
+            file.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            metric_inputs(&both).unwrap().unwrap(),
+            set(&[selectors[0], selectors[1], "other", "third"])
+        );
+    }
+
+    #[test]
+    fn invalid_selectors_and_unreadable_lists_leave_input_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pods.dendro");
+        labelled_fixture(&src, false, ::rez::fixtures::Finish::Finalized);
+        let before = std::fs::read(&src).unwrap();
+        for bad in [r#"restarts{pod=~"["}"#, "sum(restarts)", "restarts{pod=}"] {
+            let args = cli_args(&[
+                "recording",
+                "filter",
+                src.to_str().unwrap(),
+                "--metrics",
+                bad,
+            ]);
+            assert!(run_inner(&super::super::test_support::host(), &args)
+                .unwrap_err()
+                .contains("invalid metric selector"));
+        }
+        let file = dir.path().join("metrics.txt");
+        let args = cli_args(&[
+            "recording",
+            "filter",
+            src.to_str().unwrap(),
+            "--metrics-file",
+            file.to_str().unwrap(),
+        ]);
+        assert!(run_inner(&super::super::test_support::host(), &args)
+            .unwrap_err()
+            .contains("--metrics-file"));
+        std::fs::write(&file, "# comment\nrestarts{pod=}\n").unwrap();
+        assert!(run_inner(&super::super::test_support::host(), &args)
+            .unwrap_err()
+            .contains("metrics.txt:2:"));
+        assert_eq!(std::fs::read(&src).unwrap(), before);
     }
 
     /// The `.rez` guards hold for a dendro archive: an unknown sampler is

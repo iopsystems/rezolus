@@ -590,8 +590,14 @@ pub struct FilterArgs {
     )]
     pub samplers: Option<String>,
     // Help rendered by `command`: it names the table flag.
-    #[arg(long = "metrics", value_name = "A,B,...")]
-    pub metrics: Option<String>,
+    #[arg(long = "metrics", value_name = "SELECTOR")]
+    pub metrics: Vec<String>,
+    #[arg(
+        long = "metrics-file",
+        value_name = "PATH",
+        help = "Read one metric name or PromQL selector per line; skip blank lines and lines starting with #. Combine with --metrics"
+    )]
+    pub metrics_file: Option<PathBuf>,
     #[arg(
         long = "tables",
         value_name = "A,B,...",
@@ -728,7 +734,7 @@ mod help {
     pub(super) const FILTER_ABOUT: &str =
         "Shrink a .dendro recording to the {table_noun} or metrics named";
 
-    pub(super) const FILTER_METRICS: &str = "Comma-separated metric names to KEEP as COLUMNS; every other metric's columns are dropped and re-encoded. Timestamp and acquisition-window sidecars are always kept; a table left with none of the kept metrics is dropped. Combine with {table_flag}, or use either alone";
+    pub(super) const FILTER_METRICS: &str = "Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including recording labels. Bare names keep all series; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and {table_flag}";
 
     pub(super) const RECORDING_LONG: &str = "Offline operations on recordings: the .dendro archives that\n\
                  {writers}.\n\n\
@@ -948,17 +954,22 @@ mod help {
                          # Descriptions were missed the first time -- reconvert over the old output\n    \
                          {program} recording convert {agent}.raw --descriptions help.json --force";
 
-    pub(super) const FILTER_LONG: &str = "Shrink a .dendro recording: {table_keep} and --metrics keeps metric COLUMNS (re-encoding each\n\
-                         table's segments, always keeping the timestamp and acquisition-window\n\
-                         sidecars; a table left with none of the kept metrics is dropped). Use\n\
-                         either alone or together; at least one is required.\n\n\
+    pub(super) const FILTER_LONG: &str = "Shrink a .dendro recording: {table_keep} and --metrics keeps matching metric series.\n\
+                         Select by bare name (all series) or by a PromQL selector with =, !=, =~\n\
+                         or !~ label matchers, as in a query. Repeat --metrics to keep the union.\n\
+                         Comma-separated bare names are also accepted. --metrics-file reads one\n\
+                         selector per line, skipping blank lines and lines starting with #; it\n\
+                         can be combined with --metrics. Unmatched series are removed from columns\n\
+                         or long-table rows and occupants. Timestamp and acquisition-window\n\
+                         sidecars are retained; empty tables are dropped. At least one filter\n\
+                         is required.\n\n\
                          The archive is rewritten in place, or with -o/--output written to a new\n\
                          .dendro, leaving the original untouched.\n\n\
                          EXAMPLES:\n    \
-                         # Keep only two {table_noun} of a .dendro, writing a slimmed copy\n    \
-                         {program} recording filter capture.dendro {table_flag} cpu_usage,scheduler -o slim.dendro\n\n    \
-                         # Keep only specific metric columns, in place\n    \
-                         {program} recording filter capture.dendro --metrics cpu_usage,cpu_frequency";
+                         {program} recording filter capture.dendro {table_flag} cpu_usage,scheduler -o slim.dendro\n    \
+                         {program} recording filter capture.dendro --metrics cpu_usage,cpu_frequency\n    \
+                         {program} recording filter capture.dendro --metrics 'task_ops{comm=~\"nginx|redis\"}'\n    \
+                         {program} recording filter capture.dendro --metrics-file kpis.txt -o slim.dendro";
 
     pub(super) const UPGRADE_LONG: &str =
         "Bring a recording an earlier release wrote up to what this release writes.\n\n\
