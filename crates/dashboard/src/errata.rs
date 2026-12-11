@@ -14,6 +14,31 @@
 
 use std::fmt;
 
+/// The recording an erratum on a comparison plot belongs to.
+#[derive(Clone, Copy, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Capture {
+    Baseline,
+    Experiment,
+}
+
+/// One erratum on a plot, as the page shows it.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct PlotErratum {
+    /// The recording whose values this notice covers.
+    pub capture: Capture,
+    /// The affected metric the plot reads.
+    pub metric: String,
+    /// `wrong` or `misleading`.
+    pub severity: String,
+    /// [`crate::errata::Finding::condition`].
+    pub condition: String,
+    /// [`crate::errata::Erratum::summary`].
+    pub summary: String,
+    /// The pull request that fixed it.
+    pub reference: String,
+}
+
 /// How far a reader can rely on the values an erratum covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -281,12 +306,127 @@ pub fn for_metric<'a>(
     findings.iter().filter(move |f| f.present.contains(&metric))
 }
 
+/// Match findings against whole metric names in a plot's queries.
+pub(crate) fn for_queries(
+    findings: &[Finding],
+    capture: Capture,
+    queries: &[&str],
+) -> Vec<PlotErratum> {
+    let names: std::collections::HashSet<&str> = queries
+        .iter()
+        .flat_map(|q| q.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':')))
+        .collect();
+    findings
+        .iter()
+        .flat_map(|finding| {
+            finding
+                .present
+                .iter()
+                .filter(|metric| names.contains(*metric))
+                .map(|metric| PlotErratum {
+                    capture,
+                    metric: metric.to_string(),
+                    severity: finding.erratum.severity.to_string(),
+                    condition: finding.condition(),
+                    summary: finding.erratum.summary.to_string(),
+                    reference: finding.erratum.reference.to_string(),
+                })
+        })
+        .collect()
+}
+
+/// Add experiment findings to a section response cloned from the baseline's
+/// cache. Call only at serve time so attaching or detaching the experiment
+/// does not change cached sections. Sections of recordings shown beside the
+/// comparison do not draw the experiment and keep only their own findings.
+pub fn add_experiment_errata(section: &mut serde_json::Value, findings: &[Finding]) {
+    if findings.is_empty()
+        || section["metadata"]
+            .get(crate::combined::SINGLE_CAPTURE_KEY)
+            .is_some()
+    {
+        return;
+    }
+    let Some(groups) = section["groups"].as_array_mut() else {
+        return;
+    };
+    for group in groups {
+        let Some(subgroups) = group["subgroups"].as_array_mut() else {
+            continue;
+        };
+        for subgroup in subgroups {
+            let Some(plots) = subgroup["plots"].as_array_mut() else {
+                continue;
+            };
+            for plot in plots {
+                let queries: Vec<&str> = [
+                    "promql_query",
+                    "promql_query_experiment",
+                    "promql_query_total",
+                ]
+                .iter()
+                .filter_map(|key| plot[key].as_str())
+                .collect();
+                let errata = for_queries(findings, Capture::Experiment, &queries);
+                if !errata.is_empty() {
+                    let existing = plot
+                        .as_object_mut()
+                        .expect("a plot is an object")
+                        .entry("errata")
+                        .or_insert_with(|| serde_json::json!([]));
+                    existing
+                        .as_array_mut()
+                        .expect("plot errata is an array")
+                        .extend(
+                            errata.into_iter().map(|e| {
+                                serde_json::to_value(e).expect("a plot erratum serializes")
+                            }),
+                        );
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
         move |m| names.contains(&m)
+    }
+
+    #[test]
+    fn experiment_findings_cover_alternative_queries_and_preserve_single_capture_sections() {
+        let findings = applicable("5.19.0", has(&["network_bytes"]));
+        let baseline = for_queries(&findings, Capture::Baseline, &["network_bytes"]);
+        let mut section = serde_json::json!({"groups": [{"subgroups": [{"plots": [
+            {"promql_query": "network_bytes", "errata": baseline},
+            {"promql_query": "network_host_bytes", "promql_query_experiment": "sum(irate(network_bytes[5m]))"},
+            {"promql_query": "network_bytes_total", "promql_query_total": "network_bytes"},
+            {"promql_query": "network_host_bytes"}
+        ]}]}]});
+        let before = section.clone();
+        add_experiment_errata(&mut section, &findings);
+        let plots = section["groups"][0]["subgroups"][0]["plots"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            plots[0]["errata"][0],
+            before["groups"][0]["subgroups"][0]["plots"][0]["errata"][0]
+        );
+        assert_eq!(plots[0]["errata"][1]["capture"], "experiment");
+        for plot in &plots[1..3] {
+            assert_eq!(plot["errata"][0]["capture"], "experiment");
+            assert_eq!(plot["errata"][0]["metric"], "network_bytes");
+        }
+        assert!(plots[3].get("errata").is_none());
+
+        let mut beside = before;
+        beside["metadata"] = serde_json::json!({"single_capture": "other-host"});
+        let expected = beside.clone();
+        add_experiment_errata(&mut beside, &findings);
+        assert_eq!(beside, expected);
     }
 
     #[test]
