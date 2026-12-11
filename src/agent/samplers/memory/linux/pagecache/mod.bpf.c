@@ -43,7 +43,7 @@
 // The order MUST match the `counters` vec in mod.rs.
 #define C_READS 0
 #define C_READ_BYTES 1
-#define C_ADDED 2 // + reason
+#define C_ADDED 2  // + reason
 #define C_EVICTED 6
 #define C_FAULTS 7
 
@@ -89,7 +89,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CPUS * MAX_FILESYSTEMS * COUNTER_GROUP_WIDTH);
+    __uint(max_entries, MAX_CPUS* MAX_FILESYSTEMS* COUNTER_GROUP_WIDTH);
 } counters SEC(".maps");
 
 /*
@@ -101,7 +101,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_reads SEC(".maps");
 
 struct {
@@ -109,7 +109,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_read_bytes SEC(".maps");
 
 struct {
@@ -117,7 +117,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_pages_added SEC(".maps");
 
 static __always_inline void counter_add(u32 slot, u32 counter, u64 value) {
@@ -280,7 +280,8 @@ static __always_inline u32 cgroup_slot(void) {
 
     u32 cgroup_id = 0;
     u64 serial_nr = 0;
-    struct task_group* tg = task_group_of(bpf_get_current_task_btf(), true, &cgroup_id, &serial_nr);
+    struct task_group* tg =
+        task_group_of(bpf_get_current_task_btf(), true, &cgroup_id, &serial_nr);
     if (!tg || cgroup_id >= MAX_CGROUPS) {
         return MAX_CGROUPS;
     }
