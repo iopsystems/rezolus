@@ -1885,6 +1885,23 @@ mod tests {
     }
 
     #[test]
+    fn a_staircase_finer_than_m_is_not_a_train_of_steps() {
+        // A load generator's rate: +10% every 10 samples from 10000, with
+        // noise of about 5 (a recorded load ramp had this shape). Every stair
+        // is hundreds of noise units, but two fit in one M-point segment, so
+        // at the segments' resolution it is a ramp.
+        let values: Vec<f64> = gaussian_noise()
+            .iter()
+            .take(240)
+            .enumerate()
+            .map(|(i, v)| 10_000.0 * 1.1_f64.powi(i as i32 / 10) + 5.0 * v)
+            .collect();
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert!(shifts.len() <= 1, "{shifts:?}");
+    }
+
+    #[test]
     fn a_five_sigma_step_on_a_ramp_is_reported() {
         let mut values = ramp(0.2, true);
         for value in &mut values[150..] {

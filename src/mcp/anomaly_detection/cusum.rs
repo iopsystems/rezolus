@@ -67,52 +67,63 @@ fn trimmed_mean(values: &[f64]) -> f64 {
     middle.iter().map(|v| v / middle.len() as f64).sum()
 }
 
-/// Least-squares line through the samples of `segment` that `keep` marks,
-/// at positions 0, 1, ..., evaluated at position `at`. `None` with no sample.
-fn line_at(segment: &[f64], keep: &[bool], at: f64) -> Option<f64> {
-    let (mut n, mut sum_t, mut sum_y) = (0.0, 0.0, 0.0);
-    for (t, (&y, _)) in segment
-        .iter()
-        .zip(keep)
-        .enumerate()
-        .filter(|(_, (_, k))| **k)
-    {
-        n += 1.0;
-        sum_t += t as f64;
-        sum_y += y;
-    }
-    if n == 0.0 {
-        return None;
-    }
-    let (mean_t, mean_y) = (sum_t / n, sum_y / n);
-    let (mut sxx, mut sxy) = (0.0, 0.0);
-    for (t, (&y, _)) in segment
-        .iter()
-        .zip(keep)
-        .enumerate()
-        .filter(|(_, (_, k))| **k)
-    {
-        sxx += (t as f64 - mean_t).powi(2);
-        sxy += (t as f64 - mean_t) * (y - mean_y);
-    }
-    let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-    Some(mean_y + slope * (at - mean_t))
+/// A least-squares line over sample positions 0, 1, ...
+#[derive(Clone, Copy)]
+struct Line {
+    mean_t: f64,
+    mean_y: f64,
+    slope: f64,
 }
 
-/// A line through `segment` at position `at`, robust to isolated spikes: fit
-/// by least squares, leave out up to a fifth of the samples (the largest
-/// residuals beyond 3 robust standard deviations), and fit again. The fifth
-/// matches the 20% trim elsewhere here: a spike is left out, but a minority
-/// cluster at another level (a step just inside the segment) is not, which
-/// keeps the strongest split at the step's edge.
-fn robust_line_at(segment: &[f64], at: f64) -> Option<f64> {
+impl Line {
+    /// Fit the samples of `segment` that `keep` marks. `None` with no sample.
+    fn fit(segment: &[f64], keep: &[bool]) -> Option<Self> {
+        let kept = || {
+            segment
+                .iter()
+                .zip(keep)
+                .enumerate()
+                .filter(|(_, (_, k))| **k)
+                .map(|(t, (&y, _))| (t as f64, y))
+        };
+        let n = kept().count() as f64;
+        if n == 0.0 {
+            return None;
+        }
+        let mean_t = kept().map(|(t, _)| t).sum::<f64>() / n;
+        let mean_y = kept().map(|(_, y)| y).sum::<f64>() / n;
+        let (mut sxx, mut sxy) = (0.0, 0.0);
+        for (t, y) in kept() {
+            sxx += (t - mean_t).powi(2);
+            sxy += (t - mean_t) * (y - mean_y);
+        }
+        let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+        Some(Self {
+            mean_t,
+            mean_y,
+            slope,
+        })
+    }
+
+    fn at(&self, t: f64) -> f64 {
+        self.mean_y + self.slope * (t - self.mean_t)
+    }
+}
+
+/// A line through `segment`, robust to isolated spikes, with the sum of its
+/// squared residuals and the number of samples it was fitted to: fit by least
+/// squares, leave out up to a fifth of the samples (the largest residuals
+/// beyond 3 robust standard deviations), and fit again. The fifth matches the
+/// 20% trim elsewhere here: a spike is left out, but a minority cluster at
+/// another level (a step just inside the segment) is not, which keeps the
+/// strongest split at the step's edge.
+fn robust_line(segment: &[f64]) -> Option<(Line, f64, usize)> {
     let mut keep = vec![true; segment.len()];
-    let first = line_at(segment, &keep, 0.0)?;
-    let slope = line_at(segment, &keep, 1.0)? - first;
+    let line = Line::fit(segment, &keep)?;
     let residuals: Vec<f64> = segment
         .iter()
         .enumerate()
-        .map(|(t, y)| (y - (first + slope * t as f64)).abs())
+        .map(|(t, y)| (y - line.at(t as f64)).abs())
         .collect();
     let mut sorted = residuals.clone();
     sorted.sort_by(f64::total_cmp);
@@ -127,7 +138,18 @@ fn robust_line_at(segment: &[f64], at: f64) -> Option<f64> {
             }
         }
     }
-    line_at(segment, &keep, at)
+    let line = Line::fit(segment, &keep)?;
+    let (mut squares, mut kept) = (0.0, 0);
+    for (t, (y, _)) in segment
+        .iter()
+        .zip(&keep)
+        .enumerate()
+        .filter(|(_, (_, k))| **k)
+    {
+        squares += (y - line.at(t as f64)).powi(2);
+        kept += 1;
+    }
+    Some((line, squares, kept))
 }
 
 /// The step at `index` that the series' slope does not explain.
@@ -138,17 +160,25 @@ fn robust_line_at(segment: &[f64], at: f64) -> Option<f64> {
 /// It is zero on a ramp of any slope and on a quadratic, the size of the step
 /// on a step (also on a step on a ramp), and half a sample of slope at a
 /// corner where a ramp levels off at `index`.
+///
+/// The excess is also zero when it is less than K times the residual standard
+/// deviation of the two fits. When a line does not describe the segments (a
+/// staircase whose stairs are shorter than M, an oscillation), the difference
+/// at the boundary is not evidence of a step: a load generator raising its
+/// rate 10% every 10 samples, with noise of 0.05% of the rate, otherwise
+/// scored every split from M to the end as a step of hundreds of noise units.
 pub(super) fn step_excess(values: &[f64], index: usize) -> f64 {
     let m = TREND_MIN_SEGMENT_POINTS;
     let before = &values[index.saturating_sub(m)..index];
     let after = &values[index..(index + m).min(values.len())];
-    let (Some(end_of_before), Some(start_of_after)) = (
-        robust_line_at(before, before.len() as f64 - 0.5),
-        robust_line_at(after, -0.5),
-    ) else {
+    let (
+        Some((line_before, squares_before, kept_before)),
+        Some((line_after, squares_after, kept_after)),
+    ) = (robust_line(before), robust_line(after))
+    else {
         return 0.0;
     };
-    let excess = (start_of_after - end_of_before).abs();
+    let excess = (line_after.at(-0.5) - line_before.at(before.len() as f64 - 0.5)).abs();
     // On a noiseless ramp the excess is rounding error; do not let it reach a
     // zero noise scale and score as infinite.
     let magnitude = before
@@ -156,10 +186,17 @@ pub(super) fn step_excess(values: &[f64], index: usize) -> f64 {
         .chain(after)
         .fold(0.0_f64, |max, v| max.max(v.abs()));
     if excess <= magnitude * 1e-12 {
-        0.0
-    } else {
-        excess
+        return 0.0;
     }
+    // Two lines, two parameters each.
+    let freedom = (kept_before + kept_after).saturating_sub(4);
+    if freedom > 0 {
+        let scatter = ((squares_before + squares_after) / freedom as f64).sqrt();
+        if excess < TREND_MIN_SHIFT_NOISE * scatter {
+            return 0.0;
+        }
+    }
+    excess
 }
 
 /// The deviation of `values[index]` from its neighbourhood: the trimmed mean of
