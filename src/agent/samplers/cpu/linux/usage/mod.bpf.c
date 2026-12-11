@@ -290,7 +290,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_user SEC(".maps");
 
 // per-cgroup system
@@ -299,7 +299,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_system SEC(".maps");
 
 // per-cgroup CPU time belonging to tasks that have since exited
@@ -308,7 +308,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_exited SEC(".maps");
 
 /*
@@ -965,7 +965,8 @@ static __always_inline int account__sched_process_exec(u64* ctx, bool btf) {
         u64* old_utime = bpf_map_lookup_elem(&task_utime, &slot);
         u64* old_stime = bpf_map_lookup_elem(&task_stime, &slot);
         if (old_marker && old_utime && old_stime && *old_marker != 0 &&
-            !(*old_marker & INSTANCE_EXITED) && (*old_marker & ~METADATA_PENDING) != start_time) {
+            !(*old_marker & INSTANCE_EXITED) &&
+            (*old_marker & ~METADATA_PENDING) != start_time) {
             utime = *old_utime;
             stime = *old_stime;
         }
