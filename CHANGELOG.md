@@ -1139,8 +1139,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
-- **The MCP `query` tool returns at most 200 points per matrix series by
-  default.** A series of more than `points` points (default 200) comes back
+- **The MCP `query` tool returns at most 200 points or buckets per matrix
+  series by default.** A series of more than `points` points (default 200) comes back
   as at most that many `buckets` `{t, min, lo, median, hi, max}`, with
   `decimated: true`, `bucket_width` in seconds and `raw_points`, instead of
   `values`. `lo` and `hi` are the quantiles `band` sets (default
