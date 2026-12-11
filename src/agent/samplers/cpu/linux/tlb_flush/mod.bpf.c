@@ -79,7 +79,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_task_switch SEC(".maps");
 
 struct {
@@ -87,7 +87,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_remote_shootdown SEC(".maps");
 
 struct {
@@ -95,7 +95,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_local_shootdown SEC(".maps");
 
 struct {
@@ -103,7 +103,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_local_mm_shootdown SEC(".maps");
 
 struct {
@@ -111,7 +111,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_remote_send_ipi SEC(".maps");
 
 // `btf` is a compile-time constant: true in the tp_btf program, which can read
