@@ -231,6 +231,7 @@ mod tests {
     use super::*;
     use metriken_query::Notice;
     use proptest::prelude::*;
+    use proptest::test_runner::TestCaseError;
     use serde_json::{Value, json};
 
     fn encode(
@@ -385,9 +386,155 @@ mod tests {
         }
     }
 
+    /// The bucket metriken-query's reducer puts a point at `t` in, for
+    /// buckets of `width` aligned to its multiples: its private `bucket_of`.
+    /// A point less than `max(1e-4, 1e-15 * t / width)` widths before a
+    /// boundary goes in the bucket after it. At widths over 10^4 s that
+    /// covers whole seconds, so `floor(t / width)` is not the rule.
+    fn reducer_bucket(t: f64, width: f64) -> i64 {
+        let q = t / width;
+        (q + (q.abs() * 1e-15).max(1e-4)).floor() as i64
+    }
+
+    /// Points at `start` plus the running sum of `gap * step`, encoded over
+    /// `[start, last point]`: every finite point lies within the min and max
+    /// of the bucket the reducer puts it in, every bucket holds a point, and
+    /// every non-finite point is counted in nonfinite_points instead.
+    fn check_buckets(
+        start: u64,
+        step: u64,
+        budget: usize,
+        samples: &[(u64, f64)],
+    ) -> Result<(), TestCaseError> {
+        let mut t = start;
+        let values: Vec<_> = samples
+            .iter()
+            .map(|(gap, v)| {
+                t += gap * step;
+                (t as f64, *v)
+            })
+            .collect();
+        let result = matrix(values.clone());
+        let encoded = encode(
+            &result,
+            start as f64,
+            t as f64,
+            step as f64,
+            &options(budget),
+        )
+        .unwrap();
+        let out: Value = serde_json::from_str(&encoded).unwrap();
+        let series = &out["result"][0];
+        prop_assert_eq!(&series["decimated"], &json!(true));
+        prop_assert_eq!(series["raw_points"].as_u64(), Some(values.len() as u64));
+        let finite: Vec<_> = values.iter().filter(|(_, v)| v.is_finite()).collect();
+        let nonfinite = values.len() - finite.len();
+        prop_assert_eq!(
+            series["nonfinite_points"].as_u64().unwrap_or(0),
+            nonfinite as u64
+        );
+        let width = series["bucket_width"].as_f64().unwrap();
+        let buckets = series["buckets"].as_array().unwrap();
+        prop_assert!(buckets.len() <= budget);
+        let mut covered = 0;
+        let mut previous = None;
+        for bucket in buckets {
+            // A singleton keeps its own time and any other bucket is at its
+            // left edge; the reducer's rule maps either to its bucket.
+            let index = reducer_bucket(bucket["t"].as_f64().unwrap(), width);
+            prop_assert!(previous < Some(index), "buckets out of order at {}", bucket);
+            previous = Some(index);
+            let members: Vec<_> = finite
+                .iter()
+                .filter(|(t, _)| reducer_bucket(*t, width) == index)
+                .collect();
+            prop_assert!(!members.is_empty(), "no point in {}", bucket);
+            covered += members.len();
+            // A non-finite min or max is a string in JSON, so as_f64 fails.
+            let min = bucket["min"].as_f64();
+            let max = bucket["max"].as_f64();
+            prop_assert!(
+                min.is_some() && max.is_some(),
+                "non-finite extrema in {}",
+                bucket
+            );
+            for (_, v) in members {
+                prop_assert!(
+                    min.unwrap() <= *v && *v <= max.unwrap(),
+                    "{} outside {}",
+                    v,
+                    bucket
+                );
+            }
+        }
+        prop_assert_eq!(covered, finite.len());
+        Ok(())
+    }
+
+    /// The minimal input from a CI failure (run 48888139259). The width is
+    /// 10241 s after one retry, and the point 990016 at 1771406251 is 1 s
+    /// (9.8e-5 widths) before the boundary at 1771406252, so the reducer puts
+    /// it in the bucket starting there, not the one `floor(t / width)` names.
+    #[test]
+    fn a_point_just_before_a_boundary_is_checked_in_the_reducers_bucket() {
+        const SAMPLES: &str = "6:0 9:0 9:0 6:0 4:0 6:0 8:0 8:0 5:0 9:7 9:137340 7:-850920 6:317861 3:inf \
+         8:NaN 7:629539 6:338168 6:558892 3:-inf 1:-185704 6:-527389 4:405382 \
+         7:-466628 1:864122 7:-124548 8:-861554 7:955343 9:572501 7:338879 7:273070 \
+         9:-inf 3:-498733 5:NaN 3:-454405 1:807821 6:NaN 6:inf 1:685614 1:-66638 \
+         4:NaN 8:-379599 3:-447208 6:153578 7:-779643 3:-87291 2:-20131 2:-739193 \
+         1:inf 7:757752 4:NaN 6:948831 9:-298326 2:-210755 8:531743 5:NaN 7:293522 \
+         9:inf 8:217485 4:282011 5:inf 3:-220486 6:819431 8:-801746 3:-368993 6:-inf \
+         1:966231 1:-inf 8:723673 4:-748223 1:-454159 5:977901 2:560329 5:786676 \
+         4:773987 4:57944 5:476345 6:-801280 8:-329962 1:-98907 3:516661 2:-945520 \
+         7:-22172 8:593158 3:289289 8:925395 5:138401 4:-inf 3:-83462 5:-198527 \
+         6:-509518 5:-inf 2:-400530 3:489325 4:-792487 4:-987083 1:-860765 5:-inf \
+         3:558030 7:NaN 2:NaN 3:-506751 1:733667 8:NaN 1:961851 8:728401 4:-55956 \
+         7:inf 8:-849679 6:183766 2:-114939 4:676243 3:NaN 9:NaN 5:468121 1:inf \
+         9:-666415 5:-913950 4:-40691 6:NaN 5:-310639 9:inf 9:inf 5:303641 1:-569226 \
+         1:-490108 3:884659 9:-inf 4:-838910 2:-inf 7:-inf 1:NaN 7:NaN 2:NaN 7:746679 \
+         8:950121 7:-265740 9:inf 2:153241 1:-934811 9:-inf 2:inf 5:-884215 4:633860 \
+         4:-742154 3:-51858 9:317274 6:-558242 2:NaN 3:41160 5:-321214 1:-305975 \
+         8:-inf 5:227054 6:NaN 5:NaN 7:-inf 6:-inf 7:-377559 2:-172564 7:inf 9:301040 \
+         2:-inf 4:-454859 2:-inf 8:-210633 2:NaN 3:NaN 7:334426 2:-inf 1:-203183 \
+         2:996285 3:-252834 5:-547447 9:-200649 6:inf 6:-385468 1:-497679 6:-549153 \
+         8:26749 8:134967 2:-950770 4:-475407 9:-924335 3:889636 1:67329 9:NaN \
+         2:-137529 2:862691 3:-inf 9:612825 2:-231818 2:829797 9:-455965 1:-442519 \
+         9:-888528 5:120910 1:-inf 1:537653 2:NaN 7:-162474 7:NaN 1:inf 6:6249 \
+         7:656118 3:288630 2:NaN 8:588235 8:782190 7:-897431 9:-82936 7:924074 \
+         9:484997 8:-524241 3:-570420 9:178516 2:658215 6:-723963 1:417932 5:912493 \
+         7:-803910 1:-596285 5:496359 1:-inf 5:-519559 9:-693600 1:-inf 4:-inf \
+         8:73528 6:-inf 3:317413 3:15825 2:-inf 3:-inf 1:NaN 6:-inf 7:-581570 \
+         6:-523602 4:357699 8:-245952 8:-576021 5:689864 8:NaN 7:-205929 4:-926400 \
+         4:-inf 2:95097 9:-299810 3:298522 2:440751 2:-368771 3:-556264 2:-243220 \
+         1:-817096 8:-338155 3:568241 2:973786 9:NaN 6:-981940 4:733271 3:93136 \
+         6:-956167 9:634824 2:-405149 9:-556639 1:-228797 5:NaN 5:inf 5:-190524 \
+         4:767913 4:569399 1:inf 9:-inf 1:-548495 2:323508 6:587638 9:NaN 9:inf 3:NaN \
+         8:343208 1:744782 8:NaN 9:102468 9:489622 4:-inf 3:-52031 1:547977 4:-365462 \
+         5:403807 6:-551967 6:450301 1:-982827 2:872384 4:190743 4:NaN 4:334149 \
+         8:-637377 6:inf 6:615456 1:245590 5:977569 2:-457030 7:inf 9:797553 3:-42030 \
+         9:-893969 4:477289 8:656684 8:35381 1:134861 6:347683 1:-inf 7:-940172 \
+         2:667293 4:662476 7:-139637 4:-822635 5:NaN 6:-91151 6:NaN 9:NaN 5:inf \
+         5:-116364 3:-inf 6:NaN 2:-inf 5:830768 2:828721 4:-558322 5:inf 3:861444 \
+         3:-316423 7:618997 4:674868 6:181360 4:NaN 7:-843608 4:inf 5:NaN 8:313339 \
+         3:144047 3:-986744 1:939886 9:-289567 1:NaN 8:172590 8:163314 6:813522 3:inf \
+         7:522759 8:376126 8:749926 6:595506 5:-736470 2:-557355 8:580553 5:92857 \
+         8:740645 4:-inf 6:NaN 6:-294108 9:-17164 7:271256 6:-72939 3:NaN 1:865294 \
+         6:688154 5:351271 4:inf 9:990016 5:-920227 2:-inf 4:-522311 7:-819520 6:-inf \
+         7:-683541 6:964199 5:-887541 7:-460731 6:-393309";
+        let samples: Vec<(u64, f64)> = SAMPLES
+            .split_whitespace()
+            .map(|s| {
+                let (gap, v) = s.split_once(':').unwrap();
+                (gap.parse().unwrap(), v.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(samples.len(), 379);
+        let (t, width) = (1771406251.0, 10241.0);
+        assert_eq!(reducer_bucket(t, width), (t / width).floor() as i64 + 1);
+        check_buckets(1771371481, 19, 7, &samples).unwrap();
+    }
+
     proptest! {
-        /// Every finite point lies within its bucket's min and max, and every
-        /// non-finite one is counted in nonfinite_points instead.
         #[test]
         fn bucket_extrema_bracket_every_raw_point(
             start in 1_700_000_000u64..1_800_000_000,
@@ -406,39 +553,7 @@ mod tests {
                 51..400,
             ),
         ) {
-            let mut t = start;
-            let values: Vec<_> = samples.iter().map(|(gap, v)| {
-                t += gap * step;
-                (t as f64, *v)
-            }).collect();
-            let result = matrix(values.clone());
-            let encoded = encode(&result, start as f64, t as f64, step as f64, &options(budget)).unwrap();
-            let out: Value = serde_json::from_str(&encoded).unwrap();
-            let series = &out["result"][0];
-            prop_assert_eq!(&series["decimated"], &json!(true));
-            prop_assert_eq!(series["raw_points"].as_u64(), Some(values.len() as u64));
-            let finite: Vec<_> = values.iter().filter(|(_, v)| v.is_finite()).collect();
-            let nonfinite = values.len() - finite.len();
-            prop_assert_eq!(series["nonfinite_points"].as_u64().unwrap_or(0), nonfinite as u64);
-            let width = series["bucket_width"].as_f64().unwrap();
-            let buckets = series["buckets"].as_array().unwrap();
-            prop_assert!(buckets.len() <= budget);
-            let mut covered = 0;
-            for bucket in buckets {
-                // A singleton keeps its own time; normalize it to its interval.
-                let left = (bucket["t"].as_f64().unwrap() / width).floor() * width;
-                let members: Vec<_> = finite.iter().filter(|(t, _)| *t >= left && *t < left + width).collect();
-                prop_assert!(!members.is_empty());
-                covered += members.len();
-                // A non-finite min or max is a string in JSON, so as_f64 fails.
-                let min = bucket["min"].as_f64();
-                let max = bucket["max"].as_f64();
-                prop_assert!(min.is_some() && max.is_some(), "non-finite extrema in {}", bucket);
-                for (_, v) in members {
-                    prop_assert!(min.unwrap() <= *v && *v <= max.unwrap(), "{} outside {}", v, bucket);
-                }
-            }
-            prop_assert_eq!(covered, finite.len());
+            check_buckets(start, step, budget, &samples)?;
         }
     }
 }
