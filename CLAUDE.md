@@ -256,9 +256,9 @@ target/release/rezolus mcp query run.dendro "sum(irate(blockio_bytes[1m]))" --st
 #   humantime (default 1s, coarser on a recording of more than a million seconds); points at multiples of step
 #   (except cross-cadence: the slower sampler's rows; unstrided histogram functions: one per row), irate() over one step;
 #   each series prints min/max/mean/p50/p90/p99 (nearest rank), over the points strictly above --above when given.
-#   --points N (default 200) caps returned buckets per series. Long matrix series additionally print compact
-#   JSON with buckets {t,min,lo,median,hi,max}, decimated:true and bucket_width in seconds; raise --points
-#   for more detail. --band LO,HI sets the inner quantile pair (default 0.25,0.75, the IQR).
+#   --points N (default 200): a series with more than N points also prints compact JSON of at most N buckets
+#   {t,min,lo,median,hi,max}, decimated:true and bucket_width in seconds; a series with N points or fewer prints
+#   the statistics only. --band LO,HI sets the inner quantile pair (default 0.25,0.75, the IQR).
 #   Statistics still use every evaluated point; --above suppresses bucket JSON. The MCP query tool takes
 #   points and band:[lo,hi] too, returning original values for series fitting the budget, buckets otherwise.
 #   src/mcp/window.rs, shared with the MCP query tool (start/end/step; summarize=true [+ above] returns

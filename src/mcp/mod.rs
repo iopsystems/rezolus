@@ -1878,11 +1878,13 @@ pub fn command() -> Command {
                      \"Active: K of N points above VALUE\" comes first. A series with no\n\
                      such point (none above VALUE, or every point NaN) prints no statistics\n\
                      lines.\n\n\
-                     Series exceeding --points (default 200) additionally print compact\n\
-                     JSON with decimated boxplot buckets and bucket_width in seconds.\n\
-                     Raise --points for more detail; --band LO,HI sets the inner quantiles\n\
-                     (default 0.25,0.75, the IQR). Statistics and --above use all evaluated\n\
-                     points; --above suppresses the bucket JSON.\n\n\
+                     A series with more points than --points (default 200) also prints\n\
+                     compact JSON of at most that many decimated boxplot buckets, with\n\
+                     bucket_width in seconds; a larger --points gives narrower buckets.\n\
+                     A series with no more points than --points prints the statistics\n\
+                     only. --band LO,HI sets the inner quantiles (default 0.25,0.75, the\n\
+                     IQR). Statistics and --above use all evaluated points; --above\n\
+                     suppresses the bucket JSON.\n\n\
                      EXAMPLES:\n    \
                      # Total cycles per second across all CPUs\n    \
                      rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'\n\n    \
@@ -1939,7 +1941,7 @@ pub fn command() -> Command {
                                 .filter(|n| *n > 0)
                                 .ok_or("--points must be a positive integer")
                         })
-                        .help("Per-series bucket budget for appended matrix JSON (default: 200); raise for more detail"),
+                        .help("Bucket budget per series (default: 200); a series with more points also prints at most that many buckets as JSON"),
                 )
                 .arg(
                     clap::Arg::new("band")

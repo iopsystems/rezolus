@@ -1211,7 +1211,7 @@ Options:
       --start <TIME>           Start of the window: Unix seconds or RFC 3339 (default: the recording's start)
       --end <TIME>             End of the window, included: Unix seconds or RFC 3339 (default: the recording's end)
       --step <DURATION>        Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)
-      --points <N>             Per-series bucket budget for appended matrix JSON (default: 200); raise for more detail
+      --points <N>             Bucket budget per series (default: 200); a series with more points also prints at most that many buckets as JSON
       --band <LO,HI>           Inner quantiles of decimated buckets, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)
       --above <VALUE>          Compute each series' statistics over its points strictly above VALUE
       --recording <KEY=VALUE>  Which recording of a multi-recording archive to read, as key=value (e.g. --recording alias=redis)
@@ -1262,11 +1262,13 @@ statistics are over the points strictly above VALUE, and a line
 such point (none above VALUE, or every point NaN) prints no statistics
 lines.
 
-Series exceeding --points (default 200) additionally print compact
-JSON with decimated boxplot buckets and bucket_width in seconds.
-Raise --points for more detail; --band LO,HI sets the inner quantiles
-(default 0.25,0.75, the IQR). Statistics and --above use all evaluated
-points; --above suppresses the bucket JSON.
+A series with more points than --points (default 200) also prints
+compact JSON of at most that many decimated boxplot buckets, with
+bucket_width in seconds; a larger --points gives narrower buckets.
+A series with no more points than --points prints the statistics
+only. --band LO,HI sets the inner quantiles (default 0.25,0.75, the
+IQR). Statistics and --above use all evaluated points; --above
+suppresses the bucket JSON.
 
 EXAMPLES:
     # Total cycles per second across all CPUs
@@ -1299,7 +1301,7 @@ Options:
           Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)
 
       --points <N>
-          Per-series bucket budget for appended matrix JSON (default: 200); raise for more detail
+          Bucket budget per series (default: 200); a series with more points also prints at most that many buckets as JSON
 
       --band <LO,HI>
           Inner quantiles of decimated buckets, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)
