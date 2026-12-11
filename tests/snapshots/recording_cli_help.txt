@@ -661,7 +661,7 @@ Arguments:
 Options:
   -o, --output <PATH>        Write the filtered recording to this new .dendro (default: rewrite the input in place)
       --samplers <A,B,...>   Comma-separated sampler names to KEEP; every other sampler's tables are dropped. Filtering is by sampler, so a sampler's group tables go together
-      --metrics <SELECTOR>   Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including recording labels. Bare names keep all series; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
+      --metrics <SELECTOR>   Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels (host, source, --label); __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
       --metrics-file <PATH>  Read one metric name or PromQL selector per line; skip blank lines and lines starting with #. Combine with --metrics
   -h, --help                 Print help (see more with '--help')
 --- stderr
@@ -672,8 +672,11 @@ Options:
 Shrink a .dendro recording: --samplers keeps whole SAMPLERS (a sampler's group
 tables go together) and --metrics keeps matching metric series.
 Select by bare name (all series) or by a PromQL selector with =, !=, =~
-or !~ label matchers, as in a query. Repeat --metrics to keep the union.
-Comma-separated bare names are also accepted. --metrics-file reads one
+or !~ label matchers, as in a query; a __name__ matcher takes = only.
+A bare name is a metric or physical column name, not parsed as PromQL.
+Repeat --metrics to keep the union. Comma-separated bare names are
+also accepted. A selector that matches no series is reported as a
+warning. --metrics-file reads one
 selector per line, skipping blank lines and lines starting with #; it
 can be combined with --metrics. Unmatched series are removed from columns
 or long-table rows and occupants. Timestamp and acquisition-window
@@ -703,7 +706,7 @@ Options:
           Comma-separated sampler names to KEEP; every other sampler's tables are dropped. Filtering is by sampler, so a sampler's group tables go together
 
       --metrics <SELECTOR>
-          Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including recording labels. Bare names keep all series; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
+          Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels (host, source, --label); __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
 
       --metrics-file <PATH>
           Read one metric name or PromQL selector per line; skip blank lines and lines starting with #. Combine with --metrics

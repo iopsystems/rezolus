@@ -734,7 +734,7 @@ mod help {
     pub(super) const FILTER_ABOUT: &str =
         "Shrink a .dendro recording to the {table_noun} or metrics named";
 
-    pub(super) const FILTER_METRICS: &str = "Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including recording labels. Bare names keep all series; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and {table_flag}";
+    pub(super) const FILTER_METRICS: &str = "Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels (host, source, --label); __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and {table_flag}";
 
     pub(super) const RECORDING_LONG: &str = "Offline operations on recordings: the .dendro archives that\n\
                  {writers}.\n\n\
@@ -956,8 +956,11 @@ mod help {
 
     pub(super) const FILTER_LONG: &str = "Shrink a .dendro recording: {table_keep} and --metrics keeps matching metric series.\n\
                          Select by bare name (all series) or by a PromQL selector with =, !=, =~\n\
-                         or !~ label matchers, as in a query. Repeat --metrics to keep the union.\n\
-                         Comma-separated bare names are also accepted. --metrics-file reads one\n\
+                         or !~ label matchers, as in a query; a __name__ matcher takes = only.\n\
+                         A bare name is a metric or physical column name, not parsed as PromQL.\n\
+                         Repeat --metrics to keep the union. Comma-separated bare names are\n\
+                         also accepted. A selector that matches no series is reported as a\n\
+                         warning. --metrics-file reads one\n\
                          selector per line, skipping blank lines and lines starting with #; it\n\
                          can be combined with --metrics. Unmatched series are removed from columns\n\
                          or long-table rows and occupants. Timestamp and acquisition-window\n\

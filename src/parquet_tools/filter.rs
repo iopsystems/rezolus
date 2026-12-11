@@ -121,13 +121,35 @@ fn metric_inputs(args: &super::cli::FilterArgs) -> Result<Option<BTreeSet<String
 }
 
 struct MetricSelector {
+    input: String,
     names: BTreeSet<String>,
     bare: bool,
     labels: metriken_query::Labels,
+    /// Whether any series matched, for the warning about a selector that
+    /// matched nothing.
+    matched: std::cell::Cell<bool>,
 }
 
 impl MetricSelector {
     fn parse(input: &str) -> Result<Self, String> {
+        // A value with no `{` is a metric name, matched by `KeepMetrics`
+        // as a name or a physical column name, and is not parsed as PromQL:
+        // `restarts_api-1` and `nan` are column names PromQL refuses.
+        if !input.contains('{') {
+            return Ok(Self {
+                input: input.to_string(),
+                names: BTreeSet::from([input.to_string()]),
+                bare: true,
+                labels: metriken_query::Labels::default(),
+                matched: std::cell::Cell::new(false),
+            });
+        }
+        if let Some(op) = name_matcher_op(input) {
+            return Err(format!(
+                "invalid metric selector {input:?}: __name__ supports only =, not {op}; \
+                 name the metric before the braces"
+            ));
+        }
         let labels = metriken_query::selector_filter(input)
             .map_err(|e| format!("invalid metric selector {input:?}: {e}"))?;
         let names = metriken_query::referenced_metrics(input)
@@ -135,16 +157,19 @@ impl MetricSelector {
             .into_iter()
             .collect();
         Ok(Self {
+            input: input.to_string(),
             names,
-            bare: !input.contains('{'),
+            bare: false,
             labels,
+            matched: std::cell::Cell::new(false),
         })
     }
 
     fn matches(&self, field: &arrow::datatypes::Field, labels: &metriken_query::Labels) -> bool {
         use dendro::rewrite::ColumnFilter;
         let name_matches = if self.bare {
-            // Preserve bare names' historical physical-column aliases.
+            // A bare name also keeps a column whose physical name, or the
+            // part before its first `:`, is the name.
             metriken_storage::KeepMetrics::new(&self.names).keep(field)
         } else {
             let name = field
@@ -159,8 +184,56 @@ impl MetricSelector {
                 });
             self.names.is_empty() || self.names.contains(name)
         };
-        name_matches && labels.matches(&self.labels)
+        let matched = name_matches && labels.matches(&self.labels);
+        if matched {
+            self.matched.set(true);
+        }
+        matched
     }
+}
+
+/// The operator of a `__name__` matcher other than `=` in `selector`'s
+/// braces, if there is one. Quoted label values are skipped, so a value
+/// containing `__name__!=` is not mistaken for a matcher.
+fn name_matcher_op(selector: &str) -> Option<&'static str> {
+    let Some(open) = selector.find('{') else {
+        return None;
+    };
+    let body = &selector[open + 1..];
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    if bytes[i] == b'\\' && quote != b'`' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'_' if body[i..].starts_with("__name__")
+                && (i == 0 || !is_label_byte(bytes[i - 1])) =>
+            {
+                let rest = body[i + "__name__".len()..].trim_start();
+                for op in ["!=", "=~", "!~"] {
+                    if rest.starts_with(op) {
+                        return Some(op);
+                    }
+                }
+                i += "__name__".len();
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn is_label_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// Apply selectors to the sealed staging copy, never to the input. Work one
@@ -285,7 +358,12 @@ fn select_segment(
             }
         }
         metriken_storage::labeled::add_labels(&mut labels, extra);
-        selectors.iter().any(|s| s.matches(field, &labels))
+        // Every selector is evaluated (no short circuit), so each one's
+        // `matched` is set for the warning about a selector that matched
+        // nothing.
+        selectors
+            .iter()
+            .fold(false, |any, s| s.matches(field, &labels) || any)
     };
     // Match per physical column/occupant once, rather than once per sample.
     let decisions: BTreeMap<_, Vec<bool>> = if is_long {
@@ -572,6 +650,9 @@ fn filter_dendro(
     drop(src);
     if let Some(selectors) = &selectors {
         filter_series(&mut dst, selectors)?;
+        for s in selectors.iter().filter(|s| !s.matched.get()) {
+            eprintln!("warning: --metrics {} matched no series", s.input);
+        }
     }
 
     // An occupant stream whose table did not survive the projection names
@@ -975,6 +1056,40 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_physical_column_name_keeps_that_column() {
+        // `restarts_api-1` is not valid PromQL; a bare name is matched as a
+        // name or physical column name without being parsed.
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pods.dendro");
+        labelled_fixture(&src, false, ::rez::fixtures::Finish::Finalized);
+        let out = dir.path().join("one.dendro");
+        filter_dendro(
+            &src,
+            &keep(None, Some(&set(&["restarts_api-1"]))),
+            Some(&out),
+        )
+        .unwrap();
+        let kept = answer(&out, "restarts");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].metric.get("pod").map(String::as_str), Some("api-1"));
+    }
+
+    #[test]
+    fn name_matcher_op_finds_only_unsupported_name_matchers() {
+        for (selector, op) in [
+            (r#"{__name__!="x"}"#, Some("!=")),
+            (r#"{pod="a", __name__=~"x.*"}"#, Some("=~")),
+            (r#"{__name__ !~ "x"}"#, Some("!~")),
+            (r#"{__name__="x"}"#, None),
+            (r#"x{pod="__name__!=y"}"#, None),
+            (r#"x{pod="a\"__name__!=", ns="b"}"#, None),
+            (r#"x{my__name__!="y"}"#, None),
+        ] {
+            assert_eq!(name_matcher_op(selector), op, "{selector}");
+        }
+    }
+
+    #[test]
     fn long_selectors_prune_rows_and_occupant_restatements() {
         use ::rez::occupants;
         use arrow::array::{Array, UInt64Array};
@@ -1236,7 +1351,14 @@ mod tests {
         let src = dir.path().join("pods.dendro");
         labelled_fixture(&src, false, ::rez::fixtures::Finish::Finalized);
         let before = std::fs::read(&src).unwrap();
-        for bad in [r#"restarts{pod=~"["}"#, "sum(restarts)", "restarts{pod=}"] {
+        for bad in [
+            r#"restarts{pod=~"["}"#,
+            "sum(restarts{pod=\"api-1\"})",
+            "restarts{pod=}",
+            r#"{__name__!="restarts", pod="api-1"}"#,
+            r#"{__name__=~"rest.*"}"#,
+            r#"{__name__ !~ "x"}"#,
+        ] {
             let args = cli_args(&[
                 "recording",
                 "filter",
