@@ -195,7 +195,7 @@ fn read_tools() -> Vec<Value> {
         },
         {
             "name": "query",
-            "description": "Execute a PromQL query and return results as JSON in the Prometheus format (resultType vector/matrix/scalar and result). Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
+            "description": "Execute a PromQL query and return JSON (resultType vector/matrix/scalar and result). The default matrix output is a decimated summary: series over 200 points return buckets {t, min, lo, median, hi, max}, decimated: true, and bucket_width in seconds. Buckets are aligned to multiples of bucket_width from the Unix epoch; t identifies the bucket (a singleton keeps its original timestamp). Raise points to return more detail; series fitting the budget retain their original values. The inner band defaults to the IQR; acquisition-window uncertainty is separate (unc_lo/unc_hi). Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -223,6 +223,20 @@ fn read_tools() -> Vec<Value> {
                     "step": {
                         "type": ["string", "number"],
                         "description": "Time between evaluations: a humantime string (10s, 500ms, 1m) or seconds as a JSON number, fractional allowed (a digit-only string is refused). Defaults to 1 second, or a coarser whole number of seconds that keeps the window within 1,000,000 points. irate() is the rate over one step, so a larger step also averages over a longer interval."
+                    },
+                    "points": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 200,
+                        "description": "Maximum returned buckets per matrix series (default 200). Raise this budget for more detail. Series fitting it retain their original points. Evaluation and summarize statistics are unchanged."
+                    },
+                    "band": {
+                        "type": "array",
+                        "items": {"type": "number", "minimum": 0, "maximum": 1},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "default": [0.25, 0.75],
+                        "description": "Inner quantile pair [lo, hi], ordered within [0, 1], for decimated buckets; defaults to the IQR [0.25, 0.75]. Separate from acquisition-window uncertainty."
                     },
                     "summarize": {
                         "type": "boolean",
@@ -1146,6 +1160,14 @@ impl Server {
         let step = arg("step")
             .map(|v| duration_ns_of(v, "step").map(|ns| ns as f64 / 1e9))
             .transpose()?;
+        let points = arg("points")
+            .map(super::window::points_of_value)
+            .transpose()?
+            .unwrap_or(super::window::DEFAULT_POINTS);
+        let band = arg("band")
+            .map(super::window::band_of_value)
+            .transpose()?
+            .unwrap_or([0.25, 0.75]);
         let summarize = match arg("summarize") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -1172,7 +1194,18 @@ impl Server {
             let summary = super::window::summary_json(&result, &window, above)?;
             return Ok(serde_json::to_string_pretty(&summary)?);
         }
-        Ok(serde_json::to_string_pretty(&result)?)
+        Ok(dashboard::display_json::encode_query_json(
+            reader.as_ref(),
+            &result,
+            window.read_start,
+            window.covered_end,
+            window.step,
+            &metriken_query::DisplayOptions {
+                budget: points,
+                band,
+                ..Default::default()
+            },
+        )?)
     }
 
     /// Extract structured features from a recording and return the overview
@@ -2875,12 +2908,106 @@ mod tests {
                 .execute_query(&json!({
                     "parquet_file": path.to_str().unwrap(), "query": "sum(irate(jobs[2s]))",
                     "start": null, "end": null, "step": null, "summarize": null, "above": null,
+                    "points": null, "band": null,
                 }))
                 .await
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(out["resultType"], "matrix");
+    }
+
+    #[tokio::test]
+    async fn query_budgets_long_recordings_and_matches_the_viewer() {
+        use ::rez::fixtures::{gauge, map, snap, write_dendro, Finish, Source, ANCHOR};
+        use metriken_query::{DisplayOptions, DisplayResult};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.dendro");
+        let rows = (0..=3600u64)
+            .map(|t| {
+                let ts = ANCHOR + t * 1_000_000_000;
+                (
+                    snap(
+                        ts,
+                        vec![],
+                        vec![gauge("load", "load", (t % 97) as i64, None)],
+                    ),
+                    ts,
+                )
+            })
+            .collect();
+        write_dendro(
+            &path,
+            &[Source {
+                labels: map(&[("source", "rezolus")]),
+                metadata: map(&[("source", "rezolus")]),
+                rows,
+            }],
+            None,
+            Finish::Finalized,
+        );
+        let server = Server::new();
+        let args = json!({"parquet_file": path.to_str().unwrap(), "query": "load"});
+        let run = |args: Value| {
+            let server = &server;
+            async move {
+                serde_json::from_str::<Value>(&server.execute_query(&args).await.unwrap()).unwrap()
+            }
+        };
+        let default = run(args.clone()).await;
+        assert_eq!(default["resultType"], "matrix");
+        let reader = server
+            .get_reader_selected(path.to_str().unwrap(), &Default::default())
+            .await
+            .unwrap();
+        let window = super::super::window::resolve(reader.time_range(), None, None, None).unwrap();
+        let opts = DisplayOptions {
+            budget: super::super::window::DEFAULT_POINTS,
+            ..Default::default()
+        };
+        let display = reader
+            .query_range_display(
+                "load",
+                window.read_start,
+                window.covered_end,
+                window.step,
+                &opts,
+            )
+            .unwrap();
+        let DisplayResult::Series { result, .. } = display else {
+            panic!("expected series")
+        };
+        assert!(!result.is_empty());
+        for (series, viewer) in default["result"].as_array().unwrap().iter().zip(result) {
+            assert_eq!(series["decimated"], true);
+            assert!(series["buckets"].as_array().unwrap().len() <= opts.budget);
+            assert!(series["bucket_width"].as_f64().unwrap() > 1.0);
+            assert_eq!(
+                series["buckets"],
+                serde_json::to_value(viewer.points).unwrap()
+            );
+        }
+        let raw = super::super::window::query(reader.as_ref(), "load", &window).unwrap();
+        let mut detailed = args.clone();
+        detailed["points"] = json!(10_000);
+        assert_eq!(run(detailed).await, serde_json::to_value(raw).unwrap());
+
+        let mut limited = args.clone();
+        limited["points"] = json!(7);
+        limited["band"] = json!([0.0, 1.0]);
+        let limited_out = run(limited.clone()).await;
+        for series in limited_out["result"].as_array().unwrap() {
+            assert!(series["buckets"].as_array().unwrap().len() <= 7);
+            for bucket in series["buckets"].as_array().unwrap() {
+                assert_eq!(bucket["lo"], bucket["min"]);
+                assert_eq!(bucket["hi"], bucket["max"]);
+            }
+        }
+        // Summaries use the full-resolution matrix regardless of display options.
+        let mut summary = args;
+        summary["summarize"] = json!(true);
+        limited["summarize"] = json!(true);
+        assert_eq!(run(limited).await, run(summary).await);
     }
 
     /// The window and summary arguments are checked before the query runs.
@@ -2893,6 +3020,18 @@ mod tests {
         let file = path.to_str().unwrap();
         let start = ::rez::fixtures::ANCHOR as f64 / 1e9;
         for (extra, want) in [
+            (json!({"points": 0}), "points must be a positive integer"),
+            (json!({"points": -1}), "points must be a positive integer"),
+            (json!({"points": 1.5}), "points must be a positive integer"),
+            (
+                json!({"points": "200"}),
+                "points must be a positive integer",
+            ),
+            (json!({"band": [0.8, 0.2]}), "band must be a pair"),
+            (json!({"band": [-0.1, 0.8]}), "band must be a pair"),
+            (json!({"band": [0.2, 1.1]}), "band must be a pair"),
+            (json!({"band": [0.2]}), "band must be a pair"),
+            (json!({"band": "0.25,0.75"}), "band must be a pair"),
             (json!({"above": 1}), "set summarize to true"),
             (
                 json!({"summarize": "yes"}),
