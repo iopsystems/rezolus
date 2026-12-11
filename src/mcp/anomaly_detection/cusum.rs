@@ -23,40 +23,57 @@ pub struct CusumAnalysis {
 // K=3 rejects small baseline wander even when averaging makes it statistically
 // significant; a 5-sigma step remains comfortably above this practical floor.
 pub(super) const TREND_MIN_SHIFT_NOISE: f64 = 3.0;
-// M=20 gives each local mean enough samples to suppress single-point noise,
+// M=20 gives each trimmed mean enough samples to suppress single-point noise,
 // while retaining short sustained events in a 300-point recording.
 pub(super) const TREND_MIN_SEGMENT_POINTS: usize = 20;
+// Beyond 100 noise units the exact ratio adds little useful ranking information;
+// capping also keeps degenerate scales and floating-point overflow out of JSON.
+pub(super) const MAX_SEVERITY_SCORE: f64 = 100.0;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TrendChangePoint {
     pub index: usize,
-    /// Absolute difference of adjacent segment means, in raw-series noise units.
+    /// Absolute difference of adjacent trimmed means, in raw-series noise units.
     pub severity_score: f64,
 }
 
 pub(super) fn noise_units(magnitude: f64, noise: f64) -> f64 {
     if noise > 0.0 {
-        (magnitude / noise).min(f64::MAX)
+        let score = magnitude / noise;
+        if score.is_nan() {
+            0.0 // An overflowed inf/inf is not evidence of a significant change.
+        } else {
+            score.clamp(0.0, MAX_SEVERITY_SCORE)
+        }
     } else if magnitude > 0.0 {
-        // A nonzero shift in a noiseless series has maximal severity. Keep JSON finite.
-        f64::MAX
+        MAX_SEVERITY_SCORE
     } else {
         0.0
     }
 }
 
-pub(super) fn mean_shift(values: &[f64], index: usize) -> f64 {
+fn trimmed_mean(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    // Trim 20% from either tail: four samples per full segment, so an isolated
+    // spike cannot move the statistic, while retaining more precision than a median.
+    let trim = sorted.len() / 5;
+    let middle = &sorted[trim..sorted.len() - trim];
+    middle.iter().map(|v| v / middle.len() as f64).sum()
+}
+
+pub(super) fn segment_shift(values: &[f64], index: usize) -> f64 {
     let m = TREND_MIN_SEGMENT_POINTS;
     let before = &values[index.saturating_sub(m)..index];
     let after = &values[index..(index + m).min(values.len())];
     if before.is_empty() || after.is_empty() {
         return 0.0;
     }
-    (after.iter().sum::<f64>() / after.len() as f64
-        - before.iter().sum::<f64>() / before.len() as f64)
-        .abs()
+    (trimmed_mean(after) - trimmed_mean(before)).abs()
 }
 
+/// Compare two full M-point segments. No split is tested within M points of
+/// either end, and recordings shorter than 2M (40 points) have no TrendChange.
 fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     let m = TREND_MIN_SEGMENT_POINTS;
     let mut changes: Vec<TrendChangePoint> = Vec::new();
@@ -66,31 +83,42 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
 
     // Compare adjacent M-point segments on RAW samples, independently of Allan
     // smoothing or the global mean (which itself changes during a level shift).
-    let mut last_candidate = None;
+    let mut candidates = Vec::new();
     for index in m..=values.len() - m {
-        let shift = mean_shift(values, index);
+        let shift = segment_shift(values, index);
         let severity_score = noise_units(shift, noise);
         if shift == 0.0 || severity_score < TREND_MIN_SHIFT_NOISE {
             continue;
         }
-        // Merge a cluster of nearby threshold crossings into its strongest split.
-        // This also refines the location rather than reporting CUSUM's delayed alarms.
-        if last_candidate.is_some_and(|previous| index - previous < m) {
-            let previous = changes.last_mut().unwrap();
-            if shift > mean_shift(values, previous.index) {
-                *previous = TrendChangePoint {
-                    index,
-                    severity_score,
-                };
-            }
-        } else {
-            changes.push(TrendChangePoint {
-                index,
-                severity_score,
-            });
-        }
-        last_candidate = Some(index);
+        candidates.push(TrendChangePoint {
+            index,
+            severity_score,
+        });
     }
+    // Pick the strongest split first and merge only within M of a selected
+    // split. Discarded crossings must not extend the merge radius: a chain of
+    // crossings can otherwise swallow separate steps more than M points apart.
+    candidates.sort_by(|a, b| {
+        b.severity_score
+            .total_cmp(&a.severity_score)
+            // Trimming can give an exact step a short plateau of equal scores.
+            // Prefer its observed edge over the first crossing on that plateau.
+            .then_with(|| {
+                (values[b.index] - values[b.index - 1])
+                    .abs()
+                    .total_cmp(&(values[a.index] - values[a.index - 1]).abs())
+            })
+            .then_with(|| a.index.cmp(&b.index))
+    });
+    for candidate in candidates {
+        if changes
+            .iter()
+            .all(|chosen| chosen.index.abs_diff(candidate.index) >= m)
+        {
+            changes.push(candidate);
+        }
+    }
+    changes.sort_by_key(|change| change.index);
     changes
 }
 
@@ -577,6 +605,17 @@ fn run_standard_cusum(values: &[f64], mean: f64, k: f64, h: f64) -> (Vec<usize>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn severity_scores_are_bounded_even_for_degenerate_scales() {
+        for magnitude in [0.0, 1.0, f64::MAX, f64::INFINITY, f64::NAN] {
+            for scale in [0.0, f64::MIN_POSITIVE, 1.0, f64::INFINITY, f64::NAN] {
+                let score = noise_units(magnitude, scale);
+                assert!(score.is_finite());
+                assert!((0.0..=MAX_SEVERITY_SCORE).contains(&score));
+            }
+        }
+    }
 
     #[test]
     fn trend_changes_require_two_full_segments() {

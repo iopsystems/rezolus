@@ -954,6 +954,25 @@ fn run_detect_anomalies(file: PathBuf, query: Option<String>, selector: &Recordi
     run_exhaustive_detection(reader);
 }
 
+struct MetricAnomalySummary {
+    metric: String,
+    metric_type: String,
+    total: usize,
+    high: usize,
+    medium: usize,
+    low: usize,
+    max_severity: f64,
+}
+
+fn sort_metric_anomalies(metrics: &mut [MetricAnomalySummary]) {
+    // Rank metrics by their most severe anomaly, matching the detailed output.
+    metrics.sort_by(|a, b| {
+        b.max_severity
+            .total_cmp(&a.max_severity)
+            .then_with(|| a.metric.cmp(&b.metric))
+    });
+}
+
 fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     // Metrics to skip - these are raw building blocks or redundant metrics
     let skip_metrics = [
@@ -1089,15 +1108,15 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
                         .count();
 
                     total_anomalies += result.anomalies.len();
-                    metrics_with_anomalies.push((
-                        metric_name.clone(),
-                        metric_type.to_string(),
-                        result.anomalies.len(),
-                        high_severity,
-                        medium_severity,
-                        low_severity,
-                        result.anomalies[0].severity_score,
-                    ));
+                    metrics_with_anomalies.push(MetricAnomalySummary {
+                        metric: metric_name.clone(),
+                        metric_type: metric_type.to_string(),
+                        total: result.anomalies.len(),
+                        high: high_severity,
+                        medium: medium_severity,
+                        low: low_severity,
+                        max_severity: result.anomalies[0].severity_score,
+                    });
                 }
             }
             Err(_e) => {
@@ -1119,10 +1138,18 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         println!("Metrics with Anomalies:");
         println!("----------------------");
 
-        // Rank metrics by their most severe anomaly, matching the detailed output.
-        metrics_with_anomalies.sort_by(|a, b| b.6.total_cmp(&a.6).then_with(|| a.0.cmp(&b.0)));
+        sort_metric_anomalies(&mut metrics_with_anomalies);
 
-        for (metric, metric_type, total, high, medium, low, _) in metrics_with_anomalies {
+        for MetricAnomalySummary {
+            metric,
+            metric_type,
+            total,
+            high,
+            medium,
+            low,
+            ..
+        } in metrics_with_anomalies
+        {
             let type_label = match metric_type.as_ref() {
                 "counter" => "COUNTER",
                 "gauge" => "GAUGE",
@@ -2006,6 +2033,37 @@ pub(crate) mod tests {
     use metriken::Window;
     use metriken_exposition::{Counter, Snapshot};
     use std::collections::{BTreeMap, HashMap};
+
+    #[test]
+    fn exhaustive_anomalies_sort_by_severity_before_counts() {
+        let mut metrics: Vec<_> = [
+            ("many_small", 200, 1.0),
+            ("z_step", 1, 5.0),
+            ("a_step", 2, 5.0),
+        ]
+        .into_iter()
+        .map(|(name, total, max_severity)| MetricAnomalySummary {
+            metric: name.to_string(),
+            metric_type: "gauge".to_string(),
+            total,
+            high: total,
+            medium: 0,
+            low: 0,
+            max_severity,
+        })
+        .collect();
+        sort_metric_anomalies(&mut metrics);
+        assert!(metrics
+            .windows(2)
+            .all(|m| m[0].max_severity >= m[1].max_severity));
+        assert_eq!(
+            metrics
+                .iter()
+                .map(|m| m.metric.as_str())
+                .collect::<Vec<_>>(),
+            ["a_step", "z_step", "many_small"]
+        );
+    }
 
     #[test]
     fn format_query_result_shows_rate_bounds() {

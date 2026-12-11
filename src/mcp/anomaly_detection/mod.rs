@@ -58,9 +58,8 @@ pub struct Anomaly {
     pub index: usize,
     pub anomaly_type: AnomalyType,
     pub severity: AnomalySeverity,
-    /// Common descending ranking: TrendChange/LevelShift use the local mean
-    /// shift divided by differenced noise (MAD, RMS fallback when MAD=0); PointOutlier uses deviation from
-    /// the MAD median / (1.4826 * MAD); Combined uses the larger of the two.
+    /// Descending noise-unit ranking, bounded to [0, 100]. See the shared bins
+    /// in `AnomalySeverity::from_score` for how each anomaly kind is normalized.
     #[serde(default)]
     pub severity_score: f64,
     pub confidence: f64,
@@ -84,8 +83,11 @@ pub enum AnomalySeverity {
 
 impl AnomalySeverity {
     fn from_score(score: f64) -> Self {
-        // Shared noise-unit bins keep the display groups consistent with numeric
-        // ranking: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical.
+        // Shared noise-unit bins: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical.
+        // TrendChange/LevelShift: adjacent trimmed-mean shift / differenced
+        // noise (1.4826*MAD/sqrt(2), RMS fallback). PointOutlier: deviation from
+        // the median / (1.4826*MAD), with the largest deviation as a conservative
+        // scale when MAD=0. Combined: max(point, shift). Scores cap at 100.
         match score {
             s if s >= 10.0 => Self::Critical,
             s if s >= 5.0 => Self::High,
@@ -842,6 +844,17 @@ fn identify_anomalies(
     let (values, raw_values) = series;
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
+    let point_noise = if mad.mad > 0.0 {
+        mad.mad * 1.4826
+    } else {
+        // With no measurable baseline noise, use the largest observed deviation
+        // as a conservative scale. A few sparse counter increments then score
+        // at most one, rather than outranking a real step just because MAD=0.
+        values
+            .iter()
+            .map(|value| (value - mad.median).abs())
+            .fold(0.0, f64::max)
+    };
 
     for &idx in &mad.outliers {
         *anomaly_scores.entry(idx).or_insert(0.0) += 1.0;
@@ -1061,14 +1074,13 @@ fn identify_anomalies(
                 AnomalyType::LevelShift
             } else {
                 // Noise transitions, cliffs and their neighbours are evidence,
-                // but cannot become TrendChange without a sustained mean shift.
+                // but cannot become TrendChange without a sustained robust shift.
                 continue;
             };
 
-            let point_score =
-                cusum::noise_units((values[idx] - mad.median).abs(), mad.mad * 1.4826);
+            let point_score = cusum::noise_units((values[idx] - mad.median).abs(), point_noise);
             let shift_score =
-                cusum::noise_units(cusum::mean_shift(raw_values, idx), cusum.noise_std_dev);
+                cusum::noise_units(cusum::segment_shift(raw_values, idx), cusum.noise_std_dev);
             let severity_score = match anomaly_type {
                 AnomalyType::PointOutlier => point_score,
                 AnomalyType::LevelShift => shift_score,
@@ -1090,8 +1102,15 @@ fn identify_anomalies(
     }
 
     for change in &cusum.trend_changes {
-        // A validated split is a single event even when several detectors agree.
-        anomalies.retain(|a| a.index != change.index);
+        // Consolidate level detections at the split, but preserve an outlier:
+        // an isolated extreme sample can coincide with a real sustained step.
+        anomalies.retain(|a| {
+            a.index != change.index
+                || matches!(
+                    a.anomaly_type,
+                    AnomalyType::PointOutlier | AnomalyType::Combined
+                )
+        });
         anomalies.push(Anomaly {
             timestamp: timestamps[change.index],
             value: raw_values[change.index],
@@ -1647,7 +1666,7 @@ mod tests {
             .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
             .unwrap();
         let expected =
-            cusum::mean_shift(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
+            cusum::segment_shift(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
         assert_eq!(trend.severity_score, expected);
     }
 
@@ -1659,6 +1678,102 @@ mod tests {
         }
         let result = analyze_samples(values);
         assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn two_five_sigma_steps_thirty_points_apart_stay_separate() {
+        let mut values = gaussian_noise();
+        for value in &mut values[100..] {
+            *value += 5.0;
+        }
+        for value in &mut values[130..] {
+            *value += 5.0;
+        }
+        let result = analyze_samples(values);
+        let mut indices = trend_indices(&result);
+        indices.sort_unstable();
+        assert_eq!(indices.len(), 2, "{indices:?}");
+        assert!(indices[0].abs_diff(100) <= 5, "{indices:?}");
+        assert!(indices[1].abs_diff(130) <= 5, "{indices:?}");
+    }
+
+    #[test]
+    fn sixty_sigma_spike_has_no_trend_change() {
+        let mut values = gaussian_noise();
+        values[150] += 60.0;
+        let result = analyze_samples(values);
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn point_outlier_at_a_validated_split_is_preserved() {
+        let mut values = gaussian_noise();
+        values[150] += 60.0;
+        let mut result = analyze_samples(values);
+        // Supply an agreed split at the spike to exercise consolidation without
+        // depending on the smoothing window or the split localization tie-break.
+        result.mad_analysis = mad::perform_mad_analysis(&result.values, 4.0).unwrap();
+        result.cusum_analysis.cliffs.push(CliffPoint {
+            index: 150,
+            magnitude: 60.0,
+            direction: ChangeDirection::Increase,
+        });
+        result.cusum_analysis.trend_changes = vec![cusum::TrendChangePoint {
+            index: 150,
+            severity_score: 5.0,
+        }];
+        let anomalies = identify_anomalies(
+            &result.timestamps,
+            (&result.values, &result.values),
+            &result.mad_analysis,
+            &result.cusum_analysis,
+            &result.allan_analysis,
+            &result.hadamard_analysis,
+            &result.modified_allan_analysis,
+        );
+        assert!(anomalies.iter().any(|a| a.index == 150
+            && matches!(
+                a.anomaly_type,
+                AnomalyType::PointOutlier | AnomalyType::Combined
+            )));
+        assert!(anomalies
+            .iter()
+            .any(|a| a.index == 150 && matches!(a.anomaly_type, AnomalyType::TrendChange)));
+    }
+
+    #[test]
+    fn zero_mad_severities_are_finite_and_conservative() {
+        let mut values = vec![0.0; 300];
+        for index in [75, 150, 225] {
+            values[index] = 1.0;
+        }
+        let sparse = analyze_samples(values);
+        assert_eq!(sparse.mad_analysis.mad, 0.0);
+        assert!(!sparse.anomalies.is_empty());
+        assert!(
+            sparse.anomalies.iter().all(|a| {
+                a.severity_score.is_finite()
+                    && (0.0..=cusum::MAX_SEVERITY_SCORE).contains(&a.severity_score)
+                    && a.severity_score <= 1.0
+            }),
+            "{:?}",
+            sparse.anomalies
+        );
+        let mut step = gaussian_noise();
+        for value in &mut step[150..] {
+            *value += 5.0;
+        }
+        let step = analyze_samples(step);
+        let trend_score = step
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap()
+            .severity_score;
+        assert!(sparse
+            .anomalies
+            .iter()
+            .all(|a| a.severity_score < trend_score));
     }
 
     #[test]
