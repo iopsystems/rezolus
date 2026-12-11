@@ -561,23 +561,8 @@ fn filter_dendro(
 
     let keep_stream =
         |stream: &str| -> bool { keep.keeps_table(table_of(stream).unwrap_or(stream)) };
-    // Bare names retain the existing fast column projection. Label selectors
-    // need the occupant labels and values, so are applied after the copy.
-    let by_label = keep
-        .metrics
-        .is_some_and(|m| m.iter().any(|s| s.contains('{')));
-    let keep_columns = keep
-        .metrics
-        .filter(|_| !by_label)
-        .map(metriken_storage::KeepMetrics::new);
     let spec = CopySpec {
         keep_streams: Some(&keep_stream),
-        keep_columns: keep_columns
-            .as_ref()
-            .map(|k| k as &dyn dendro::rewrite::ColumnFilter),
-        writer_props: Some(metriken_storage::segment_props(
-            metriken_storage::default_compression(),
-        )),
         ..CopySpec::everything()
     };
     // The copy's own write handle, kept open: a reopen of `staged` can be
@@ -585,8 +570,8 @@ fn filter_dendro(
     // writer lock (`dendro_copy::copy_open_with`).
     let (mut dst, _) = crate::dendro_copy::copy_open(&src, &staged, &spec)?;
     drop(src);
-    if by_label {
-        filter_series(&mut dst, selectors.as_deref().unwrap())?;
+    if let Some(selectors) = &selectors {
+        filter_series(&mut dst, selectors)?;
     }
 
     // An occupant stream whose table did not survive the projection names
@@ -614,9 +599,8 @@ fn filter_dendro(
         )
         .into());
     }
-    // A projection re-encodes each segment and dendro drops its index, which
-    // described the columns before it; the copy is indexed again here,
-    // through the write handle that made it.
+    // Rewritten segments no longer carry their original indexes. Index the
+    // filtered copy through the write handle that made it.
     if keep.metrics.is_some() {
         metriken_storage::reindex::reindex_archive(&mut dst)?;
     }
@@ -1124,8 +1108,22 @@ mod tests {
                     })
                     .collect();
                 schema.counters.extend(extra);
+                let mut worker = schema.counters[2].clone();
+                worker.name = "other_worker".into();
+                worker.metadata.extend(fixtures::map(&[
+                    ("id", "2"),
+                    ("comm", "worker"),
+                    ("__uid__", "u-worker"),
+                ]));
+                schema.counters.push(worker);
                 group.schema_hash = schema.hash();
-                group.counters = vec![Some(i * 10), Some(i * 20), Some(i * 30), Some(i * 40)];
+                group.counters = vec![
+                    Some(i * 10),
+                    Some(i * 20),
+                    Some(i * 30),
+                    Some(i * 40),
+                    Some(i * 50),
+                ];
                 (Snapshot::V3(snap), ANCHOR + i * 1_000_000_000)
             })
             .collect();
@@ -1145,6 +1143,21 @@ mod tests {
             assert_eq!(actual[0].metric, expected[0].metric);
             assert_eq!(actual[0].values, expected[0].values);
         }
+        // The worker has only other_ops. A bare task_ops keeps both of its
+        // series, and drops that unrelated occupant and its all-null rows.
+        let bare = dir.path().join("bare.dendro");
+        filter_dendro(&src, &keep(None, Some(&set(&["task_ops"]))), Some(&bare)).unwrap();
+        assert_eq!(answer(&bare, "task_ops").len(), 2);
+        let archive = dendro::archive::Archive::open(&bare).unwrap();
+        let id = archive.read_sources().unwrap()[0].id;
+        let labels: BTreeSet<_> = archive
+            .read_segments(id, "threads/tasks/occupants")
+            .unwrap()
+            .into_iter()
+            .flat_map(|segment| ::rez::occupants::decode_segment(&segment.bytes).unwrap())
+            .map(|(_, o)| o.labels["comm"].clone())
+            .collect();
+        assert_eq!(labels, set(&["nginx", "redis"]));
     }
 
     fn cli_args(values: &[&str]) -> super::super::cli::FilterArgs {
