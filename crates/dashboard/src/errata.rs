@@ -14,7 +14,10 @@
 
 use std::fmt;
 
-/// The recording an erratum on a comparison plot belongs to.
+/// The recording whose values an erratum covers: `Baseline` for the
+/// recording the section was rendered from, which is every section outside
+/// a comparison too, and `Experiment` for a comparison's experiment, whose
+/// errata are added when the section is served.
 #[derive(Clone, Copy, Debug, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Capture {

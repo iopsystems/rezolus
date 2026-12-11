@@ -409,6 +409,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A comparison shows the experiment recording's errata.** The viewer
+  attached to each plot only the notices for the baseline recording's agent
+  version, so a 6.x baseline beside a 5.19 experiment drew the experiment's
+  `network_bytes` line on the Overview with no notice. Each notice now names
+  the recording it covers, baseline or experiment. Both the server viewer
+  and the static-site viewer add them. (#1756)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
