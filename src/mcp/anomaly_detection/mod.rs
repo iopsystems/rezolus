@@ -1858,6 +1858,18 @@ mod tests {
     }
 
     #[test]
+    fn a_spike_beside_a_step_does_not_hide_it() {
+        // Left in the segment fit, the spike would raise the fit's residual
+        // scatter above a third of the step, and the step would not count.
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        values[140] += 60.0;
+        assert_eq!(trend_indices(&analyze_samples(values)), [150]);
+    }
+
+    #[test]
     fn large_steps_are_placed_at_their_edge() {
         for (at, size) in [(150, 200.0), (250, 200.0), (150, 20.0), (250, -20.0)] {
             let mut values = gaussian_noise();
@@ -1870,18 +1882,18 @@ mod tests {
 
     #[test]
     fn a_level_shift_near_a_trend_change_is_dropped() {
-        // A step down on a ramp: the global-mean CUSUM fires a LevelShift ten
-        // samples after it, whose own step excess clears K. It describes the
-        // step the TrendChange reports.
-        let mut values = ramp(0.2, true);
-        for value in &mut values[60..] {
-            *value -= 20.0;
+        // A large step up on a falling ramp: the global-mean CUSUM fires a
+        // LevelShift two samples before it, whose own step excess clears K.
+        // It describes the step the TrendChange reports.
+        let mut values = ramp(-0.2, true);
+        for value in &mut values[150..] {
+            *value += 200.0;
         }
         let result = analyze_samples(values);
         let shifts = shift_anomalies(&result);
         assert_eq!(shifts.len(), 1, "{shifts:?}");
         assert!(matches!(shifts[0].anomaly_type, AnomalyType::TrendChange));
-        assert_eq!(shifts[0].index, 60);
+        assert_eq!(shifts[0].index, 150);
     }
 
     #[test]

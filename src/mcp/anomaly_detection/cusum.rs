@@ -300,13 +300,6 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     candidates.sort_by(|a, b| {
         b.severity_score
             .total_cmp(&a.severity_score)
-            // With a zero noise scale every split near a step scores f64::MAX.
-            // Prefer the observed edge over the first split of that plateau.
-            .then_with(|| {
-                (values[b.index] - values[b.index - 1])
-                    .abs()
-                    .total_cmp(&(values[a.index] - values[a.index - 1]).abs())
-            })
             .then_with(|| a.index.cmp(&b.index))
     });
     let mut score_at = vec![None; values.len() + 1];
@@ -324,7 +317,8 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
         }
         // The robust fit leaves out up to M/5 samples of a segment, so a large
         // step scores about the same at every split up to M/5 either side of
-        // it, and noise picks among them. Among splits within M/5 that score
+        // it, and noise picks among them (with a zero noise scale they all
+        // score f64::MAX and tie). Among splits within M/5 that score
         // within one noise unit of the strongest, report the one at the
         // largest observed edge: the step itself.
         let reach = m / 5;
