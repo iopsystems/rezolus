@@ -1858,6 +1858,33 @@ mod tests {
     }
 
     #[test]
+    fn large_steps_are_placed_at_their_edge() {
+        for (at, size) in [(150, 200.0), (250, 200.0), (150, 20.0), (250, -20.0)] {
+            let mut values = gaussian_noise();
+            for value in &mut values[at..] {
+                *value += size;
+            }
+            assert_eq!(trend_indices(&analyze_samples(values)), [at], "{at} {size}");
+        }
+    }
+
+    #[test]
+    fn a_level_shift_near_a_trend_change_is_dropped() {
+        // A step down on a ramp: the global-mean CUSUM fires a LevelShift ten
+        // samples after it, whose own step excess clears K. It describes the
+        // step the TrendChange reports.
+        let mut values = ramp(0.2, true);
+        for value in &mut values[60..] {
+            *value -= 20.0;
+        }
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert_eq!(shifts.len(), 1, "{shifts:?}");
+        assert!(matches!(shifts[0].anomaly_type, AnomalyType::TrendChange));
+        assert_eq!(shifts[0].index, 60);
+    }
+
+    #[test]
     fn a_five_sigma_step_on_a_ramp_is_reported() {
         let mut values = ramp(0.2, true);
         for value in &mut values[150..] {

@@ -263,8 +263,8 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     candidates.sort_by(|a, b| {
         b.severity_score
             .total_cmp(&a.severity_score)
-            // Trimming can give an exact step a short plateau of equal scores.
-            // Prefer its observed edge over the first crossing on that plateau.
+            // With a zero noise scale every split near a step scores f64::MAX.
+            // Prefer the observed edge over the first split of that plateau.
             .then_with(|| {
                 (values[b.index] - values[b.index - 1])
                     .abs()
@@ -272,13 +272,46 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
             })
             .then_with(|| a.index.cmp(&b.index))
     });
-    for candidate in candidates {
-        if changes
+    let mut score_at = vec![None; values.len() + 1];
+    for candidate in &candidates {
+        score_at[candidate.index] = Some(candidate.severity_score);
+    }
+    let apart = |changes: &[TrendChangePoint], index: usize| {
+        changes
             .iter()
-            .all(|chosen| chosen.index.abs_diff(candidate.index) >= m)
-        {
-            changes.push(candidate);
+            .all(|chosen| chosen.index.abs_diff(index) >= m)
+    };
+    for candidate in &candidates {
+        if !apart(&changes, candidate.index) {
+            continue;
         }
+        // The robust fit leaves out up to M/5 samples of a segment, so a large
+        // step scores about the same at every split up to M/5 either side of
+        // it, and noise picks among them. Among splits within M/5 that score
+        // within one noise unit of the strongest, report the one at the
+        // largest observed edge: the step itself.
+        let reach = m / 5;
+        let refined = (candidate.index.saturating_sub(reach)..=candidate.index + reach)
+            .filter_map(|index| {
+                let score = score_at.get(index).copied().flatten()?;
+                (score >= candidate.severity_score - 1.0 && apart(&changes, index))
+                    .then_some((index, score))
+            })
+            .max_by(|a, b| {
+                let edge = |index: usize| (values[index] - values[index - 1]).abs();
+                edge(a.0)
+                    .total_cmp(&edge(b.0))
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| b.0.cmp(&a.0))
+            })
+            .map(|(index, severity_score)| TrendChangePoint {
+                index,
+                severity_score,
+            });
+        changes.push(refined.unwrap_or(TrendChangePoint {
+            index: candidate.index,
+            severity_score: candidate.severity_score,
+        }));
     }
     changes.sort_by_key(|change| change.index);
     changes
@@ -838,6 +871,10 @@ mod tests {
         }
         assert!((step_excess(&stepped, 50) - 7.0).abs() < 1e-9);
         assert!(detect_trend_changes(&ramp, 0.0).is_empty());
+        // A fractional slope leaves rounding error in the fit; with a zero
+        // noise scale that error must not score as an infinite step.
+        let fractional: Vec<f64> = (0..100).map(|i| 1e9 + 0.37 * i as f64).collect();
+        assert!(detect_trend_changes(&fractional, 0.0).is_empty());
     }
 
     #[test]
