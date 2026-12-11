@@ -31,11 +31,19 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    Read it before forming hypotheses; it needs at least 10 s of data.
 4. **`query`**, **`detect_anomalies`**, **`analyze_correlation`** to test
    specific hypotheses. `detect_anomalies` and a check need ONE series:
-   aggregate with `sum()` / `avg()` or add label matchers. A `query`
-   returns one point per second of the recording by default: pass `start`
-   and `end` (from `describe_recording` or an event's time) to read a
-   window, and `summarize: true` to get min, max, mean, p50, p90 and p99
-   per series instead of the points. `above` restricts that summary to the
+   aggregate with `sum()` / `avg()` or add label matchers. A `query` is
+   evaluated at one point per second of the recording by default. A matrix
+   series with at most `points` points (default 200) is returned as
+   `values`. A longer one is returned as at most `points` `buckets`, each
+   `{t, min, lo, median, hi, max}` over the points in it (`lo` and `hi` are
+   the `band` quantiles, default `[0.25, 0.75]`), with `decimated: true`,
+   `bucket_width` in seconds and `raw_points`, the series' point count.
+   Non-finite points are left out of the buckets and counted in
+   `nonfinite_points`. To get every point, pass `points` at least
+   `raw_points`; it has no upper limit. Pass `start` and `end` (from
+   `describe_recording` or an event's time) to read a window, and
+   `summarize: true` to get min, max, mean, p50, p90 and p99 per series
+   over all its points instead. `above` restricts that summary to the
    points over a threshold, which leaves out startup, teardown and idle
    seconds. `irate()` is the rate over one `step`, so a coarser step also
    smooths the series and lowers its peaks.
@@ -46,9 +54,12 @@ Rules that hold on every recording:
 - A missing metric is not zero. A sampler that was off or a kernel without
   the hook leaves the metric absent; say so rather than reading it as idle.
 - `rate()`, `irate()` and `increase()` values, and `bool` comparisons of
-  them, carry an uncertainty band `[lo, hi]` from the acquisition window: in `query` JSON it is the `bands` (and `intervals`)
-  list aligned with `values`. A difference inside the band is not a
-  difference. A recording with no acquisition windows (for example a
+  them, carry an uncertainty band `[lo, hi]` from the acquisition window.
+  In a `query` series returned as `values` it is the `bands` (and
+  `intervals`) list aligned with `values`. In a series returned as
+  `buckets` it is each bucket's `unc_lo` and `unc_hi`: the median of the
+  bucket's points' band lows and the median of their highs, not the widest
+  band in the bucket. A difference inside the band is not a difference. A recording with no acquisition windows (for example a
   parquet file upgraded to a `.dendro`) has no band, which says nothing about its
   precision.
 - Correlation does not establish causation. Report it as co-movement.

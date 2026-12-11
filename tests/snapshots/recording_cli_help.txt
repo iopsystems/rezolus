@@ -1211,6 +1211,8 @@ Options:
       --start <TIME>           Start of the window: Unix seconds or RFC 3339 (default: the recording's start)
       --end <TIME>             End of the window, included: Unix seconds or RFC 3339 (default: the recording's end)
       --step <DURATION>        Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)
+      --points <N>             Most points a series may have before it is bucketed (default: 200); when a series has more, the result is also printed as JSON with that series in at most N buckets
+      --band <LO,HI>           Quantiles lo and hi of each bucket, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)
       --above <VALUE>          Compute each series' statistics over its points strictly above VALUE
       --recording <KEY=VALUE>  Which recording of a multi-recording archive to read, as key=value (e.g. --recording alias=redis)
                                Repeatable: the pairs are ANDed and must together name exactly one
@@ -1260,6 +1262,17 @@ statistics are over the points strictly above VALUE, and a line
 such point (none above VALUE, or every point NaN) prints no statistics
 lines.
 
+When any series has more points than --points (default 200), the
+statistics are followed by one line of JSON holding the whole result,
+as the MCP query tool returns it: each series over --points as at most
+that many buckets {t, min, lo, median, hi, max}, with decimated: true,
+bucket_width in seconds and raw_points, and each other series with all
+its values. Non-finite points are left out of the buckets and counted
+in nonfinite_points. When no series has more points than --points, only
+the statistics are printed. --band LO,HI sets the quantiles lo and hi
+(default 0.25,0.75, the IQR). The statistics use every point; with
+--above no JSON is printed.
+
 EXAMPLES:
     # Total cycles per second across all CPUs
     rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'
@@ -1289,6 +1302,12 @@ Options:
 
       --step <DURATION>
           Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)
+
+      --points <N>
+          Most points a series may have before it is bucketed (default: 200); when a series has more, the result is also printed as JSON with that series in at most N buckets
+
+      --band <LO,HI>
+          Quantiles lo and hi of each bucket, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)
 
       --above <VALUE>
           Compute each series' statistics over its points strictly above VALUE
