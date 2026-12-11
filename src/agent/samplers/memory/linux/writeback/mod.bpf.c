@@ -59,7 +59,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } throttle_latency SEC(".maps");
 
 // [0] = nanoseconds per jiffy, written by userspace before attach (see
@@ -131,8 +131,8 @@ static int __always_inline handle_balance_dirty_pages(long pause) {
 // unreachable. That reason's counter then stays at zero. This relies on the
 // value load staying inside the exists branch; clang can hoist it out of a
 // loop, so do not call reason_slot from one.
-#define REASON_IS(reason, value)                                                \
-    (bpf_core_enum_value_exists(enum wb_reason, value) &&                      \
+#define REASON_IS(reason, value)                                                                   \
+    (bpf_core_enum_value_exists(enum wb_reason, value) &&                                          \
      (reason) == bpf_core_enum_value(enum wb_reason, value))
 
 static __always_inline int reason_slot(int reason) {

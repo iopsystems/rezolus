@@ -116,7 +116,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CPUS* MAX_FILESYSTEMS* COUNTER_GROUP_WIDTH);
+    __uint(max_entries, MAX_CPUS * MAX_FILESYSTEMS * COUNTER_GROUP_WIDTH);
 } counters SEC(".maps");
 
 // Per journal entry, the commit in progress: the journal's device, the tid
@@ -149,7 +149,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, u32);
     __type(value, struct checkpoint_start);
-    __uint(max_entries, JOURNAL_SLOTS * CHECKPOINT_RING);
+    __uint(max_entries, JOURNAL_SLOTS* CHECKPOINT_RING);
 } checkpoint_starts SEC(".maps");
 
 // Per thread, at pid_slot(tid), when it entered a handle-start function.
@@ -168,7 +168,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } commit_running SEC(".maps");
 
 struct {
@@ -176,7 +176,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } commit_locked SEC(".maps");
 
 struct {
@@ -184,7 +184,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } commit_flushing SEC(".maps");
 
 struct {
@@ -192,7 +192,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } commit_logging SEC(".maps");
 
 struct {
@@ -200,7 +200,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } checkpoint_latency SEC(".maps");
 
 struct {
@@ -208,7 +208,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } handle_start_latency SEC(".maps");
 
 struct {
@@ -216,7 +216,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } lock_buffer_stall_latency SEC(".maps");
 
 static __always_inline void counter_add(u32 slot, u32 counter, u64 value) {
