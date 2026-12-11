@@ -58,8 +58,9 @@ pub struct Anomaly {
     pub index: usize,
     pub anomaly_type: AnomalyType,
     pub severity: AnomalySeverity,
-    /// Descending noise-unit ranking, bounded to [0, 100]. See the shared bins
-    /// in `AnomalySeverity::from_score` for how each anomaly kind is normalized.
+    /// The magnitude in units of the raw series' noise, finite and not capped;
+    /// anomalies are sorted on it, highest first. `AnomalySeverity::from_score`
+    /// says what each kind measures.
     #[serde(default)]
     pub severity_score: f64,
     pub confidence: f64,
@@ -83,11 +84,21 @@ pub enum AnomalySeverity {
 
 impl AnomalySeverity {
     fn from_score(score: f64) -> Self {
-        // Shared noise-unit bins: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical.
-        // TrendChange/LevelShift: adjacent trimmed-mean shift / differenced
-        // noise (1.4826*MAD/sqrt(2), RMS fallback). PointOutlier: deviation from
-        // the median / (1.4826*MAD), with the largest deviation as a conservative
-        // scale when MAD=0. Combined: max(point, shift). Scores cap at 100.
+        // Bins: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical. Every kind's
+        // score is a magnitude on the RAW samples over a noise scale estimated
+        // from the raw series' first differences (`cusum::difference_noise`),
+        // so the kinds rank against each other in one unit:
+        // - TrendChange, LevelShift: `cusum::step_excess`, the step at the
+        //   index that the two adjacent M-point segments' slopes do not explain,
+        //   over the trend scale (1.4826*MAD(diff)/sqrt(2), RMS fallback).
+        // - PointOutlier: `cusum::local_deviation`, the sample's distance from
+        //   the trimmed mean of its M neighbours either side, over the point
+        //   scale (the same, but with the median nonzero difference as the
+        //   fallback). Detection still runs on the Allan-smoothed series and
+        //   its MAD; only the score is on the raw samples. A sample on the
+        //   plateau after a step is measured against that plateau, so it does
+        //   not outrank the TrendChange for the step.
+        // - Combined: max(point, shift).
         match score {
             s if s >= 10.0 => Self::Critical,
             s if s >= 5.0 => Self::High,
@@ -844,18 +855,6 @@ fn identify_anomalies(
     let (values, raw_values) = series;
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
-    let point_noise = if mad.mad > 0.0 {
-        mad.mad * 1.4826
-    } else {
-        // With no measurable baseline noise, use the largest observed deviation
-        // as a conservative scale. A few sparse counter increments then score
-        // at most one, rather than outranking a real step just because MAD=0.
-        values
-            .iter()
-            .map(|value| (value - mad.median).abs())
-            .fold(0.0, f64::max)
-    };
-
     for &idx in &mad.outliers {
         *anomaly_scores.entry(idx).or_insert(0.0) += 1.0;
     }
@@ -1078,9 +1077,27 @@ fn identify_anomalies(
                 continue;
             };
 
-            let point_score = cusum::noise_units((values[idx] - mad.median).abs(), point_noise);
+            // Both scores are in units of the raw series' noise (see
+            // `AnomalySeverity::from_score`), on the raw samples, not the
+            // smoothed ones the detection ran on.
+            let point_score = cusum::noise_units(
+                cusum::local_deviation(raw_values, idx),
+                cusum.point_noise_std_dev,
+            );
             let shift_score =
-                cusum::noise_units(cusum::segment_shift(raw_values, idx), cusum.noise_std_dev);
+                cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
+            if matches!(anomaly_type, AnomalyType::LevelShift)
+                && (shift_score < cusum::TREND_MIN_SHIFT_NOISE
+                    || cusum
+                        .trend_changes
+                        .iter()
+                        .any(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS))
+            {
+                // A LevelShift claims what a TrendChange claims, so it is held
+                // to the same noise floor, and one within M of a TrendChange
+                // is that change seen by the global-mean CUSUM.
+                continue;
+            }
             let severity_score = match anomaly_type {
                 AnomalyType::PointOutlier => point_score,
                 AnomalyType::LevelShift => shift_score,
@@ -1102,15 +1119,8 @@ fn identify_anomalies(
     }
 
     for change in &cusum.trend_changes {
-        // Consolidate level detections at the split, but preserve an outlier:
-        // an isolated extreme sample can coincide with a real sustained step.
-        anomalies.retain(|a| {
-            a.index != change.index
-                || matches!(
-                    a.anomaly_type,
-                    AnomalyType::PointOutlier | AnomalyType::Combined
-                )
-        });
+        // LevelShifts near the split were dropped above. An outlier at the
+        // split is kept: an isolated extreme sample can coincide with a step.
         anomalies.push(Anomaly {
             timestamp: timestamps[change.index],
             value: raw_values[change.index],
@@ -1159,6 +1169,16 @@ fn format_timestamp(timestamp: f64) -> String {
         .map(|dt: DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| "invalid".to_string());
     format!("{datetime} (epoch: {timestamp:.0})")
+}
+
+/// A severity score for display: two decimals, or scientific notation from
+/// 10^4 up, where a zero-noise scale can put a score as high as `f64::MAX`.
+fn format_score(score: f64) -> String {
+    if score < 1e4 {
+        format!("{score:.2}")
+    } else {
+        format!("{score:.3e}")
+    }
 }
 
 /// Format anomaly detection results for display
@@ -1551,11 +1571,11 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
             output.push_str(&format!("\n{label} Severity:\n"));
             for anomaly in group.iter().take(limit) {
                 output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Severity: {:.2} noise units, Confidence: {:.2}%\n",
+                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Severity: {} noise units, Confidence: {:.2}%\n",
                     format_timestamp(anomaly.timestamp),
                     anomaly.value,
                     anomaly.anomaly_type,
-                    anomaly.severity_score,
+                    format_score(anomaly.severity_score),
                     anomaly.confidence * 100.0
                 ));
             }
@@ -1666,7 +1686,7 @@ mod tests {
             .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
             .unwrap();
         let expected =
-            cusum::segment_shift(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
+            cusum::step_excess(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
         assert_eq!(trend.severity_score, expected);
     }
 
@@ -1741,8 +1761,21 @@ mod tests {
             .any(|a| a.index == 150 && matches!(a.anomaly_type, AnomalyType::TrendChange)));
     }
 
+    fn five_sigma_step_trend_score() -> f64 {
+        let mut step = gaussian_noise();
+        for value in &mut step[150..] {
+            *value += 5.0;
+        }
+        analyze_samples(step)
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap()
+            .severity_score
+    }
+
     #[test]
-    fn zero_mad_severities_are_finite_and_conservative() {
+    fn zero_mad_sparse_blips_do_not_outrank_a_five_sigma_step() {
         let mut values = vec![0.0; 300];
         for index in [75, 150, 225] {
             values[index] = 1.0;
@@ -1750,48 +1783,177 @@ mod tests {
         let sparse = analyze_samples(values);
         assert_eq!(sparse.mad_analysis.mad, 0.0);
         assert!(!sparse.anomalies.is_empty());
+        let trend_score = five_sigma_step_trend_score();
         assert!(
-            sparse.anomalies.iter().all(|a| {
-                a.severity_score.is_finite()
-                    && (0.0..=cusum::MAX_SEVERITY_SCORE).contains(&a.severity_score)
-                    && a.severity_score <= 1.0
-            }),
-            "{:?}",
+            sparse
+                .anomalies
+                .iter()
+                .all(|a| a.severity_score.is_finite() && a.severity_score < trend_score),
+            "{trend_score} {:?}",
             sparse.anomalies
         );
-        let mut step = gaussian_noise();
-        for value in &mut step[150..] {
+    }
+
+    #[test]
+    fn zero_mad_burst_outranks_blips_by_its_magnitude() {
+        // A mostly-zero counter with 1-unit blips and one 1000-unit burst.
+        let mut values = vec![0.0; 300];
+        for index in [30, 60, 90, 120, 180, 210, 240, 270] {
+            values[index] = 1.0;
+        }
+        values[150] = 1000.0;
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let burst = result
+            .anomalies
+            .iter()
+            .filter(|a| a.index == 150)
+            .map(|a| a.severity_score)
+            .fold(0.0, f64::max);
+        // Scored against the 1-unit activity, not against the burst itself.
+        assert!(burst >= 10.0, "{:?}", result.anomalies);
+        assert_eq!(result.anomalies[0].index, 150, "{:?}", result.anomalies);
+        assert!(result
+            .anomalies
+            .iter()
+            .filter(|a| a.index.abs_diff(150) > 1)
+            .all(|a| a.severity_score < burst / 100.0));
+    }
+
+    fn ramp(slope: f64, noise: bool) -> Vec<f64> {
+        let base = if noise {
+            gaussian_noise()
+        } else {
+            vec![0.0; 300]
+        };
+        base.iter()
+            .enumerate()
+            .map(|(i, v)| 1000.0 + slope * i as f64 + v)
+            .collect()
+    }
+
+    fn shift_anomalies(result: &AnomalyDetectionResult) -> Vec<&Anomaly> {
+        result
+            .anomalies
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.anomaly_type,
+                    AnomalyType::TrendChange | AnomalyType::LevelShift
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ramp_is_at_most_one_anomaly() {
+        for (slope, noise) in [(1.0, false), (0.2, true)] {
+            let result = analyze_samples(ramp(slope, noise));
+            assert!(
+                result.anomalies.len() <= 1,
+                "slope {slope} noise {noise}: {:?}",
+                result.anomalies
+            );
+        }
+    }
+
+    #[test]
+    fn a_five_sigma_step_on_a_ramp_is_reported() {
+        let mut values = ramp(0.2, true);
+        for value in &mut values[150..] {
             *value += 5.0;
         }
-        let step = analyze_samples(step);
-        let trend_score = step
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert_eq!(shifts.len(), 1, "{:?}", result.anomalies);
+        assert!(matches!(shifts[0].anomaly_type, AnomalyType::TrendChange));
+        assert!(shifts[0].index.abs_diff(150) <= 5, "{shifts:?}");
+        assert!(shifts[0].severity_score >= cusum::TREND_MIN_SHIFT_NOISE);
+    }
+
+    #[test]
+    fn a_larger_step_ranks_above_a_smaller_one_without_a_tie() {
+        let mut values = gaussian_noise();
+        for value in &mut values[100..] {
+            *value += 20.0;
+        }
+        for value in &mut values[200..] {
+            *value += 200.0;
+        }
+        let result = analyze_samples(values);
+        let trends: Vec<&Anomaly> = result
+            .anomalies
+            .iter()
+            .filter(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .collect();
+        assert_eq!(trends.len(), 2, "{trends:?}");
+        assert!(trends[0].index.abs_diff(200) <= 5, "{trends:?}");
+        assert!(trends[1].index.abs_diff(100) <= 5, "{trends:?}");
+        assert!(trends[0].severity_score > 5.0 * trends[1].severity_score);
+        // The step ranks above every other anomaly, including the plateau's.
+        assert_eq!(result.anomalies[0].index, trends[0].index);
+    }
+
+    #[test]
+    fn plateau_outliers_do_not_outrank_the_step_that_caused_them() {
+        let mut values = gaussian_noise();
+        for value in &mut values[250..] {
+            *value += 20.0;
+        }
+        let result = analyze_samples(values);
+        let trend = result
             .anomalies
             .iter()
             .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
-            .unwrap()
-            .severity_score;
-        assert!(sparse
+            .unwrap();
+        let plateau: Vec<&Anomaly> = result
             .anomalies
             .iter()
-            .all(|a| a.severity_score < trend_score));
+            .filter(|a| a.index > trend.index && a.index != trend.index)
+            .collect();
+        // The plateau is less than half the series, so the global-median MAD
+        // still flags it; its scores are measured against the plateau.
+        assert!(!plateau.is_empty(), "{:?}", result.anomalies);
+        assert!(
+            plateau
+                .iter()
+                .all(|a| a.severity_score < trend.severity_score),
+            "{trend:?} {plateau:?}"
+        );
     }
 
     #[test]
     fn anomalies_are_ranked_by_severity_in_shared_cli_and_mcp_output() {
+        // The largest change is last in time: a 6-sigma step, then a
+        // 30-sigma step whose plateau the global-median MAD flags as outliers.
         let mut values = gaussian_noise();
-        for value in &mut values[150..] {
-            *value += 5.0;
+        for value in &mut values[80..] {
+            *value += 6.0;
         }
-        // Deliberately put the largest outlier after the step and smaller spikes.
-        values[50] += 10.0;
-        values[250] += 30.0;
-        values[100] -= 15.0;
+        for value in &mut values[250..] {
+            *value += 30.0;
+        }
         let result = analyze_samples(values);
         assert!(result.anomalies.len() > 1, "{:?}", result.anomalies);
         assert!(result
             .anomalies
             .windows(2)
             .all(|a| a[0].severity_score >= a[1].severity_score));
+        // A sort by time would put the 30-sigma step after the 6-sigma one
+        // and fail the check above.
+        assert!(
+            result
+                .anomalies
+                .windows(2)
+                .any(|a| a[0].timestamp > a[1].timestamp),
+            "{:?}",
+            result.anomalies
+        );
+        assert!(
+            result.anomalies[0].index.abs_diff(250) <= 5,
+            "{:?}",
+            result.anomalies
+        );
         assert!(result
             .anomalies
             .iter()

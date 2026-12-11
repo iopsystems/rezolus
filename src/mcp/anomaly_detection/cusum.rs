@@ -16,8 +16,12 @@ pub struct CusumAnalysis {
     pub window_change_points: Vec<WindowChangePoint>,
     #[serde(default)]
     pub trend_changes: Vec<TrendChangePoint>,
+    /// `DifferenceNoise::trend`: the scale of TrendChange and LevelShift scores.
     #[serde(default)]
     pub noise_std_dev: f64,
+    /// `DifferenceNoise::point`: the scale of PointOutlier scores.
+    #[serde(default)]
+    pub point_noise_std_dev: f64,
 }
 
 // K=3 rejects small baseline wander even when averaging makes it statistically
@@ -26,29 +30,30 @@ pub(super) const TREND_MIN_SHIFT_NOISE: f64 = 3.0;
 // M=20 gives each trimmed mean enough samples to suppress single-point noise,
 // while retaining short sustained events in a 300-point recording.
 pub(super) const TREND_MIN_SEGMENT_POINTS: usize = 20;
-// Beyond 100 noise units the exact ratio adds little useful ranking information;
-// capping also keeps degenerate scales and floating-point overflow out of JSON.
-pub(super) const MAX_SEVERITY_SCORE: f64 = 100.0;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TrendChangePoint {
     pub index: usize,
-    /// Absolute difference of adjacent trimmed means, in raw-series noise units.
+    /// `step_excess` at `index`, in units of `CusumAnalysis::noise_std_dev`.
     pub severity_score: f64,
 }
 
+/// A magnitude divided by a noise scale, as a finite, non-negative score.
+/// The score is not capped, so ranking by it does not tie at a ceiling. Only
+/// the values JSON cannot hold are mapped: NaN to 0, and +Inf (a positive
+/// magnitude over a zero or overflowing scale) to `f64::MAX`.
 pub(super) fn noise_units(magnitude: f64, noise: f64) -> f64 {
-    if noise > 0.0 {
-        let score = magnitude / noise;
-        if score.is_nan() {
-            0.0 // An overflowed inf/inf is not evidence of a significant change.
-        } else {
-            score.clamp(0.0, MAX_SEVERITY_SCORE)
-        }
+    let score = if noise > 0.0 {
+        magnitude / noise
     } else if magnitude > 0.0 {
-        MAX_SEVERITY_SCORE
+        f64::INFINITY
     } else {
         0.0
+    };
+    if score.is_nan() {
+        0.0
+    } else {
+        score.clamp(0.0, f64::MAX)
     }
 }
 
@@ -62,14 +67,171 @@ fn trimmed_mean(values: &[f64]) -> f64 {
     middle.iter().map(|v| v / middle.len() as f64).sum()
 }
 
-pub(super) fn segment_shift(values: &[f64], index: usize) -> f64 {
+/// Least-squares line through the samples of `segment` that `keep` marks,
+/// at positions 0, 1, ..., evaluated at position `at`. `None` with no sample.
+fn line_at(segment: &[f64], keep: &[bool], at: f64) -> Option<f64> {
+    let (mut n, mut sum_t, mut sum_y) = (0.0, 0.0, 0.0);
+    for (t, (&y, _)) in segment
+        .iter()
+        .zip(keep)
+        .enumerate()
+        .filter(|(_, (_, k))| **k)
+    {
+        n += 1.0;
+        sum_t += t as f64;
+        sum_y += y;
+    }
+    if n == 0.0 {
+        return None;
+    }
+    let (mean_t, mean_y) = (sum_t / n, sum_y / n);
+    let (mut sxx, mut sxy) = (0.0, 0.0);
+    for (t, (&y, _)) in segment
+        .iter()
+        .zip(keep)
+        .enumerate()
+        .filter(|(_, (_, k))| **k)
+    {
+        sxx += (t as f64 - mean_t).powi(2);
+        sxy += (t as f64 - mean_t) * (y - mean_y);
+    }
+    let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    Some(mean_y + slope * (at - mean_t))
+}
+
+/// A line through `segment` at position `at`, robust to isolated spikes: fit
+/// by least squares, leave out up to a fifth of the samples (the largest
+/// residuals beyond 3 robust standard deviations), and fit again. The fifth
+/// matches the 20% trim elsewhere here: a spike is left out, but a minority
+/// cluster at another level (a step just inside the segment) is not, which
+/// keeps the strongest split at the step's edge.
+fn robust_line_at(segment: &[f64], at: f64) -> Option<f64> {
+    let mut keep = vec![true; segment.len()];
+    let first = line_at(segment, &keep, 0.0)?;
+    let slope = line_at(segment, &keep, 1.0)? - first;
+    let residuals: Vec<f64> = segment
+        .iter()
+        .enumerate()
+        .map(|(t, y)| (y - (first + slope * t as f64)).abs())
+        .collect();
+    let mut sorted = residuals.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let limit = 3.0 * 1.4826 * median;
+    if median > 0.0 {
+        let mut order: Vec<usize> = (0..segment.len()).collect();
+        order.sort_by(|a, b| residuals[*b].total_cmp(&residuals[*a]));
+        for &t in order.iter().take(segment.len() / 5) {
+            if residuals[t] > limit {
+                keep[t] = false;
+            }
+        }
+    }
+    line_at(segment, &keep, at)
+}
+
+/// The step at `index` that the series' slope does not explain.
+///
+/// A robust line is fitted to each of the M samples before `index` and the M
+/// samples from it, and each is evaluated at the boundary between them, half a
+/// sample before `index`. The excess is the absolute difference of the two.
+/// It is zero on a ramp of any slope and on a quadratic, the size of the step
+/// on a step (also on a step on a ramp), and half a sample of slope at a
+/// corner where a ramp levels off at `index`.
+pub(super) fn step_excess(values: &[f64], index: usize) -> f64 {
     let m = TREND_MIN_SEGMENT_POINTS;
     let before = &values[index.saturating_sub(m)..index];
     let after = &values[index..(index + m).min(values.len())];
-    if before.is_empty() || after.is_empty() {
+    let (Some(end_of_before), Some(start_of_after)) = (
+        robust_line_at(before, before.len() as f64 - 0.5),
+        robust_line_at(after, -0.5),
+    ) else {
+        return 0.0;
+    };
+    let excess = (start_of_after - end_of_before).abs();
+    // On a noiseless ramp the excess is rounding error; do not let it reach a
+    // zero noise scale and score as infinite.
+    let magnitude = before
+        .iter()
+        .chain(after)
+        .fold(0.0_f64, |max, v| max.max(v.abs()));
+    if excess <= magnitude * 1e-12 {
+        0.0
+    } else {
+        excess
+    }
+}
+
+/// The deviation of `values[index]` from its neighbourhood: the trimmed mean of
+/// up to M samples on either side, the sample itself left out. A sample on the
+/// plateau after a step deviates from its neighbours by noise, not by the step.
+pub(super) fn local_deviation(values: &[f64], index: usize) -> f64 {
+    let m = TREND_MIN_SEGMENT_POINTS;
+    let neighbours: Vec<f64> = values[index.saturating_sub(m)..index]
+        .iter()
+        .chain(&values[(index + 1).min(values.len())..(index + 1 + m).min(values.len())])
+        .copied()
+        .collect();
+    if neighbours.is_empty() {
         return 0.0;
     }
-    (trimmed_mean(after) - trimmed_mean(before)).abs()
+    (values[index] - trimmed_mean(&neighbours)).abs()
+}
+
+/// Noise scales of a raw series, in the series' own units, both from its first
+/// differences so that a sustained level or slope does not inflate them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DifferenceNoise {
+    /// Scale for sustained shifts (TrendChange, LevelShift).
+    pub trend: f64,
+    /// Scale for single samples (PointOutlier).
+    pub point: f64,
+}
+
+/// 1.4826 * MAD(differences) / sqrt(2) for both scales when the MAD is nonzero:
+/// Gaussian differences have sqrt(2) times the samples' standard deviation.
+///
+/// Quantized or sparse data can have MAD = 0 despite real variation, and the two
+/// scales then fall back differently because they score different things:
+/// - `trend`: RMS of the differences / sqrt(2). The trimmed-mean segments
+///   already reject isolated blips, so the scale only has to keep a lone
+///   sustained step significant; the RMS does, and in a series with a 1-unit
+///   and a 1000-unit step the larger one dominates it.
+/// - `point`: the median of the nonzero |difference - median| / sqrt(2), the
+///   typical size of the series' activity. A sample that is one of several
+///   similar blips (three 1s in 300 zeros) scores about 1.4, below a real step;
+///   a 1000-unit burst among 1-unit blips scores in the hundreds. The RMS would
+///   score each of the three blips 10, above a 5-sigma step. When every
+///   difference is the same (a noiseless ramp), it falls back to `trend`.
+pub(super) fn difference_noise(values: &[f64]) -> DifferenceNoise {
+    let differences: Vec<f64> = values.windows(2).map(|w| w[1] - w[0]).collect();
+    let Ok(mad) = super::mad::perform_mad_analysis(&differences, 1.0) else {
+        return DifferenceNoise {
+            trend: 0.0,
+            point: 0.0,
+        };
+    };
+    if mad.mad > 0.0 {
+        let noise = mad.mad * 1.4826 / std::f64::consts::SQRT_2;
+        return DifferenceNoise {
+            trend: noise,
+            point: noise,
+        };
+    }
+    let trend =
+        (differences.iter().map(|d| d * d).sum::<f64>() / (2 * differences.len()) as f64).sqrt();
+    let mut nonzero: Vec<f64> = differences
+        .iter()
+        .map(|d| (d - mad.median).abs())
+        .filter(|d| *d > 0.0)
+        .collect();
+    nonzero.sort_by(f64::total_cmp);
+    let point = match nonzero.len() {
+        0 => trend,
+        n if n % 2 == 0 => (nonzero[n / 2 - 1] + nonzero[n / 2]) / 2.0 / std::f64::consts::SQRT_2,
+        n => nonzero[n / 2] / std::f64::consts::SQRT_2,
+    };
+    DifferenceNoise { trend, point }
 }
 
 /// Compare two full M-point segments. No split is tested within M points of
@@ -85,7 +247,7 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     // smoothing or the global mean (which itself changes during a level shift).
     let mut candidates = Vec::new();
     for index in m..=values.len() - m {
-        let shift = segment_shift(values, index);
+        let shift = step_excess(values, index);
         let severity_score = noise_units(shift, noise);
         if shift == 0.0 || severity_score < TREND_MIN_SHIFT_NOISE {
             continue;
@@ -171,22 +333,8 @@ pub(super) fn perform_cusum_analysis_with_allan(
     let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
     let std_dev = variance.sqrt();
 
-    // Differencing removes sustained levels; MAD resists isolated spikes/steps.
-    // Gaussian differences have sqrt(2) times the original standard deviation.
-    let differences: Vec<f64> = values.windows(2).map(|w| w[1] - w[0]).collect();
-    let noise_std_dev = if differences.is_empty() {
-        0.0
-    } else {
-        let mad = super::mad::perform_mad_analysis(&differences, 1.0)?.mad;
-        if mad > 0.0 {
-            mad * 1.4826 / std::f64::consts::SQRT_2
-        } else {
-            // Quantized or sparse data can have MAD=0 despite real variation.
-            // A conservative RMS-difference fallback prevents an isolated spike
-            // from looking like a sustained shift with infinite significance.
-            (differences.iter().map(|d| d * d).sum::<f64>() / (2 * differences.len()) as f64).sqrt()
-        }
-    };
+    let noise = difference_noise(values);
+    let noise_std_dev = noise.trend;
     let trend_changes = detect_trend_changes(values, noise_std_dev);
 
     // Use Allan-determined window for change-point detection with Allan-based significance
@@ -249,6 +397,7 @@ pub(super) fn perform_cusum_analysis_with_allan(
         window_change_points,
         trend_changes,
         noise_std_dev,
+        point_noise_std_dev: noise.point,
     })
 }
 
@@ -607,12 +756,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn severity_scores_are_bounded_even_for_degenerate_scales() {
+    fn severity_scores_are_finite_even_for_degenerate_scales() {
         for magnitude in [0.0, 1.0, f64::MAX, f64::INFINITY, f64::NAN] {
             for scale in [0.0, f64::MIN_POSITIVE, 1.0, f64::INFINITY, f64::NAN] {
                 let score = noise_units(magnitude, scale);
-                assert!(score.is_finite());
-                assert!((0.0..=MAX_SEVERITY_SCORE).contains(&score));
+                assert!(score.is_finite() && score >= 0.0, "{magnitude} {scale}");
             }
         }
     }
@@ -659,5 +807,52 @@ mod tests {
         );
         assert!(changes.iter().all(|c| c.severity_score.is_finite()));
         assert!(detect_trend_changes(&[1.0; 300], 0.0).is_empty());
+    }
+
+    #[test]
+    fn scores_are_not_capped() {
+        assert!(noise_units(200.0, 1.0) > noise_units(150.0, 1.0));
+        assert_eq!(noise_units(1e6, 1.0), 1e6);
+    }
+
+    #[test]
+    fn step_excess_ignores_slope_and_curvature_but_not_a_step() {
+        let m = TREND_MIN_SEGMENT_POINTS;
+        let ramp: Vec<f64> = (0..100).map(|i| 3.0 * i as f64).collect();
+        let quadratic: Vec<f64> = (0..100).map(|i| 0.05 * (i * i) as f64).collect();
+        for index in m..=100 - m {
+            assert_eq!(step_excess(&ramp, index), 0.0, "ramp at {index}");
+            assert!(
+                step_excess(&quadratic, index) < 1e-9,
+                "quadratic at {index}"
+            );
+        }
+        // A ramp that levels off: the kink is not a step. The corner is at
+        // sample 50, half a sample after the boundary between the segments,
+        // so the excess is half a sample of slope (2.0 / 2), not the rise.
+        let kink: Vec<f64> = (0..100).map(|i| (i.min(50) as f64) * 2.0).collect();
+        assert!((step_excess(&kink, 50) - 1.0).abs() < 1e-9);
+        let mut stepped = ramp.clone();
+        for value in &mut stepped[50..] {
+            *value += 7.0;
+        }
+        assert!((step_excess(&stepped, 50) - 7.0).abs() < 1e-9);
+        assert!(detect_trend_changes(&ramp, 0.0).is_empty());
+    }
+
+    #[test]
+    fn difference_noise_fallbacks_differ_by_what_they_score() {
+        let mut blips = vec![0.0; 300];
+        for index in [75, 150, 225] {
+            blips[index] = 1.0;
+        }
+        let noise = difference_noise(&blips);
+        // Six differences of magnitude 1.
+        assert_eq!(noise.point, 1.0 / std::f64::consts::SQRT_2);
+        assert_eq!(noise.trend, (6.0_f64 / 598.0).sqrt());
+        let ramp: Vec<f64> = (0..300).map(|i| 2.0 * i as f64).collect();
+        let noise = difference_noise(&ramp);
+        assert_eq!(noise.point, noise.trend);
+        assert!(noise.trend > 0.0);
     }
 }
