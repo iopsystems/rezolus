@@ -226,7 +226,9 @@ target/release/rezolus recording combine two.dendro --ab baseline=0 experiment=1
 #   fills the slots by arm value (dashboard::combined::arm_slots): one recording per arm, every other shown
 #   beside (dashboard::dashboard::add_beside_sections).
 target/release/rezolus recording filter run.dendro --samplers cpu_usage,scheduler -o slim.dendro   # keep those samplers' streams
-target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep those metrics
+target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep every series of those metrics
+target/release/rezolus recording filter run.dendro --metrics 'task_ops{comm="nginx"}' --metrics mem_free -o slim.dendro  # union of series matching PromQL selectors or bare names
+target/release/rezolus recording filter run.dendro --metrics-file kpis.txt -o slim.dendro  # one selector per line; skips blanks/# comments; combines with --metrics; prunes long rows and occupants
 target/release/rezolus recording upgrade old.rez                      # any .rez (v1/v2/v3) or .parquet -> old.dendro
 target/release/rezolus recording upgrade in.parquet -o out.dendro     # (metriken-storage to_dendro::convert_path; --to v3 is refused)
 target/release/rezolus recording upgrade ab.parquet.ab.tar            # A/B tarball -> two recordings, arm=baseline/experiment

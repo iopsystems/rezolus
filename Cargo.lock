@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.208"
+version = "6.0.0-alpha.209"
 dependencies = [
  "allan",
  "anyhow",
@@ -3752,6 +3752,7 @@ dependencies = [
  "perf-event-open-sys2",
  "perf-event2",
  "plain",
+ "promql-parser",
  "ratatui",
  "rayon",
  "regex",

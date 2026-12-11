@@ -659,30 +659,38 @@ Arguments:
   <FILE>  Recording to filter (.dendro)
 
 Options:
-  -o, --output <PATH>       Write the filtered recording to this new .dendro (default: rewrite the input in place)
-      --samplers <A,B,...>  Comma-separated sampler names to KEEP; every other sampler's tables are dropped. Filtering is by sampler, so a sampler's group tables go together
-      --metrics <A,B,...>   Comma-separated metric names to KEEP as COLUMNS; every other metric's columns are dropped and re-encoded. Timestamp and acquisition-window sidecars are always kept; a table left with none of the kept metrics is dropped. Combine with --samplers, or use either alone
-  -h, --help                Print help (see more with '--help')
+  -o, --output <PATH>        Write the filtered recording to this new .dendro (default: rewrite the input in place)
+      --samplers <A,B,...>   Comma-separated sampler names to KEEP; every other sampler's tables are dropped. Filtering is by sampler, so a sampler's group tables go together
+      --metrics <SELECTOR>   Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels such as host and source; __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
+      --metrics-file <PATH>  Read one metric name or PromQL selector per line; skip blank lines and lines starting with #. Combine with --metrics
+  -h, --help                 Print help (see more with '--help')
 --- stderr
 
 === rezolus recording filter --help
 --- exit 0
 --- stdout
 Shrink a .dendro recording: --samplers keeps whole SAMPLERS (a sampler's group
-tables go together) and --metrics keeps metric COLUMNS (re-encoding each
-table's segments, always keeping the timestamp and acquisition-window
-sidecars; a table left with none of the kept metrics is dropped). Use
-either alone or together; at least one is required.
+tables go together) and --metrics keeps matching metric series.
+Select by bare name (all series) or by a PromQL selector with =, !=, =~
+or !~ label matchers, as in a query; a __name__ matcher takes = only.
+A bare name is a metric or physical column name, not parsed as PromQL.
+Repeat --metrics to keep the union. Comma-separated bare names are
+also accepted. A selector that matches no series in the tables kept
+is reported as a warning. --metrics-file reads one
+selector per line, skipping blank lines and lines starting with #; it
+can be combined with --metrics. Unmatched series are removed from columns
+or long-table rows and occupants. Timestamp and acquisition-window
+sidecars are retained; empty tables are dropped. At least one filter
+is required.
 
 The archive is rewritten in place, or with -o/--output written to a new
 .dendro, leaving the original untouched.
 
 EXAMPLES:
-    # Keep only two samplers of a .dendro, writing a slimmed copy
     rezolus recording filter capture.dendro --samplers cpu_usage,scheduler -o slim.dendro
-
-    # Keep only specific metric columns, in place
     rezolus recording filter capture.dendro --metrics cpu_usage,cpu_frequency
+    rezolus recording filter capture.dendro --metrics 'task_ops{comm=~"nginx|redis"}'
+    rezolus recording filter capture.dendro --metrics-file kpis.txt -o slim.dendro
 
 Usage: rezolus recording filter [OPTIONS] <FILE>
 
@@ -697,8 +705,11 @@ Options:
       --samplers <A,B,...>
           Comma-separated sampler names to KEEP; every other sampler's tables are dropped. Filtering is by sampler, so a sampler's group tables go together
 
-      --metrics <A,B,...>
-          Comma-separated metric names to KEEP as COLUMNS; every other metric's columns are dropped and re-encoded. Timestamp and acquisition-window sidecars are always kept; a table left with none of the kept metrics is dropped. Combine with --samplers, or use either alone
+      --metrics <SELECTOR>
+          Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels such as host and source; __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and --samplers
+
+      --metrics-file <PATH>
+          Read one metric name or PromQL selector per line; skip blank lines and lines starting with #. Combine with --metrics
 
   -h, --help
           Print help (see a summary with '-h')
