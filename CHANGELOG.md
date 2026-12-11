@@ -69,10 +69,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   notice above it: the severity, the metric, what is wrong, why it applies
   to this recording, and a link to the fix. In an archive read combined,
   each recording's charts carry that recording's errata. In a comparison,
-  only the baseline recording's errata are shown; an erratum of the
-  experiment's recording is not. The expanded single-chart view and
-  selections do not show the notice. Both the server and the static viewer
-  show it. (#1220)
+  a chart carries both recordings' errata, and each notice names the
+  recording it covers by its label in the comparison (#1756). The expanded
+  single-chart view and selections do not show the notice. Both the server
+  and the static viewer show it. (#1220)
 - **MCP `describe-recording` and `describe-metrics` list known errata.** An
   erratum is a defect in metrics recorded by agents of a range of versions;
   the table is compiled in (`crates/dashboard/src/errata.rs`) and checked
@@ -409,12 +409,6 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
-- **A comparison shows the experiment recording's errata.** The viewer
-  attached to each plot only the notices for the baseline recording's agent
-  version, so a 6.x baseline beside a 5.19 experiment drew the experiment's
-  `network_bytes` line on the Overview with no notice. Each notice now names
-  the recording it covers, baseline or experiment. Both the server viewer
-  and the static-site viewer add them. (#1756)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
