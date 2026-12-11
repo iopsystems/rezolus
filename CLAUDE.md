@@ -256,11 +256,13 @@ target/release/rezolus mcp query run.dendro "sum(irate(blockio_bytes[1m]))" --st
 #   humantime (default 1s, coarser on a recording of more than a million seconds); points at multiples of step
 #   (except cross-cadence: the slower sampler's rows; unstrided histogram functions: one per row), irate() over one step;
 #   each series prints min/max/mean/p50/p90/p99 (nearest rank), over the points strictly above --above when given.
-#   --points N (default 200): a series with more than N points also prints compact JSON of at most N buckets
-#   {t,min,lo,median,hi,max}, decimated:true and bucket_width in seconds; a series with N points or fewer prints
-#   the statistics only. --band LO,HI sets the inner quantile pair (default 0.25,0.75, the IQR).
-#   Statistics still use every evaluated point; --above suppresses bucket JSON. The MCP query tool takes
-#   points and band:[lo,hi] too, returning original values for series fitting the budget, buckets otherwise.
+#   --points N (default 200): when any series has more than N points, the statistics are followed by one
+#   compact JSON line of the whole result (crates/dashboard/src/display_json.rs encode_query_json): a series
+#   over N as at most N buckets {t,min,lo,median,hi,max} with decimated:true, bucket_width in seconds and
+#   raw_points, every other series with all its values; non-finite points are left out of the buckets and
+#   counted in nonfinite_points. When none is over N, only the statistics. --band LO,HI sets lo/hi (default
+#   0.25,0.75). Statistics use every point; --above prints no JSON. The MCP query tool takes points (no upper
+#   limit; >= raw_points returns every point) and band:[lo,hi], and returns that JSON for any matrix.
 #   src/mcp/window.rs, shared with the MCP query tool (start/end/step; summarize=true [+ above] returns
 #   resultType "summary" with those statistics per series instead of the points). window::query asks the engine
 #   for the part of the window the recording covers (from the step grid point at or before the covered part's

@@ -1878,13 +1878,16 @@ pub fn command() -> Command {
                      \"Active: K of N points above VALUE\" comes first. A series with no\n\
                      such point (none above VALUE, or every point NaN) prints no statistics\n\
                      lines.\n\n\
-                     A series with more points than --points (default 200) also prints\n\
-                     compact JSON of at most that many decimated boxplot buckets, with\n\
-                     bucket_width in seconds; a larger --points gives narrower buckets.\n\
-                     A series with no more points than --points prints the statistics\n\
-                     only. --band LO,HI sets the inner quantiles (default 0.25,0.75, the\n\
-                     IQR). Statistics and --above use all evaluated points; --above\n\
-                     suppresses the bucket JSON.\n\n\
+                     When any series has more points than --points (default 200), the\n\
+                     statistics are followed by one line of JSON holding the whole result,\n\
+                     as the MCP query tool returns it: each series over --points as at most\n\
+                     that many buckets {t, min, lo, median, hi, max}, with decimated: true,\n\
+                     bucket_width in seconds and raw_points, and each other series with all\n\
+                     its values. Non-finite points are left out of the buckets and counted\n\
+                     in nonfinite_points. When no series has more points than --points, only\n\
+                     the statistics are printed. --band LO,HI sets the quantiles lo and hi\n\
+                     (default 0.25,0.75, the IQR). The statistics use every point; with\n\
+                     --above no JSON is printed.\n\n\
                      EXAMPLES:\n    \
                      # Total cycles per second across all CPUs\n    \
                      rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'\n\n    \
@@ -1941,7 +1944,7 @@ pub fn command() -> Command {
                                 .filter(|n| *n > 0)
                                 .ok_or("--points must be a positive integer")
                         })
-                        .help("Bucket budget per series (default: 200); a series with more points also prints at most that many buckets as JSON"),
+                        .help("Most points a series may have before it is bucketed (default: 200); when a series has more, the result is also printed as JSON with that series in at most N buckets"),
                 )
                 .arg(
                     clap::Arg::new("band")
@@ -1950,7 +1953,7 @@ pub fn command() -> Command {
                         .default_value("0.25,0.75")
                         .hide_default_value(true)
                         .value_parser(window::band_of_str)
-                        .help("Inner quantiles of decimated buckets, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)"),
+                        .help("Quantiles lo and hi of each bucket, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)"),
                 )
                 .arg(
                     clap::Arg::new("above")
