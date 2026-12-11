@@ -620,7 +620,7 @@ error: missing.dendro is not a recording (a .dendro archive)
 --- exit 1
 --- stdout
 --- stderr
-error: filtering an archive requires --samplers <a,b,...> (samplers to keep) and/or --metrics <a,b,...> (metric columns to keep)
+error: filtering an archive requires --samplers <a,b,...> (samplers to keep) and/or --metrics <SELECTOR> / --metrics-file <PATH> (metric series to keep)
 
 === rezolus recording filter v3.rez --samplers a
 --- exit 1
@@ -675,7 +675,7 @@ error: unexpected argument '--queries' found
 
   tip: a similar argument exists: '--metrics'
 
-Usage: rezolus recording filter --metrics <A,B,...> <FILE>
+Usage: rezolus recording filter --metrics <SELECTOR> <FILE>
 
 For more information, try '--help'.
 
@@ -694,7 +694,7 @@ error: unexpected argument '--queries' found
 
   tip: a similar argument exists: '--metrics'
 
-Usage: rezolus recording filter --samplers <A,B,...> --metrics <A,B,...> <FILE>
+Usage: rezolus recording filter --samplers <A,B,...> --metrics <SELECTOR> <FILE>
 
 For more information, try '--help'.
 
