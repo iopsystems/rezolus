@@ -195,6 +195,13 @@ async fn data(State(state): State<Arc<AppState>>, AxumPath(path): AxumPath<Strin
     let Some(mut value) = value else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Overlay findings on the response clone, never in the section cache.
+    if let Some(experiment) = state.captures.get(capture_registry::CaptureId::Experiment) {
+        dashboard::errata::add_experiment_errata(
+            &mut value,
+            &dashboard::errata::for_source(experiment.as_ref()),
+        );
+    }
     // The lazy generator already produces lean bodies, but keep the
     // strip as cheap insurance against accidental re-introduction.
     strip_sections_from_section_payload(&mut value);
@@ -1392,5 +1399,147 @@ mod query_slot_tests {
             .await
             .expect("the next query runs")
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rez::fixtures::{one_run, Recording};
+
+    async fn served(state: &Arc<AppState>, section: &str) -> serde_json::Value {
+        let response = data(
+            State(Arc::clone(state)),
+            AxumPath(format!("{section}.json")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn plots(section: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+        section["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["subgroups"].as_array().unwrap())
+            .flat_map(|sg| sg["plots"].as_array().unwrap())
+    }
+
+    #[tokio::test]
+    async fn experiment_errata_are_served_without_changing_the_section_cache() {
+        for version in ["6.0.0", "5.19.0"] {
+            let dir = tempfile::tempdir().unwrap();
+            let baseline_path = dir.path().join("baseline.dendro");
+            let experiment_path = dir.path().join("experiment.dendro");
+            for (path, version) in [(&baseline_path, version), (&experiment_path, "5.19.0")] {
+                one_run(
+                    path,
+                    &[Recording {
+                        labels: &[("source", "rezolus")],
+                        metadata: &[("source", "rezolus"), ("version", version)],
+                        cpus: 1,
+                        busy_ns: 250_000_000,
+                        counter: Some(("network_bytes", 1000)),
+                    }],
+                );
+            }
+            let state = Arc::new(crate::viewer::combined_test::view(&baseline_path, &[]));
+            let mut wasm = viewer::WasmCaptureRegistry::new();
+            wasm.attach(
+                "baseline",
+                std::fs::read(&baseline_path).unwrap(),
+                "baseline.dendro",
+            )
+            .unwrap();
+            wasm.init_templates("baseline", "[]").unwrap();
+            for section in ["overview", "network", "cpu"] {
+                let before = served(&state, section).await;
+                let route = format!("/{section}");
+                let cached = state.sections.read().cached(&route).unwrap().clone();
+                let cache_id = state.sections.read().id();
+                let mut expected = cached.clone();
+                strip_sections_from_section_payload(&mut expected);
+                assert_eq!(before, expected, "single-capture response is unchanged");
+                for plot in plots(&before) {
+                    for e in plot["errata"].as_array().into_iter().flatten() {
+                        assert_eq!(e["capture"], "baseline");
+                    }
+                }
+
+                let (_, experiment) = crate::rez_reader::RezReader::open_recordings(
+                    &experiment_path,
+                    Arc::clone(&state.pool),
+                )
+                .unwrap()
+                .remove(0);
+                state
+                    .captures
+                    .attach_experiment(Arc::new(experiment), None, None, None);
+                let comparison = served(&state, section).await;
+                wasm.attach(
+                    "experiment",
+                    std::fs::read(&experiment_path).unwrap(),
+                    "experiment.dendro",
+                )
+                .unwrap();
+                let mut wasm_body: serde_json::Value =
+                    serde_json::from_str(&wasm.get_section("baseline", section).unwrap()).unwrap();
+                let mut server_body = comparison.clone();
+                for body in [&mut server_body, &mut wasm_body] {
+                    body.as_object_mut().unwrap().remove("filename");
+                    body.as_object_mut().unwrap().remove("filesize");
+                }
+                assert_eq!(
+                    wasm_body, server_body,
+                    "server and WASM serve the same {section} comparison"
+                );
+                wasm.detach("experiment");
+                let mut experiment_count = 0;
+                for plot in plots(&comparison) {
+                    let findings = plot["errata"].as_array();
+                    let experiment: Vec<_> = findings
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "experiment")
+                        .collect();
+                    let affected = plot["promql_query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("network_bytes");
+                    assert_eq!(experiment.len(), usize::from(affected), "{plot}");
+                    let baseline_count = plot["errata"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "baseline")
+                        .count();
+                    assert_eq!(
+                        baseline_count,
+                        usize::from(affected && version == "5.19.0"),
+                        "{plot}"
+                    );
+                    for e in experiment {
+                        assert_eq!(e["metric"], "network_bytes");
+                        assert_eq!(e["severity"], "misleading");
+                        assert_eq!(e["condition"], "recorded by an agent before 5.20.1-alpha.3");
+                        experiment_count += 1;
+                    }
+                }
+                assert_eq!(experiment_count > 0, section != "cpu");
+                assert_eq!(
+                    served(&state, section).await,
+                    comparison,
+                    "no duplicate findings on a cache hit"
+                );
+                state.captures.detach_experiment();
+                assert_eq!(served(&state, section).await, before);
+                assert_eq!(state.sections.read().id(), cache_id);
+                assert_eq!(state.sections.read().cached(&route), Some(&cached));
+            }
+        }
     }
 }
