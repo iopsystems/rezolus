@@ -1,3 +1,4 @@
+pub use crate::errata::PlotErratum;
 pub use metriken_charts::plot::{ChartStyle, HistogramView, Plot, PlotBuilder, Unit};
 use metriken_query::MetricsSource;
 use serde::Serialize;
@@ -181,28 +182,11 @@ impl View {
             .flat_map(|g| g.subgroups.iter_mut())
             .flat_map(|sg| sg.plots.iter_mut())
         {
-            let names: HashSet<&str> = plot
-                .queries()
-                .into_iter()
-                .flat_map(|q| {
-                    q.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
-                })
-                .collect();
-            let mut errata = Vec::new();
-            for finding in findings {
-                for metric in &finding.present {
-                    if names.contains(metric) {
-                        errata.push(PlotErratum {
-                            metric: metric.to_string(),
-                            severity: finding.erratum.severity.to_string(),
-                            condition: finding.condition(),
-                            summary: finding.erratum.summary.to_string(),
-                            reference: finding.erratum.reference.to_string(),
-                        });
-                    }
-                }
-            }
-            plot.errata = errata;
+            plot.errata = crate::errata::for_queries(
+                findings,
+                crate::errata::Capture::Baseline,
+                &plot.queries(),
+            );
         }
     }
 
@@ -483,24 +467,9 @@ pub struct PagePlot {
     #[serde(skip_serializing_if = "plot_width_is_half", default)]
     pub width: PlotWidth,
     /// Known errata ([`crate::errata`]) for the metrics this plot's queries
-    /// read, in the recording the section was rendered from.
+    /// read, with the capture each finding belongs to.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub errata: Vec<PlotErratum>,
-}
-
-/// One erratum on a plot, as the page shows it.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-pub struct PlotErratum {
-    /// The affected metric the plot reads.
-    pub metric: String,
-    /// `wrong` or `misleading`.
-    pub severity: String,
-    /// [`crate::errata::Finding::condition`].
-    pub condition: String,
-    /// [`crate::errata::Erratum::summary`].
-    pub summary: String,
-    /// The pull request that fixed it.
-    pub reference: String,
 }
 
 impl PagePlot {

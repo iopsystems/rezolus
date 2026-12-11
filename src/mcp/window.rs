@@ -9,6 +9,33 @@ use std::collections::HashMap;
 /// The step when none is given, in seconds.
 pub(crate) const DEFAULT_STEP: f64 = 1.0;
 
+/// Default output budget per series; evaluation and statistics stay full resolution.
+pub(crate) const DEFAULT_POINTS: usize = 200;
+
+pub(crate) fn points_of_value(v: &Value) -> Result<usize, String> {
+    v.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "points must be a positive integer".to_string())
+}
+
+pub(crate) fn band_of_value(v: &Value) -> Result<[f64; 2], String> {
+    let invalid = || "band must be a pair [lo, hi] with 0 <= lo <= hi <= 1".to_string();
+    let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(invalid)?;
+    let lo = a[0].as_f64().ok_or_else(invalid)?;
+    let hi = a[1].as_f64().ok_or_else(invalid)?;
+    if !(0.0 <= lo && lo <= hi && hi <= 1.0) {
+        return Err(invalid());
+    }
+    Ok([lo, hi])
+}
+
+pub(crate) fn band_of_str(s: &str) -> Result<[f64; 2], String> {
+    let (lo, hi) = s.split_once(',').ok_or("--band must be lo,hi")?;
+    let parse = |s: &str| s.trim().parse::<f64>().map_err(|_| "--band must be lo,hi");
+    band_of_value(&json!([parse(lo)?, parse(hi)?]))
+}
+
 /// The most points one series of a window may have: (end - start) / step,
 /// over the part of the window the recording covers.
 const MAX_POINTS: f64 = 1_000_000.0;

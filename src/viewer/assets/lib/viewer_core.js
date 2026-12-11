@@ -851,14 +851,13 @@ export function createGroupComponent(getState) {
             ]);
 
             // Known errata for the metrics a plot reads (`errata` on the
-            // plot, from the section's recording; crates/dashboard errata.rs).
-            // In compare mode the section is the baseline's, so the notice
-            // names it.
+            // plot; crates/dashboard errata.rs). Comparison notices name
+            // the capture whose values the finding covers.
             const chartErrata = (spec) => Array.isArray(spec.errata) && spec.errata.length > 0
                 && m('div.chart-errata', { role: 'note' }, spec.errata.map((e) =>
                     m('p.chart-erratum', [
                         m('strong', compareMode
-                            ? `Known erratum in ${captureLabels.baseline} (${e.severity}): `
+                            ? `Known erratum in ${captureLabels[e.capture || CAPTURE_BASELINE] || e.capture} (${e.severity}): `
                             : `Known erratum (${e.severity}): `),
                         m('code', e.metric), ' ',
                         e.summary, ' ',

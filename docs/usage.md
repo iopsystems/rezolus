@@ -991,12 +991,25 @@ as `10s`. `irate()` is the rate over one step, so a larger step also averages
 over a longer interval. Each series prints min, max, mean, p50, p90 and p99
 over its points that are not NaN (nearest rank); `--above VALUE` computes
 them over the points strictly above VALUE, and prints how many there were.
+When any series has more points than `--points` (default 200), the statistics
+are followed by one line of JSON holding the whole result, in the form the MCP
+`query` tool returns (below); `--above` prints no JSON.
 
 The MCP `query` tool takes `start` and `end` (an RFC 3339 string or Unix
 seconds as a JSON number) and `step` (a humantime string or seconds as a JSON
-number). It returns every point unless `summarize` is true, when it returns
-those statistics per series instead, over the points above `above` when that
-is given.
+number). A matrix series with at most `points` points (default 200) is
+returned with all its `values`. A longer series is returned as at most
+`points` buckets `{t, min, lo, median, hi, max}`, with `decimated: true`,
+`bucket_width` in seconds and `raw_points`, the series' point count. A bucket
+covers a multiple of `bucket_width` from the Unix epoch, and `t` is its start
+(a bucket of one point has that point's time). `lo` and `hi` are the
+quantiles given by `band` (default `[0.25, 0.75]`). `unc_lo` and `unc_hi` are
+the median of the bucket's points' uncertainty band lows and the median of
+their highs. Non-finite points are left out of the buckets and counted in
+`nonfinite_points`. `points` has no upper limit; a value at least a series'
+`raw_points` returns all its points. When `summarize` is true the tool returns
+the statistics per series instead, over every point, or over the points above
+`above` when that is given.
 
 `extract-features` distills a whole recording into one deterministic, versioned
 JSON record — the structured input for an AI-assisted bottleneck assessment,
