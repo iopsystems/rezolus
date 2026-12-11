@@ -1,6 +1,10 @@
-//! Compact matrix JSON for analysis clients. Small series retain the PromQL
-//! shape; large ones use the viewer's display buckets, including uncertainty
-//! and interpolation provenance.
+//! Compact matrix JSON for analysis clients. A series with no more points than
+//! the budget keeps the PromQL shape. A longer one is reduced to buckets by
+//! metriken-query's display bucket reducer, the one the viewer uses, at the
+//! viewer's bucket width or, when that width gives more buckets than the
+//! budget, a coarser width from the same calculation. Buckets carry the
+//! reducer's uncertainty and interpolation fields. Non-finite values are left
+//! out of the buckets and counted in `nonfinite_points`.
 
 use metriken_query::display::bucket_width;
 use metriken_query::{
@@ -69,8 +73,47 @@ enum Series<'a> {
         decimated: bool,
         bucket_width: f64,
         raw_points: usize,
+        #[serde(skip_serializing_if = "is_zero")]
+        nonfinite_points: usize,
         band: [f64; 2],
     },
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// `s` without its non-finite values, and the parallel arrays' entries for
+/// them, with the number removed. The reducer orders a bucket's values with
+/// `partial_cmp(..).unwrap_or(Equal)`, so a NaN would leave the sort
+/// unordered and its min and max wrong.
+fn finite_only(s: &MatrixSample) -> (MatrixSample, usize) {
+    let keep: Vec<bool> = s.values.iter().map(|(_, v)| v.is_finite()).collect();
+    let dropped = keep.iter().filter(|k| !**k).count();
+    let mut out = s.clone();
+    if dropped == 0 {
+        return (out, 0);
+    }
+    fn retain<T>(v: &mut Vec<T>, keep: &[bool]) {
+        let mut i = 0;
+        v.retain(|_| {
+            i += 1;
+            keep.get(i - 1).copied().unwrap_or(true)
+        });
+    }
+    let n = keep.len();
+    retain(&mut out.values, &keep);
+    // A parallel array of another length is ignored by the reducer; leave it.
+    if let Some(v) = out.intervals.as_mut().filter(|v| v.len() == n) {
+        retain(v, &keep);
+    }
+    if let Some(v) = out.bands.as_mut().filter(|v| v.len() == n) {
+        retain(v, &keep);
+    }
+    if let Some(v) = out.interpolated.as_mut().filter(|v| v.len() == n) {
+        retain(v, &keep);
+    }
+    (out, dropped)
 }
 
 #[derive(Serialize)]
@@ -112,9 +155,28 @@ pub fn encode_query_json(
             serde_json::to_string_pretty(result)
         };
     }
-    let evaluated = Evaluated { source, result };
     let QueryResult::Matrix { result, notices } = result else {
         unreachable!()
+    };
+    // Only the series that are bucketed are filtered; the others are written
+    // from `result` as they are.
+    let (finite, nonfinite): (Vec<_>, Vec<_>) = result
+        .iter()
+        .map(|s| {
+            if s.values.len() > opts.budget {
+                finite_only(s)
+            } else {
+                (s.clone(), 0)
+            }
+        })
+        .unzip();
+    let finite = QueryResult::Matrix {
+        result: finite,
+        notices: Vec::new(),
+    };
+    let evaluated = Evaluated {
+        source,
+        result: &finite,
     };
     let mut span = (end - start).max(step);
     let mut width = bucket_width(start, start + span, step, opts.budget);
@@ -131,7 +193,8 @@ pub fn encode_query_json(
         let series: Vec<_> = result
             .iter()
             .zip(display)
-            .map(|(s, display)| {
+            .zip(&nonfinite)
+            .map(|((s, display), nonfinite)| {
                 if s.values.len() <= opts.budget {
                     Series::Raw(s)
                 } else {
@@ -141,6 +204,7 @@ pub fn encode_query_json(
                         decimated: true,
                         bucket_width: width.expect("a positive window has a bucket width"),
                         raw_points: s.values.len(),
+                        nonfinite_points: *nonfinite,
                         band: opts.band,
                     }
                 }
@@ -297,23 +361,40 @@ mod tests {
     }
 
     proptest! {
+        /// Every finite point lies within its bucket's min and max, and every
+        /// non-finite one is counted in nonfinite_points instead.
         #[test]
         fn bucket_extrema_bracket_every_raw_point(
             start in 1_700_000_000u64..1_800_000_000,
             step in 1u64..20,
             budget in 1usize..50,
-            samples in prop::collection::vec((1u64..10, -1_000_000i64..1_000_000), 51..400),
+            samples in prop::collection::vec(
+                (
+                    1u64..10,
+                    prop_oneof![
+                        8 => (-1_000_000i64..1_000_000).prop_map(|v| v as f64),
+                        1 => Just(f64::NAN),
+                        1 => Just(f64::INFINITY),
+                        1 => Just(f64::NEG_INFINITY),
+                    ],
+                ),
+                51..400,
+            ),
         ) {
             let mut t = start;
             let values: Vec<_> = samples.iter().map(|(gap, v)| {
                 t += gap * step;
-                (t as f64, *v as f64)
+                (t as f64, *v)
             }).collect();
             let result = matrix(values.clone());
             let encoded = encode(&result, start as f64, t as f64, step as f64, &options(budget)).unwrap();
             let out: Value = serde_json::from_str(&encoded).unwrap();
             let series = &out["result"][0];
             prop_assert_eq!(&series["decimated"], &json!(true));
+            prop_assert_eq!(series["raw_points"].as_u64(), Some(values.len() as u64));
+            let finite: Vec<_> = values.iter().filter(|(_, v)| v.is_finite()).collect();
+            let nonfinite = values.len() - finite.len();
+            prop_assert_eq!(series["nonfinite_points"].as_u64().unwrap_or(0), nonfinite as u64);
             let width = series["bucket_width"].as_f64().unwrap();
             let buckets = series["buckets"].as_array().unwrap();
             prop_assert!(buckets.len() <= budget);
@@ -321,16 +402,18 @@ mod tests {
             for bucket in buckets {
                 // A singleton keeps its own time; normalize it to its interval.
                 let left = (bucket["t"].as_f64().unwrap() / width).floor() * width;
-                let members: Vec<_> = values.iter().filter(|(t, _)| *t >= left && *t < left + width).collect();
+                let members: Vec<_> = finite.iter().filter(|(t, _)| *t >= left && *t < left + width).collect();
                 prop_assert!(!members.is_empty());
                 covered += members.len();
-                let min = bucket["min"].as_f64().unwrap();
-                let max = bucket["max"].as_f64().unwrap();
+                // A non-finite min or max is a string in JSON, so as_f64 fails.
+                let min = bucket["min"].as_f64();
+                let max = bucket["max"].as_f64();
+                prop_assert!(min.is_some() && max.is_some(), "non-finite extrema in {}", bucket);
                 for (_, v) in members {
-                    prop_assert!(min <= *v && *v <= max);
+                    prop_assert!(min.unwrap() <= *v && *v <= max.unwrap(), "{} outside {}", v, bucket);
                 }
             }
-            prop_assert_eq!(covered, values.len());
+            prop_assert_eq!(covered, finite.len());
         }
     }
 }
