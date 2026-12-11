@@ -734,7 +734,7 @@ mod help {
     pub(super) const FILTER_ABOUT: &str =
         "Shrink a .dendro recording to the {table_noun} or metrics named";
 
-    pub(super) const FILTER_METRICS: &str = "Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels (host, source, --label); __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and {table_flag}";
+    pub(super) const FILTER_METRICS: &str = "Metric name or PromQL selector to KEEP (repeatable, union of matches). Supports =, !=, =~ and !~ label matchers, including the recording's labels such as host and source; __name__ takes = only. A bare name keeps all series of the metric or physical column of that name and is not parsed as PromQL; comma-separated bare names are accepted. Unmatched series and long-table occupants are dropped. Combine with --metrics-file and {table_flag}";
 
     pub(super) const RECORDING_LONG: &str = "Offline operations on recordings: the .dendro archives that\n\
                  {writers}.\n\n\
