@@ -62,15 +62,15 @@ If `refresh()` makes work happen on another CPU, also measure with the machine i
 
 Idle is usually the expensive case for such a sampler. A cross-CPU read runs on the target core through `smp_call_function_single`, and a target core in a deep C-state has to wake first; under load the target cores are already awake, and [#1226](https://github.com/iopsystems/rezolus/issues/1226) measured 1.4 to 1.9 µs per read. A thread pinned to the target core reads locally, but waking it still wakes the core. The idle cost depends on how many target cores are asleep and how long they take to wake. The `latency` value in cpuidle sysfs is the driver's declared worst-case wake time, not a prediction, so measure the idle cost rather than compute it.
 
-Samplers this applies to: `cpu_power`, `cpu_frequency`, `cpu_branch`, `cpu_dtlb`, `cpu_l3` and `gpu_intel_pmu`. Some reads are local in the kernel even when the counter was opened on another CPU: Intel uncore events (`cpu_l3` on Intel) set `PERF_EV_CAP_READ_ACTIVE_PKG`, so a read from a CPU in the same package needs no IPI, and since Linux 6.12 a PMU that declares a scope (RAPL and the C-state PMUs, for example) sets `PERF_EV_CAP_READ_SCOPE`, so a read from a CPU in the counter's scope is local. Which reads IPI therefore depends on the PMU and the kernel; measure rather than infer.
+Samplers this applies to: `cpu_power`, `cpu_frequency`, `cpu_branch`, `cpu_dtlb`, `cpu_l3` and `gpu_intel_pmu`. Some reads are local in the kernel even when the counter was opened on another CPU: Intel uncore events (`cpu_l3` on Intel) set `PERF_EV_CAP_READ_ACTIVE_PKG`, so a read from a CPU in the same package needs no IPI, and when a PMU declares a scope, the perf core sets `PERF_EV_CAP_READ_SCOPE` on its events, so a read from a CPU in the counter's scope is local. The mechanism and the Intel C-state PMUs have it from Linux 6.12, RAPL from 6.13. Which reads IPI therefore depends on the PMU and the kernel; measure rather than infer.
 
-Figures for `cpu_power` from [#1226](https://github.com/iopsystems/rezolus/issues/1226) and [#1071](https://github.com/iopsystems/rezolus/issues/1071), p50 per refresh:
+Figures for `cpu_power` from [#1226](https://github.com/iopsystems/rezolus/issues/1226) and [#1071](https://github.com/iopsystems/rezolus/issues/1071), p50 per refresh (the kernel version was not recorded):
 
-| Host | Counters | Idle, serial reads | Loaded, serial reads | Idle, one pinned thread per CPU |
-|---|---|---|---|---|
-| 16 threads, 10 cores | 38 | 1002 µs | 52 µs | 241 µs |
-| 12 threads, 6 cores | 28 | ~794 µs | 52 µs | 522 µs |
-| 24 threads, AMD | 13 | 44 µs | 24 µs | 36 µs |
+| Host | Counters | Idle, serial reads | Loaded, serial reads | Idle, one pinned thread per CPU | Loaded, one pinned thread per CPU |
+|---|---|---|---|---|---|
+| 16 threads, 10 cores | 38 | 1002 µs | 52 µs | 241 µs | 64 µs |
+| 12 threads, 6 cores | 28 | ~794 µs | 52 µs | 522 µs | 82 µs |
+| 24 threads, AMD | 13 | 44 µs | 24 µs | 36 µs | 38 µs |
 
 The 16-thread host's deepest C-state declares an exit latency of 1048 µs.
 
