@@ -148,7 +148,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } runqlat SEC(".maps");
 
 struct {
@@ -156,7 +156,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } running SEC(".maps");
 
 struct {
@@ -164,7 +164,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } offcpu SEC(".maps");
 
 struct {
@@ -172,7 +172,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+    __uint(max_entries, HISTOGRAM_BUCKETS* HISTOGRAM_SLICES);
 } uninterruptible SEC(".maps");
 
 /*
@@ -184,7 +184,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_ivcsw SEC(".maps");
 
 struct {
@@ -192,7 +192,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_vcsw SEC(".maps");
 
 struct {
@@ -200,7 +200,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_runq_wait SEC(".maps");
 
 struct {
@@ -208,7 +208,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_offcpu SEC(".maps");
 
 struct {
@@ -216,7 +216,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_uninterruptible SEC(".maps");
 
 /*
@@ -237,7 +237,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
 } cgroup_cpu_migrations SEC(".maps");
 
 // For storing the CPU a process was last seen on, at pid_slot(pid)
@@ -534,7 +534,6 @@ static __always_inline u32 runqueue_switch(struct task_struct* prev, s64 prev_st
 
     return next_cgroup_id;
 }
-
 
 // The migrations part of a switch. `next_cgroup_id` is next's cgroup when the
 // runqueue part already resolved it (`next_cgroup_known`); otherwise it is
