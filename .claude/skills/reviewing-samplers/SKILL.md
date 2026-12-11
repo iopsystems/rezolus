@@ -56,7 +56,13 @@ for i in $(seq 5); do curl -s localhost:4299/metrics/json >/dev/null; sleep 0.2;
 grep "<name> sampling latency" <logfile>       # per-sampler µs, this is the number
 ```
 
-Measure at the **worst case the fleet will hit** — max drive / CPU / process / interface count — not the dev box's trivial count; cost usually scales with it. If you can't reach that scale, say so and bound the extrapolation.
+Measure at the worst case the fleet will hit — max device / CPU / process / interface count, at idle as well as under load. Cost usually scales with count. If you can't reach that scale, say so and bound the extrapolation. Report both idle and loaded per-refresh µs numbers in the review.
+
+For a sampler that reads per-CPU perf counters or anything else across CPUs, idle can be the expensive case. A cross-CPU perf read goes through `smp_call_function_single` and pays the target core's C-state exit latency. For serial remote reads, idle cost is roughly exit latency times the number of remote reads. Under load the target cores are already awake, so that cost is hidden. This applies to `cpu_frequency` and `cpu_l3` as well as `cpu_power`.
+
+The measurements recorded in [#1226](https://github.com/iopsystems/rezolus/issues/1226), from the work on [#1071](https://github.com/iopsystems/rezolus/issues/1071), found hyb's idle p50 was 1002 µs versus 52 µs under load (19.3x). Sky's idle cost was about 15x busy; amd's was 1.8x.
+
+Produce the idle condition by stopping the test workload, keeping unrelated background activity quiet, and letting the target cores enter deep idle between refreshes. Confirm residency with snapshots of `/sys/devices/system/cpu/cpu*/cpuidle/state*/` before and after the measurement: use `name` and `latency` to identify the states, and compare `time` deltas with elapsed time to confirm deep-state residency. Compare residency with the sampler disabled as well: waking idle cores can prevent the idle residency the sampler is measuring, an observer effect beyond its refresh cost. If deep idle is unavailable or not reached, report that limitation.
 
 ## Red flags — STOP
 
@@ -75,5 +81,6 @@ Measure at the **worst case the fleet will hit** — max drive / CPU / process /
 | "It's a legit sysfs exception; the cost concern doesn't apply." | The exception is precisely where no alarm fires. Measure it there most of all. |
 | "Target is < ~100 µs, that's fine." | A target is a prediction. Report the measurement. |
 | "Dev box shows ~0 µs." | Measure at fleet-worst-case device/process count; cost scales with it. |
+| "Measured under load, that's the realistic case." | Idle measured 19.3x busy for a cross-CPU perf sampler (#1071, recorded in [#1226](https://github.com/iopsystems/rezolus/issues/1226)). Load hides the cost you are looking for. |
 | "Reads are just small sysfs files." | `drivehealth`'s "small sysfs read" was ~83 ms/refresh. Measure. |
 | "The labels identify each series, so they're sufficient." | Identity is not interpretation. Name what an operator reading the recording off-host needs, and the state that changes under a series. |
