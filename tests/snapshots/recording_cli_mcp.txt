@@ -133,12 +133,27 @@
         "name": "detect_anomalies"
       },
       {
-        "description": "Execute a PromQL query and return results as JSON in the Prometheus format (resultType vector/matrix/scalar and result). Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
+        "description": "Execute a PromQL query and return JSON (resultType vector/matrix/scalar and result). The default matrix output is a decimated summary: series over 200 points return buckets {t, min, lo, median, hi, max}, decimated: true, and bucket_width in seconds. Buckets are aligned to multiples of bucket_width from the Unix epoch; t identifies the bucket (a singleton keeps its original timestamp). Raise points to return more detail; series fitting the budget retain their original values. The inner band defaults to the IQR; acquisition-window uncertainty is separate (unc_lo/unc_hi). Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
         "inputSchema": {
           "properties": {
             "above": {
               "description": "With summarize (refused without it): the active points are those strictly above this value, so the statistics leave out idle seconds. Without it, every point that is not NaN is active. NaN is never active.",
               "type": "number"
+            },
+            "band": {
+              "default": [
+                0.25,
+                0.75
+              ],
+              "description": "Inner quantile pair [lo, hi], ordered within [0, 1], for decimated buckets; defaults to the IQR [0.25, 0.75]. Separate from acquisition-window uncertainty.",
+              "items": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
             },
             "end": {
               "description": "End of the window, included, in the same forms as start. Defaults to the recording's end; no point after the recording's last row is returned.",
@@ -150,6 +165,12 @@
             "parquet_file": {
               "description": "Path to the recording (.dendro)",
               "type": "string"
+            },
+            "points": {
+              "default": 200,
+              "description": "Maximum returned buckets per matrix series (default 200). Raise this budget for more detail. Series fitting it retain their original points. Evaluation and summarize statistics are unchanged.",
+              "minimum": 1,
+              "type": "integer"
             },
             "query": {
               "description": "PromQL query expression. For COUNTERS use irate(metric[1m]), for GAUGES query directly, for HISTOGRAMS use histogram_quantile(0.99, metric). Use sum(), avg(), etc. to aggregate multiple series.",

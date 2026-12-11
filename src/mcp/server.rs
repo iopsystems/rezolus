@@ -2978,6 +2978,7 @@ mod tests {
             panic!("expected series")
         };
         assert!(!result.is_empty());
+        assert_eq!(default["result"].as_array().unwrap().len(), result.len());
         for (series, viewer) in default["result"].as_array().unwrap().iter().zip(result) {
             assert_eq!(series["decimated"], true);
             assert!(series["buckets"].as_array().unwrap().len() <= opts.budget);

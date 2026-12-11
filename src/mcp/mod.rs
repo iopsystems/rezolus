@@ -1932,6 +1932,7 @@ pub fn command() -> Command {
                         .long("points")
                         .value_name("N")
                         .default_value("200")
+                        .hide_default_value(true)
                         .value_parser(|s: &str| {
                             s.parse::<usize>()
                                 .ok()
@@ -1945,8 +1946,9 @@ pub fn command() -> Command {
                         .long("band")
                         .value_name("LO,HI")
                         .default_value("0.25,0.75")
+                        .hide_default_value(true)
                         .value_parser(window::band_of_str)
-                        .help("Inner quantiles of decimated buckets, 0 <= LO <= HI <= 1 (default: IQR)"),
+                        .help("Inner quantiles of decimated buckets, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)"),
                 )
                 .arg(
                     clap::Arg::new("above")

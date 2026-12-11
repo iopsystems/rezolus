@@ -49,6 +49,7 @@ fn cli_points_and_band_control_buckets_without_changing_statistics() {
     let custom = run(&["--points", "7", "--band", "0,1"]);
     for (text, budget) in [(&default, 200), (&custom, 7)] {
         let json: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(json["result"].as_array().unwrap().len(), 1);
         for series in json["result"].as_array().unwrap() {
             assert_eq!(series["decimated"], true);
             assert!(series["buckets"].as_array().unwrap().len() <= budget);
