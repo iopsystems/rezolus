@@ -699,7 +699,8 @@ pub fn run(config: Config) {
             end,
             step,
             above,
-        } => run_query(file, query, &recording, start, end, step, above),
+            display,
+        } => run_query(file, query, &recording, start, end, step, above, display),
         Mode::ExtractFeatures { file } => run_extract_features(file, &recording),
         Mode::Install(opts) => std::process::exit(install::run(&opts)),
     }
@@ -1144,6 +1145,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     }
 }
 
+// Window arguments remain explicit, as in dashboard::display_wire::display_query.
+#[allow(clippy::too_many_arguments)]
 fn run_query(
     file: PathBuf,
     query: String,
@@ -1152,6 +1155,7 @@ fn run_query(
     end: Option<f64>,
     step: Option<f64>,
     above: Option<f64>,
+    display: metriken_query::DisplayOptions,
 ) {
     let reader = match open_source_selected(&file, selector) {
         Ok(r) => r,
@@ -1176,6 +1180,23 @@ fn run_query(
                 window.start, window.end, window.step
             );
             println!("{}", format_query_result(&result, above));
+            // Keep the CLI's full-resolution statistics (and --above) intact.
+            // Long series additionally expose the same bounded JSON as MCP.
+            if above.is_none() && dashboard::display_json::needs_decimation(&result, display.budget)
+            {
+                println!(
+                    "{}",
+                    dashboard::display_json::encode_query_json(
+                        reader.as_ref(),
+                        &result,
+                        window.read_start,
+                        window.covered_end,
+                        window.step,
+                        &display,
+                    )
+                    .expect("query results serialize as JSON")
+                );
+            }
         }
         Err(e) => {
             eprintln!("Query failed: {e}");
@@ -1419,6 +1440,7 @@ pub enum Mode {
         end: Option<f64>,
         step: Option<f64>,
         above: Option<f64>,
+        display: metriken_query::DisplayOptions,
     },
     /// Extract structured features from a recording as JSON
     ExtractFeatures {
@@ -1541,6 +1563,11 @@ impl TryFrom<ArgMatches> for Config {
                     .map(|s| window::step_of_str(s))
                     .transpose()?;
                 let above = sub_args.get_one::<f64>("above").copied();
+                let display = metriken_query::DisplayOptions {
+                    budget: *sub_args.get_one::<usize>("points").unwrap(),
+                    band: *sub_args.get_one::<[f64; 2]>("band").unwrap(),
+                    ..Default::default()
+                };
                 Mode::Query {
                     file,
                     query,
@@ -1548,6 +1575,7 @@ impl TryFrom<ArgMatches> for Config {
                     end,
                     step,
                     above,
+                    display,
                 }
             }
             Some(("extract-features", sub_args)) => {
@@ -1850,6 +1878,16 @@ pub fn command() -> Command {
                      \"Active: K of N points above VALUE\" comes first. A series with no\n\
                      such point (none above VALUE, or every point NaN) prints no statistics\n\
                      lines.\n\n\
+                     When any series has more points than --points (default 200), the\n\
+                     statistics are followed by one line of JSON holding the whole result,\n\
+                     as the MCP query tool returns it: each series over --points as at most\n\
+                     that many buckets {t, min, lo, median, hi, max}, with decimated: true,\n\
+                     bucket_width in seconds and raw_points, and each other series with all\n\
+                     its values. Non-finite points are left out of the buckets and counted\n\
+                     in nonfinite_points. When no series has more points than --points, only\n\
+                     the statistics are printed. --band LO,HI sets the quantiles lo and hi\n\
+                     (default 0.25,0.75, the IQR). The statistics use every point; with\n\
+                     --above no JSON is printed.\n\n\
                      EXAMPLES:\n    \
                      # Total cycles per second across all CPUs\n    \
                      rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'\n\n    \
@@ -1893,6 +1931,29 @@ pub fn command() -> Command {
                         .long("step")
                         .value_name("DURATION")
                         .help("Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)"),
+                )
+                .arg(
+                    clap::Arg::new("points")
+                        .long("points")
+                        .value_name("N")
+                        .default_value("200")
+                        .hide_default_value(true)
+                        .value_parser(|s: &str| {
+                            s.parse::<usize>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or("--points must be a positive integer")
+                        })
+                        .help("Most points a series may have before it is bucketed (default: 200); when a series has more, the result is also printed as JSON with that series in at most N buckets"),
+                )
+                .arg(
+                    clap::Arg::new("band")
+                        .long("band")
+                        .value_name("LO,HI")
+                        .default_value("0.25,0.75")
+                        .hide_default_value(true)
+                        .value_parser(window::band_of_str)
+                        .help("Quantiles lo and hi of each bucket, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)"),
                 )
                 .arg(
                     clap::Arg::new("above")
