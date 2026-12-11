@@ -675,8 +675,8 @@ Select by bare name (all series) or by a PromQL selector with =, !=, =~
 or !~ label matchers, as in a query; a __name__ matcher takes = only.
 A bare name is a metric or physical column name, not parsed as PromQL.
 Repeat --metrics to keep the union. Comma-separated bare names are
-also accepted. A selector that matches no series is reported as a
-warning. --metrics-file reads one
+also accepted. A selector that matches no series in the tables kept
+is reported as a warning. --metrics-file reads one
 selector per line, skipping blank lines and lines starting with #; it
 can be combined with --metrics. Unmatched series are removed from columns
 or long-table rows and occupants. Timestamp and acquisition-window

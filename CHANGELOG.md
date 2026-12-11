@@ -37,9 +37,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
   exporter can be cut down to some of its series. `--metrics` can be
   repeated, and `--metrics-file PATH` reads one selector per line. A series
-  no selector matches is removed, and on a long table so is its occupant. A
-  `__name__` matcher takes `=` only. A selector that matches nothing is
-  reported as a warning. (#1661)
+  no selector matches is removed, and an occupant left with no kept series
+  is removed from its table's occupant stream. A `__name__` matcher takes `=`
+  only. A selector that matches no series in the tables kept is reported as
+  a warning. (#1661)
 - PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
   query tools accepts more of the language (metriken-query 0.53.0):
   - the functions `abs`, `ceil`, `floor`, `exp`, `ln`, `log2`, `log10`,

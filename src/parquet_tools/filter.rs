@@ -184,56 +184,36 @@ impl MetricSelector {
                 });
             self.names.is_empty() || self.names.contains(name)
         };
-        let matched = name_matches && labels.matches(&self.labels);
-        if matched {
-            self.matched.set(true);
-        }
-        matched
+        name_matches && labels.matches(&self.labels)
     }
 }
 
-/// The operator of a `__name__` matcher other than `=` in `selector`'s
-/// braces, if there is one. Quoted label values are skipped, so a value
-/// containing `__name__!=` is not mistaken for a matcher.
-fn name_matcher_op(selector: &str) -> Option<&'static str> {
-    let Some(open) = selector.find('{') else {
+/// The operator of a `__name__` matcher other than `=` in `selector`, if
+/// there is one, read from the parsed selector so that a quoted label name
+/// (`{"__name__"!="x"}`) or a comment cannot hide it. A selector that does
+/// not parse returns `None`; `selector_filter` refuses it.
+fn name_matcher_op(selector: &str) -> Option<String> {
+    use promql_parser::label::MatchOp;
+    use promql_parser::parser::{self, Expr};
+    // As `selector_filter` does, a nameless selector PromQL refuses is
+    // parsed again with a name.
+    let expr = parser::parse(selector)
+        .or_else(|_| parser::parse(&format!("selector{selector}")))
+        .ok()?;
+    let Expr::VectorSelector(sel) = expr else {
         return None;
     };
-    let body = &selector[open + 1..];
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' | b'\'' | b'`' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    if bytes[i] == b'\\' && quote != b'`' {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            b'_' if body[i..].starts_with("__name__")
-                && (i == 0 || !is_label_byte(bytes[i - 1])) =>
-            {
-                let rest = body[i + "__name__".len()..].trim_start();
-                for op in ["!=", "=~", "!~"] {
-                    if rest.starts_with(op) {
-                        return Some(op);
-                    }
-                }
-                i += "__name__".len();
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-fn is_label_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+    sel.matchers
+        .matchers
+        .iter()
+        .chain(sel.matchers.or_matchers.iter().flatten())
+        .find(|m| m.name == "__name__" && !matches!(m.op, MatchOp::Equal))
+        .map(|m| match m.op {
+            MatchOp::NotEqual => "!=".to_string(),
+            MatchOp::Re(_) => "=~".to_string(),
+            MatchOp::NotRe(_) => "!~".to_string(),
+            MatchOp::Equal => unreachable!(),
+        })
 }
 
 /// Apply selectors to the sealed staging copy, never to the input. Work one
@@ -358,15 +338,17 @@ fn select_segment(
             }
         }
         metriken_storage::labeled::add_labels(&mut labels, extra);
-        // Every selector is evaluated (no short circuit), so each one's
-        // `matched` is set for the warning about a selector that matched
-        // nothing.
+        // The selectors that match, so that a selector is marked as having
+        // matched only once a kept row holds a value for it.
         selectors
             .iter()
-            .fold(false, |any, s| s.matches(field, &labels) || any)
+            .enumerate()
+            .filter(|(_, s)| s.matches(field, &labels))
+            .map(|(k, _)| k)
+            .collect::<Vec<usize>>()
     };
     // Match per physical column/occupant once, rather than once per sample.
-    let decisions: BTreeMap<_, Vec<bool>> = if is_long {
+    let decisions: BTreeMap<_, Vec<Vec<usize>>> = if is_long {
         occupants
             .keys()
             .map(|id| {
@@ -382,7 +364,7 @@ fn select_segment(
     let kept_data: Vec<_> = data
         .iter()
         .enumerate()
-        .filter(|(p, _)| decisions.values().any(|d| d[*p]))
+        .filter(|(p, _)| decisions.values().any(|d| !d[*p].is_empty()))
         .map(|(p, i)| (*i, p))
         .collect();
     if kept_data.is_empty() {
@@ -466,7 +448,7 @@ fn select_segment(
                 let drop = BooleanArray::from_iter((0..batch.num_rows()).map(|row| {
                     !decisions
                         .get(&Some(ids.value(row)))
-                        .is_some_and(|d| d[position])
+                        .is_some_and(|d| !d[position].is_empty())
                 }));
                 arrow::compute::nullif(column.as_ref(), &drop)?
             } else {
@@ -477,10 +459,15 @@ fn select_segment(
         let out = RecordBatch::try_new(projected.clone(), columns)?;
         let retained = BooleanArray::from_iter((0..out.num_rows()).map(|row| {
             let mut has_value = false;
-            for (i, _) in &kept_data {
+            for (i, p) in &kept_data {
                 let name = schema.field(*i).name();
                 if !out.column_by_name(name).unwrap().is_null(row) {
                     has_value = true;
+                    if let Some(d) = decisions.get(&ids.map(|ids| ids.value(row))) {
+                        for k in &d[*p] {
+                            selectors[*k].matched.set(true);
+                        }
+                    }
                     if let Some(ids) = ids {
                         column_occupants
                             .entry(name.clone())
@@ -553,7 +540,7 @@ fn filter(
                 )
                 .into());
             }
-            filter_dendro(path, keep, output)
+            filter_dendro(path, keep, output).map(|_| ())
         }
         c => Err(::rez::container::not_dendro(&path.display().to_string(), c, program).into()),
     }
@@ -561,11 +548,13 @@ fn filter(
 
 /// Copy the selected tables, sealing their live tails, then filter series in
 /// the private copy. This keeps long rows and their occupant labels in sync.
+/// Returns the selectors that matched no series in the tables kept, each of
+/// which has been reported on stderr.
 fn filter_dendro(
     path: &Path,
     keep: &Keep<'_>,
     output: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     use ::rez::occupants::table_of;
     use dendro::archive::Archive;
     use dendro::rewrite::CopySpec;
@@ -648,10 +637,15 @@ fn filter_dendro(
     // writer lock (`dendro_copy::copy_open_with`).
     let (mut dst, _) = crate::dendro_copy::copy_open(&src, &staged, &spec)?;
     drop(src);
+    let mut unmatched = Vec::new();
     if let Some(selectors) = &selectors {
         filter_series(&mut dst, selectors)?;
         for s in selectors.iter().filter(|s| !s.matched.get()) {
-            eprintln!("warning: --metrics {} matched no series", s.input);
+            eprintln!(
+                "warning: --metrics {} matched no series in the tables kept",
+                s.input
+            );
+            unmatched.push(s.input.clone());
         }
     }
 
@@ -699,7 +693,7 @@ fn filter_dendro(
         kept,
         tables.len()
     );
-    Ok(())
+    Ok(unmatched)
 }
 
 #[cfg(test)]
@@ -1075,17 +1069,30 @@ mod tests {
     }
 
     #[test]
-    fn name_matcher_op_finds_only_unsupported_name_matchers() {
-        for (selector, op) in [
-            (r#"{__name__!="x"}"#, Some("!=")),
-            (r#"{pod="a", __name__=~"x.*"}"#, Some("=~")),
-            (r#"{__name__ !~ "x"}"#, Some("!~")),
-            (r#"{__name__="x"}"#, None),
-            (r#"x{pod="__name__!=y"}"#, None),
-            (r#"x{pod="a\"__name__!=", ns="b"}"#, None),
-            (r#"x{my__name__!="y"}"#, None),
+    fn name_matchers_other_than_equal_are_refused() {
+        // Refused, by `name_matcher_op` or, for a selector PromQL itself
+        // refuses, by `selector_filter`.
+        for selector in [
+            r#"{__name__!="x"}"#,
+            r#"{pod="a", __name__=~"x.*"}"#,
+            r#"{__name__ !~ "x"}"#,
+            r#"{"__name__"!="x", pod="a"}"#,
+            "{pod=\"a\" # \"\n, __name__!=\"x\"}",
         ] {
-            assert_eq!(name_matcher_op(selector), op, "{selector}");
+            assert!(MetricSelector::parse(selector).is_err(), "{selector}");
+        }
+        assert_eq!(
+            name_matcher_op(r#"{"__name__"!="x", pod="a"}"#).as_deref(),
+            Some("!=")
+        );
+        for selector in [
+            r#"{__name__="x"}"#,
+            r#"x{pod="__name__!=y"}"#,
+            r#"x{pod="a\"__name__!=", ns="b"}"#,
+            r#"x{my__name__!="y"}"#,
+        ] {
+            assert_eq!(name_matcher_op(selector), None, "{selector}");
+            assert!(MetricSelector::parse(selector).is_ok(), "{selector}");
         }
     }
 
@@ -1250,7 +1257,19 @@ mod tests {
         );
         let out = dir.path().join("filtered.dendro");
         let selectors = [r#"task_ops{comm="nginx"}"#, r#"other_ops{comm="redis"}"#];
-        filter_dendro(&src, &keep(None, Some(&set(&selectors))), Some(&out)).unwrap();
+        let unmatched =
+            filter_dendro(&src, &keep(None, Some(&set(&selectors))), Some(&out)).unwrap();
+        assert!(unmatched.is_empty(), "{unmatched:?}");
+        // The worker occupant holds other_ops values only, so a task_ops
+        // selector naming it matches no series.
+        let worker = r#"task_ops{comm="worker"}"#;
+        let unmatched = filter_dendro(
+            &src,
+            &keep(None, Some(&set(&[worker, selectors[1]]))),
+            Some(&dir.path().join("worker.dendro")),
+        )
+        .unwrap();
+        assert_eq!(unmatched, [worker]);
         for (metric, selector) in ["task_ops", "other_ops"].into_iter().zip(selectors) {
             let (actual, expected) = (answer(&out, metric), answer(&src, selector));
             assert_eq!(expected.len(), 1, "fixture: {selector}");
@@ -1358,6 +1377,7 @@ mod tests {
             r#"{__name__!="restarts", pod="api-1"}"#,
             r#"{__name__=~"rest.*"}"#,
             r#"{__name__ !~ "x"}"#,
+            r#"{"__name__"!="restarts", pod="api-1"}"#,
         ] {
             let args = cli_args(&[
                 "recording",

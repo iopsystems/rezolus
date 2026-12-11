@@ -653,7 +653,7 @@ error: v3.rez is a v3 .rez archive, which rezolus no longer opens; convert it to
 --- exit 1
 --- stdout
 --- stderr
-warning: --metrics mem_free matched no series
+warning: --metrics mem_free matched no series in the tables kept
 error: failed to filter v3-a.dendro: filtering v3-a.dendro kept no tables — refusing to overwrite it with an empty archive; check the --metrics / --samplers names
 
 === rezolus recording filter v3.dendro --metrics ops -o v3-ops.dendro

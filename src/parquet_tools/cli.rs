@@ -959,8 +959,8 @@ mod help {
                          or !~ label matchers, as in a query; a __name__ matcher takes = only.\n\
                          A bare name is a metric or physical column name, not parsed as PromQL.\n\
                          Repeat --metrics to keep the union. Comma-separated bare names are\n\
-                         also accepted. A selector that matches no series is reported as a\n\
-                         warning. --metrics-file reads one\n\
+                         also accepted. A selector that matches no series in the tables kept\n\
+                         is reported as a warning. --metrics-file reads one\n\
                          selector per line, skipping blank lines and lines starting with #; it\n\
                          can be combined with --metrics. Unmatched series are removed from columns\n\
                          or long-table rows and occupants. Timestamp and acquisition-window\n\

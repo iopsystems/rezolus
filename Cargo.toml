@@ -20,6 +20,7 @@ metriken-charts = "0.1.8"
 metriken-exposition = "0.28.0"
 metriken-query = { version = "0.53.1", default-features = false }
 metriken-storage = { version = "0.15.1", default-features = false }
+promql-parser = "0.8.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 thiserror = "2.0.18"
@@ -119,6 +120,7 @@ metriken-charts.workspace = true
 # body stream on tokio.
 metriken-exposition = { workspace = true, features = ["stream-tokio"] }
 metriken-query = { workspace = true, features = ["ingest"] }
+promql-parser = { workspace = true }
 # Detection, the stream and scrape transports, restart metadata, and the
 # tick that commits every source into one `.dendro`: `record`, hindsight and
 # the live viewer over the library (metriken's
