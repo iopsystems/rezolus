@@ -216,7 +216,8 @@ static __always_inline struct task_group* current_task_group(bool btf, u32* cgro
         return task_group_of(bpf_get_current_task_btf(), true, cgroup_id, serial_nr);
     }
 
-    return task_group_of((struct task_struct*)bpf_get_current_task(), false, cgroup_id, serial_nr);
+    return task_group_of((struct task_struct*)bpf_get_current_task(), false, cgroup_id,
+                         serial_nr);
 }
 
 /**

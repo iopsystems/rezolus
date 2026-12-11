@@ -45,7 +45,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_cycles SEC(".maps");
 
 struct {
@@ -53,7 +53,7 @@ struct {
     __uint(map_flags, BPF_F_MMAPABLE);
     __type(key, u32);
     __type(value, u64);
-    __uint(max_entries, MAX_CGROUPS* CGROUP_SHARDS);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_instructions SEC(".maps");
 
 // previous readings for various events, one per CPU at processor id * 8 so
@@ -157,8 +157,8 @@ static __always_inline int account__sched_switch(u64* ctx, bool btf) {
 
     if (tg) {
         if (cgroup_id < MAX_CGROUPS) {
-            int ret = handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr, &cgroup_serial_numbers,
-                                             &cgroup_info);
+            int ret = handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr,
+                                             &cgroup_serial_numbers, &cgroup_info);
 
             if (ret == 0) {
                 // New cgroup detected, zero the counters
