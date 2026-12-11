@@ -1096,6 +1096,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
                         high_severity,
                         medium_severity,
                         low_severity,
+                        result.anomalies[0].severity_score,
                     ));
                 }
             }
@@ -1118,10 +1119,10 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         println!("Metrics with Anomalies:");
         println!("----------------------");
 
-        // Sort by total anomalies (descending)
-        metrics_with_anomalies.sort_by_key(|k| std::cmp::Reverse(k.2));
+        // Rank metrics by their most severe anomaly, matching the detailed output.
+        metrics_with_anomalies.sort_by(|a, b| b.6.total_cmp(&a.6).then_with(|| a.0.cmp(&b.0)));
 
-        for (metric, metric_type, total, high, medium, low) in metrics_with_anomalies {
+        for (metric, metric_type, total, high, medium, low, _) in metrics_with_anomalies {
             let type_label = match metric_type.as_ref() {
                 "counter" => "COUNTER",
                 "gauge" => "GAUGE",

@@ -14,6 +14,84 @@ pub struct CusumAnalysis {
     pub gradual_changes: Vec<usize>,
     pub sensitivity_levels: Vec<SensitivityLevel>,
     pub window_change_points: Vec<WindowChangePoint>,
+    #[serde(default)]
+    pub trend_changes: Vec<TrendChangePoint>,
+    #[serde(default)]
+    pub noise_std_dev: f64,
+}
+
+// K=3 rejects small baseline wander even when averaging makes it statistically
+// significant; a 5-sigma step remains comfortably above this practical floor.
+pub(super) const TREND_MIN_SHIFT_NOISE: f64 = 3.0;
+// M=20 gives each local mean enough samples to suppress single-point noise,
+// while retaining short sustained events in a 300-point recording.
+pub(super) const TREND_MIN_SEGMENT_POINTS: usize = 20;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TrendChangePoint {
+    pub index: usize,
+    /// Absolute difference of adjacent segment means, in raw-series noise units.
+    pub severity_score: f64,
+}
+
+pub(super) fn noise_units(magnitude: f64, noise: f64) -> f64 {
+    if noise > 0.0 {
+        (magnitude / noise).min(f64::MAX)
+    } else if magnitude > 0.0 {
+        // A nonzero shift in a noiseless series has maximal severity. Keep JSON finite.
+        f64::MAX
+    } else {
+        0.0
+    }
+}
+
+pub(super) fn mean_shift(values: &[f64], index: usize) -> f64 {
+    let m = TREND_MIN_SEGMENT_POINTS;
+    let before = &values[index.saturating_sub(m)..index];
+    let after = &values[index..(index + m).min(values.len())];
+    if before.is_empty() || after.is_empty() {
+        return 0.0;
+    }
+    (after.iter().sum::<f64>() / after.len() as f64
+        - before.iter().sum::<f64>() / before.len() as f64)
+        .abs()
+}
+
+fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
+    let m = TREND_MIN_SEGMENT_POINTS;
+    let mut changes: Vec<TrendChangePoint> = Vec::new();
+    if values.len() < 2 * m {
+        return changes;
+    }
+
+    // Compare adjacent M-point segments on RAW samples, independently of Allan
+    // smoothing or the global mean (which itself changes during a level shift).
+    let mut last_candidate = None;
+    for index in m..=values.len() - m {
+        let shift = mean_shift(values, index);
+        let severity_score = noise_units(shift, noise);
+        if shift == 0.0 || severity_score < TREND_MIN_SHIFT_NOISE {
+            continue;
+        }
+        // Merge a cluster of nearby threshold crossings into its strongest split.
+        // This also refines the location rather than reporting CUSUM's delayed alarms.
+        if last_candidate.is_some_and(|previous| index - previous < m) {
+            let previous = changes.last_mut().unwrap();
+            if shift > mean_shift(values, previous.index) {
+                *previous = TrendChangePoint {
+                    index,
+                    severity_score,
+                };
+            }
+        } else {
+            changes.push(TrendChangePoint {
+                index,
+                severity_score,
+            });
+        }
+        last_candidate = Some(index);
+    }
+    changes
 }
 
 /// Detected cliff (dramatic change)
@@ -64,6 +142,24 @@ pub(super) fn perform_cusum_analysis_with_allan(
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
     let std_dev = variance.sqrt();
+
+    // Differencing removes sustained levels; MAD resists isolated spikes/steps.
+    // Gaussian differences have sqrt(2) times the original standard deviation.
+    let differences: Vec<f64> = values.windows(2).map(|w| w[1] - w[0]).collect();
+    let noise_std_dev = if differences.is_empty() {
+        0.0
+    } else {
+        let mad = super::mad::perform_mad_analysis(&differences, 1.0)?.mad;
+        if mad > 0.0 {
+            mad * 1.4826 / std::f64::consts::SQRT_2
+        } else {
+            // Quantized or sparse data can have MAD=0 despite real variation.
+            // A conservative RMS-difference fallback prevents an isolated spike
+            // from looking like a sustained shift with infinite significance.
+            (differences.iter().map(|d| d * d).sum::<f64>() / (2 * differences.len()) as f64).sqrt()
+        }
+    };
+    let trend_changes = detect_trend_changes(values, noise_std_dev);
 
     // Use Allan-determined window for change-point detection with Allan-based significance
     let window_change_points =
@@ -123,6 +219,8 @@ pub(super) fn perform_cusum_analysis_with_allan(
         gradual_changes,
         sensitivity_levels,
         window_change_points,
+        trend_changes,
+        noise_std_dev,
     })
 }
 
@@ -474,4 +572,53 @@ fn run_standard_cusum(values: &[f64], mean: f64, k: f64, h: f64) -> (Vec<usize>,
     }
 
     (positive_shifts, negative_shifts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trend_changes_require_two_full_segments() {
+        let m = TREND_MIN_SEGMENT_POINTS;
+        let short: Vec<f64> = (0..2 * m - 1)
+            .map(|i| if i < m { 0.0 } else { 5.0 })
+            .collect();
+        assert!(detect_trend_changes(&short, 1.0).is_empty());
+        let exact: Vec<f64> = (0..2 * m).map(|i| if i < m { 0.0 } else { 5.0 }).collect();
+        let changes = detect_trend_changes(&exact, 1.0);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].index, m);
+        for edge in [m - 1, 100 - m + 1] {
+            let values: Vec<f64> = (0..100).map(|i| if i < edge { 0.0 } else { 5.0 }).collect();
+            // There is no valid split at the edge. Every reported split must
+            // have M actual samples on each side, even for a noiseless step.
+            assert!(detect_trend_changes(&values, 1.0)
+                .iter()
+                .all(|c| c.index >= m && values.len() - c.index >= m));
+        }
+    }
+
+    #[test]
+    fn nearby_threshold_crossings_merge_at_the_strongest_split() {
+        let values: Vec<f64> = (0..300).map(|i| if i < 150 { 0.0 } else { 5.0 }).collect();
+        let changes = detect_trend_changes(&values, 1.0);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].index, 150);
+        assert_eq!(changes[0].severity_score, 5.0);
+    }
+
+    #[test]
+    fn separate_shifts_and_noiseless_data_are_supported() {
+        let values: Vec<f64> = (0..300)
+            .map(|i| if (80..200).contains(&i) { 5.0 } else { 0.0 })
+            .collect();
+        let changes = detect_trend_changes(&values, 0.0);
+        assert_eq!(
+            changes.iter().map(|c| c.index).collect::<Vec<_>>(),
+            [80, 200]
+        );
+        assert!(changes.iter().all(|c| c.severity_score.is_finite()));
+        assert!(detect_trend_changes(&[1.0; 300], 0.0).is_empty());
+    }
 }

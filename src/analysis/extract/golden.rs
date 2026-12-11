@@ -662,43 +662,11 @@ mod tests {
       },
       "anomalies": [
         {
-          "timestamp": 47.0,
-          "index": 45,
-          "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
-          "magnitude": 0.882026377777086
-        },
-        {
-          "timestamp": 51.0,
-          "index": 49,
-          "anomaly_type": "TrendChange",
-          "severity": "Low",
-          "confidence": 0.7,
-          "magnitude": 0.882026377777086
-        },
-        {
           "timestamp": 61.0,
           "index": 59,
           "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
-          "magnitude": 0.05188390457512271
-        },
-        {
-          "timestamp": 77.0,
-          "index": 75,
-          "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
-          "magnitude": 0.6744907594765952
-        },
-        {
-          "timestamp": 82.0,
-          "index": 80,
-          "anomaly_type": "TrendChange",
-          "severity": "Low",
-          "confidence": 0.7,
+          "severity": "Critical",
+          "confidence": 0.9,
           "magnitude": 0.6744907594765952
         }
       ],

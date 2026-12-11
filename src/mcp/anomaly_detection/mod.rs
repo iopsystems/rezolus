@@ -58,6 +58,11 @@ pub struct Anomaly {
     pub index: usize,
     pub anomaly_type: AnomalyType,
     pub severity: AnomalySeverity,
+    /// Common descending ranking: TrendChange/LevelShift use the local mean
+    /// shift divided by differenced noise (MAD, RMS fallback when MAD=0); PointOutlier uses deviation from
+    /// the MAD median / (1.4826 * MAD); Combined uses the larger of the two.
+    #[serde(default)]
+    pub severity_score: f64,
     pub confidence: f64,
 }
 
@@ -75,6 +80,19 @@ pub enum AnomalySeverity {
     Medium,
     High,
     Critical,
+}
+
+impl AnomalySeverity {
+    fn from_score(score: f64) -> Self {
+        // Shared noise-unit bins keep the display groups consistent with numeric
+        // ranking: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical.
+        match score {
+            s if s >= 10.0 => Self::Critical,
+            s if s >= 5.0 => Self::High,
+            s if s >= 3.0 => Self::Medium,
+            _ => Self::Low,
+        }
+    }
 }
 
 /// Validate and fix common query issues
@@ -595,7 +613,7 @@ fn analyze(
     // Combine analyses to identify high-confidence anomalies
     let anomalies = identify_anomalies(
         &timestamps,
-        analysis_values,
+        (analysis_values, &values),
         &mad_analysis,
         &cusum_analysis,
         &allan_analysis,
@@ -814,13 +832,14 @@ fn apply_allan_smoothing(
 /// Combine analyses to identify high-confidence anomalies
 fn identify_anomalies(
     timestamps: &[f64],
-    values: &[f64],
+    series: (&[f64], &[f64]),
     mad: &MadAnalysis,
     cusum: &CusumAnalysis,
     allan: &AllanAnalysis,
     hadamard: &HadamardAnalysis,
     modified: &ModifiedAllanAnalysis,
 ) -> Vec<Anomaly> {
+    let (values, raw_values) = series;
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
 
@@ -1041,22 +1060,22 @@ fn identify_anomalies(
             } else if cusum.positive_shifts.contains(&idx) || cusum.negative_shifts.contains(&idx) {
                 AnomalyType::LevelShift
             } else {
-                AnomalyType::TrendChange
+                // Noise transitions, cliffs and their neighbours are evidence,
+                // but cannot become TrendChange without a sustained mean shift.
+                continue;
             };
 
-            // Determine severity based on confidence and deviation
-            // Stricter criteria for higher severity levels
-            let severity = if method_confidence >= 0.95 && deviation_factor > 10.0 {
-                AnomalySeverity::Critical
-            } else if method_confidence >= 0.9
-                || (method_confidence >= 0.85 && deviation_factor > 7.0)
-            {
-                AnomalySeverity::High
-            } else if method_confidence >= 0.8 || deviation_factor > 7.0 {
-                AnomalySeverity::Medium
-            } else {
-                AnomalySeverity::Low
+            let point_score =
+                cusum::noise_units((values[idx] - mad.median).abs(), mad.mad * 1.4826);
+            let shift_score =
+                cusum::noise_units(cusum::mean_shift(raw_values, idx), cusum.noise_std_dev);
+            let severity_score = match anomaly_type {
+                AnomalyType::PointOutlier => point_score,
+                AnomalyType::LevelShift => shift_score,
+                AnomalyType::Combined => point_score.max(shift_score),
+                AnomalyType::TrendChange => unreachable!(),
             };
+            let severity = AnomalySeverity::from_score(severity_score);
 
             anomalies.push(Anomaly {
                 timestamp,
@@ -1064,15 +1083,31 @@ fn identify_anomalies(
                 index: idx,
                 anomaly_type,
                 severity,
+                severity_score,
                 confidence: method_confidence,
             });
         }
     }
 
+    for change in &cusum.trend_changes {
+        // A validated split is a single event even when several detectors agree.
+        anomalies.retain(|a| a.index != change.index);
+        anomalies.push(Anomaly {
+            timestamp: timestamps[change.index],
+            value: raw_values[change.index],
+            index: change.index,
+            anomaly_type: AnomalyType::TrendChange,
+            severity: AnomalySeverity::from_score(change.severity_score),
+            severity_score: change.severity_score,
+            confidence: 0.9,
+        });
+    }
+
     anomalies.sort_by(|a, b| {
-        a.timestamp
-            .partial_cmp(&b.timestamp)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.severity_score
+            .total_cmp(&a.severity_score)
+            .then_with(|| a.timestamp.total_cmp(&b.timestamp))
+            .then_with(|| a.index.cmp(&b.index))
     });
 
     anomalies
@@ -1468,7 +1503,7 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
     output.push('\n');
 
     if !result.anomalies.is_empty() {
-        output.push_str("Detected Anomalies (Confidence ≥ 70%)\n");
+        output.push_str("Detected Anomalies (Confidence ≥ 70%, highest severity first)\n");
         output.push_str("--------------------------------------\n");
 
         let mut critical = Vec::new();
@@ -1485,40 +1520,23 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
             }
         }
 
-        if !critical.is_empty() {
-            output.push_str("\nCRITICAL Severity:\n");
-            for anomaly in critical.iter().take(5) {
-                output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
-                    format_timestamp(anomaly.timestamp),
-                    anomaly.value,
-                    anomaly.anomaly_type,
-                    anomaly.confidence * 100.0
-                ));
+        for (label, group, limit) in [
+            ("CRITICAL", critical, 5),
+            ("HIGH", high, 5),
+            ("MEDIUM", medium, 3),
+            ("LOW", low, 3),
+        ] {
+            if group.is_empty() {
+                continue;
             }
-        }
-
-        if !high.is_empty() {
-            output.push_str("\nHIGH Severity:\n");
-            for anomaly in high.iter().take(5) {
+            output.push_str(&format!("\n{label} Severity:\n"));
+            for anomaly in group.iter().take(limit) {
                 output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
+                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Severity: {:.2} noise units, Confidence: {:.2}%\n",
                     format_timestamp(anomaly.timestamp),
                     anomaly.value,
                     anomaly.anomaly_type,
-                    anomaly.confidence * 100.0
-                ));
-            }
-        }
-
-        if !medium.is_empty() && (critical.len() + high.len()) < 5 {
-            output.push_str("\nMEDIUM Severity:\n");
-            for anomaly in medium.iter().take(3) {
-                output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
-                    format_timestamp(anomaly.timestamp),
-                    anomaly.value,
-                    anomaly.anomaly_type,
+                    anomaly.severity_score,
                     anomaly.confidence * 100.0
                 ));
             }
@@ -1570,6 +1588,122 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Fixed-seed LCG + Box-Muller: deterministic unit Gaussian samples without
+    // adding a test-only RNG dependency.
+    fn gaussian_noise() -> Vec<f64> {
+        let mut state = 0x1743_0046_u64;
+        let mut uniform = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+        };
+        (0..300)
+            .map(|_| (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos())
+            .collect()
+    }
+
+    fn analyze_samples(values: Vec<f64>) -> AnomalyDetectionResult {
+        let timestamps = (0..values.len()).map(|i| i as f64).collect();
+        analyze("test", timestamps, values, 1.0).unwrap()
+    }
+
+    fn trend_indices(result: &AnomalyDetectionResult) -> Vec<usize> {
+        result
+            .anomalies
+            .iter()
+            .filter(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .map(|a| a.index)
+            .collect()
+    }
+
+    #[test]
+    fn gaussian_noise_has_no_trend_change() {
+        let result = analyze_samples(gaussian_noise());
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn quantized_noise_and_isolated_spikes_have_no_trend_change() {
+        let quantized = (0..300).map(|i| (i % 3) as f64).collect();
+        assert!(trend_indices(&analyze_samples(quantized)).is_empty());
+        let mut spike = vec![0.0; 300];
+        spike[150] = 10.0;
+        assert!(trend_indices(&analyze_samples(spike)).is_empty());
+    }
+
+    #[test]
+    fn five_sigma_step_has_one_trend_change() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        let result = analyze_samples(values);
+        let indices = trend_indices(&result);
+        assert_eq!(indices.len(), 1, "{indices:?}");
+        assert!(indices[0].abs_diff(150) <= 5, "{indices:?}");
+        let trend = result
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap();
+        let expected =
+            cusum::mean_shift(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
+        assert_eq!(trend.severity_score, expected);
+    }
+
+    #[test]
+    fn one_sigma_step_has_no_trend_change() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 1.0;
+        }
+        let result = analyze_samples(values);
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn anomalies_are_ranked_by_severity_in_shared_cli_and_mcp_output() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        // Deliberately put the largest outlier after the step and smaller spikes.
+        values[50] += 10.0;
+        values[250] += 30.0;
+        values[100] -= 15.0;
+        let result = analyze_samples(values);
+        assert!(result.anomalies.len() > 1, "{:?}", result.anomalies);
+        assert!(result
+            .anomalies
+            .windows(2)
+            .all(|a| a[0].severity_score >= a[1].severity_score));
+        assert!(result
+            .anomalies
+            .iter()
+            .any(|a| matches!(a.anomaly_type, AnomalyType::TrendChange)));
+        assert!(result
+            .anomalies
+            .iter()
+            .any(|a| !matches!(a.anomaly_type, AnomalyType::TrendChange)));
+
+        let text = format_anomaly_detection_result(&result);
+        let displayed: Vec<f64> = text
+            .lines()
+            .filter_map(|line| {
+                line.split("Severity: ")
+                    .nth(1)?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        assert!(displayed.len() > 1, "{text}");
+        assert!(
+            displayed.windows(2).all(|scores| scores[0] >= scores[1]),
+            "{text}"
+        );
+    }
 
     /// A latency series with a level shift halfway, and a +Inf every tenth
     /// point (a quantile past the histogram's highest finite bucket).
