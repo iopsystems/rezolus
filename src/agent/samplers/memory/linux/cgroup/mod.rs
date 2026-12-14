@@ -231,15 +231,15 @@ impl State {
         let used: HashSet<usize> = self.slots.values().copied().collect();
         let mut free = (0..MAX_CGROUPS).filter(|slot| !used.contains(slot));
         for (path, id, reading) in readings {
-            let slot = if let Some(slot) = self.slots.get(path) {
+            let slot = if let Some(&slot) = self.slots.get(path) {
                 // A cgroup removed and created again at the same path between
                 // sweeps has a new id, so it is labelled as a new occupant.
-                if self.ids.get(slot) != Some(&id) || self.unnamed.contains(slot) {
-                    let named = label_slot(*slot, path.strip_prefix(root).unwrap(), id);
-                    self.ids.insert(*slot, id);
-                    self.set_named(*slot, named);
+                if self.ids.get(&slot) != Some(&id) || self.unnamed.contains(&slot) {
+                    let named = label_slot(slot, path.strip_prefix(root).unwrap(), id);
+                    self.ids.insert(slot, id);
+                    self.set_named(slot, named);
                 }
-                *slot
+                slot
             } else if !reading.any() {
                 // Discovered, then gone before it could be read: no slot and
                 // no labels, so the stream never carries a phantom occupant.
