@@ -158,10 +158,8 @@ fn pod_component(name: &str, parent: Option<&str>) -> Option<(Qos, String)> {
             (Qos::Burstable, uid)
         } else if let Some(uid) = rest.strip_prefix("besteffort-pod") {
             (Qos::BestEffort, uid)
-        } else if let Some(uid) = rest.strip_prefix("pod") {
-            (Qos::Guaranteed, uid)
         } else {
-            return None;
+            (Qos::Guaranteed, rest.strip_prefix("pod")?)
         };
         return pod_uid(uid).map(|uid| (qos, uid));
     }
