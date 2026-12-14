@@ -397,10 +397,17 @@ fn label_slot(slot: usize, relative: &Path, id: u64) -> bool {
         ),
     ]);
     let (labels, named) = crate::agent::kubernetes::labels(&base);
-    let metadata: HashMap<String, String> = labels.into_iter().collect();
     // A cgroup still waiting for its names is asked again each sweep; write
-    // only when its labels changed.
-    if CGROUP_MEMORY_USAGE.load_metadata(slot).as_ref() == Some(&metadata) {
+    // only when its labels changed, and never take back the names this
+    // cgroup already has (its pod's logs are removed after the pod is gone).
+    let old = CGROUP_MEMORY_USAGE.load_metadata(slot);
+    if let Some(old) = old.as_ref().filter(|o| o.get("id") == base.get("id")) {
+        if crate::agent::kubernetes::loses_names(|k| old.contains_key(k), &labels) {
+            return true;
+        }
+    }
+    let metadata: HashMap<String, String> = labels.into_iter().collect();
+    if old.as_ref() == Some(&metadata) {
         return named;
     }
     for metric in GAUGES.iter().chain(CGROUP_MEMORY_STAT.iter()) {

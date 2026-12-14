@@ -120,7 +120,8 @@ cgroup's series before and after are two series (two `__uid__`s; two label
 sets for `memory_cgroup`, which has no `__uid__`), the first a second or so
 long. A pod's sandbox (pause) container has a cgroup and no
 log: its series carry the pod's names and its `container_id`, and no
-`container`. A pod deleted and created again under the same name has a new
+`container`. A cgroup's names are never taken back: when the kubelet
+removes a deleted pod's logs, its series keep the names they had. A pod deleted and created again under the same name has a new
 UID and new container ids, so its series are new series; select by `pod` and
 `container` to follow a workload across recreations. The per-task and per-process
 series of `cpu_usage` keep their `cgroup` label as it is.

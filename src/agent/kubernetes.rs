@@ -40,12 +40,16 @@
 //! list is looked up again only after a read. A cgroup that never gets a log
 //! (a pod's sandbox container, which has a cgroup and no log) stays pending,
 //! labelled with its pod's names and its ids, so on a Kubernetes node the
-//! pending list is never empty and [`retry`] takes the lock on each BPF
-//! refresh. A BPF cgroup slot is never released (it is reassigned when the
-//! kernel reuses the cgroup id), so a removed sandbox stays listed until
-//! then: at most `MAX_CGROUPS` entries per cgroup identity. These reads run on the BPF
-//! sampler threads; at one listing per second of a few hundred entries they
-//! are not throttled further (principle 17).
+//! pending list is never empty while a pod runs and [`retry`] takes the lock
+//! on each BPF refresh. Names once assigned are never taken back: when the
+//! kubelet removes a deleted pod's log directory, a cgroup still pending keeps
+//! the names it has and leaves the pending list ([`loses_names`]). A BPF
+//! cgroup slot is never released (it is reassigned when the kernel reuses the
+//! cgroup id), so a removed sandbox's slot keeps its last labels until then.
+//! These reads run on the thread of whichever sampler asks: the BPF cgroup
+//! samplers' refresh threads, the cpuset walker's thread and
+//! `memory_cgroup`'s blocking worker. At one listing per second of a few
+//! hundred entries they are not throttled further (principle 17).
 //!
 //! One resolver serves every cgroup sampler: the BPF ones through
 //! [`assign`] (from `process_cgroup_info`), the cpuset walker through
@@ -485,6 +489,11 @@ impl Resolver {
         self.pending.retain_mut(|p| {
             let (mut labels, complete) = kube_labels(names, &p.kube);
             labels.extend(p.base.clone());
+            if loses_names(|k| p.labels.contains_key(k), &labels) {
+                // The kubelet removed the pod's log directory: the pod is
+                // gone. Keep the names it had and stop waiting.
+                return false;
+            }
             if labels != p.labels {
                 p.identity.assign(p.slot, labels.clone());
                 p.labels = labels;
@@ -492,6 +501,16 @@ impl Resolver {
             !complete
         });
     }
+}
+
+/// The labels holding names, which are never taken back once assigned.
+const NAME_KEYS: [&str; 3] = ["namespace", "pod", "container"];
+
+/// Whether `new` lacks a name the old labels had (`had` asks them). A cgroup's names go away only when
+/// the kubelet removes its pod's logs, after the pod is gone; relabelling it
+/// then would start a new series with fewer labels.
+pub(crate) fn loses_names(had: impl Fn(&str) -> bool, new: &BTreeMap<String, String>) -> bool {
+    NAME_KEYS.iter().any(|k| had(k) && !new.contains_key(*k))
 }
 
 /// The cgroup a label set names: its `path` when it has one, which is never
@@ -914,5 +933,74 @@ mod tests {
             uid,
             "unchanged labels are not reassigned"
         );
+    }
+
+    /// When the kubelet removes a deleted pod's log directory, a sandbox
+    /// still pending keeps its names and is not relabelled.
+    #[test]
+    fn a_deleted_pods_sandbox_keeps_its_names() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("containers")).unwrap();
+        let pods = root.path().join("pods");
+        std::fs::create_dir(&pods).unwrap();
+        let pod_dir = pods.join(format!("batch_job-1_{UID}"));
+        std::fs::create_dir(&pod_dir).unwrap();
+        let mut r = Resolver::new(root.path());
+        let path = format!("/kubepods/besteffort/pod{UID}/{}", "d".repeat(64));
+        r.assign(
+            &TEST_IDENTITY,
+            7,
+            BTreeMap::from([("path".to_string(), path)]),
+        );
+        let before = TEST_GROUP.load_metadata(7).unwrap();
+        assert_eq!(before["pod"], "job-1");
+        assert_eq!(r.pending.len(), 1);
+        let uid = TEST_IDENTITY.uid(7).unwrap();
+
+        std::fs::remove_dir(&pod_dir).unwrap();
+        touch_later(&pods);
+        r.retry();
+        assert_eq!(TEST_GROUP.load_metadata(7).unwrap(), before);
+        assert_eq!(TEST_IDENTITY.uid(7).unwrap(), uid, "not a new series");
+        assert!(r.pending.is_empty(), "no longer waiting");
+    }
+
+    /// A link added in the same mtime tick as a read leaves the directory's
+    /// mtime as it was; a directory changed within a second of the last read
+    /// is read again anyway.
+    #[test]
+    fn a_change_in_the_same_mtime_tick_is_read() {
+        let root = tempfile::tempdir().unwrap();
+        let containers = root.path().join("containers");
+        let pods = root.path().join("pods");
+        std::fs::create_dir(&containers).unwrap();
+        std::fs::create_dir(&pods).unwrap();
+        std::fs::create_dir(pods.join(format!("default_web-0_{UID}"))).unwrap();
+        let tick = SystemTime::now() - Duration::from_millis(500);
+        let set = |dir: &Path| {
+            std::fs::File::open(dir)
+                .unwrap()
+                .set_modified(tick)
+                .unwrap()
+        };
+        set(&containers);
+        set(&pods);
+        let mut r = Resolver::new(root.path());
+        let path = format!("/kubepods/burstable/pod{UID}/{ID}");
+        r.assign(
+            &TEST_IDENTITY,
+            2,
+            BTreeMap::from([("path".to_string(), path)]),
+        );
+        assert!(!TEST_GROUP
+            .load_metadata(2)
+            .unwrap()
+            .contains_key("container"));
+
+        link(root.path(), &format!("web-0_default_app-{ID}.log"));
+        set(&containers);
+        r.retry();
+        assert_eq!(TEST_GROUP.load_metadata(2).unwrap()["container"], "app");
+        assert!(r.pending.is_empty());
     }
 }
