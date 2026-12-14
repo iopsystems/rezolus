@@ -84,9 +84,63 @@ per-process counterparts, for `cpu_usage` only, off by default
 (`process_attribution` follows `task_attribution` unless set): see
 [cpu_usage](#cpu_usage).
 
+### Kubernetes pods and containers
+
+On a Kubernetes node every pod has a cgroup and every container a cgroup
+below it, and the per-cgroup series above (and `cgroup_cpuset_cpus` and the
+`memory_cgroup` series) also carry the pod's and the container's names. The
+cgroup path gives the ids, in both of the kubelet's layouts: the systemd
+cgroup driver's
+(`/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice/cri-containerd-<id>.scope`,
+with `crio-` for CRI-O and `docker-` for cri-dockerd) and the cgroupfs
+driver's (`/kubepods/burstable/pod<uid>/<id>`). The names come from the
+kubelet's log directories, which it keeps for every runtime:
+`/var/log/containers/<pod>_<namespace>_<container>-<container id>.log` and
+`/var/log/pods/<namespace>_<pod>_<pod uid>/`. No runtime socket and no
+API credentials are needed.
+
+| label | on | value |
+|---|---|---|
+| `qos` | pod and container cgroups | `guaranteed`, `burstable` or `besteffort`, from the cgroup's place in the tree |
+| `pod_uid` | pod and container cgroups | the pod's UID, `-` separated as the API spells it |
+| `container_id` | container cgroups | the runtime's 64-digit container id |
+| `namespace`, `pod` | pod and container cgroups, once the pod's log directory exists | the pod's namespace and name |
+| `container` | container cgroups, once the container's log link exists | the container's name |
+
+The BPF samplers see the last three components of a cgroup's path, each cut
+to 63 bytes, which leaves 48 of a containerd id's 64 digits. Until a
+container's log link exists its `container_id` is the part of the id the
+path holds; once it does, it is the full id from the link.
+
+The kubelet links a container's log after the container's cgroup exists, so
+a new container is labelled with its ids first and with its names within
+about a second, when the link appears. The labels change then, and the
+cgroup's series before and after are two series (two `__uid__`s), the first
+a second or so long. A pod's sandbox (pause) container has a cgroup and no
+log: its series carry the pod's names and its `container_id`, and no
+`container`. A pod deleted and created again under the same name has a new
+UID and new container ids, so its series are new series; select by `pod` and
+`container` to follow a workload across recreations. The per-task and per-process
+series of `cpu_usage` keep their `cgroup` label as it is.
+
+The log directories are read only when a cgroup's names are missing, and
+only when the directory's mtime has moved; the mtimes are checked at most
+once a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
+elsewhere, or a runtime that does not use the kubelet's log layout, leaves
+the names out and the ids in. Naming those containers would need the CRI API
+over the runtime's socket, which Rezolus does not read.
+
+Running as a DaemonSet, the agent needs the host's cgroup tree and log
+directories at the same paths, read-only: hostPath mounts of
+`/sys/fs/cgroup`, `/var/log/pods` and `/var/log/containers`. The links in
+`/var/log/containers` point into `/var/log/pods`, but only their names are
+read, so the targets need not resolve. Run with `hostPID: true` and the
+capabilities the BPF samplers need, as on the host.
+
 ## Table of Contents
 
 - [Per-cgroup and per-task series](#per-cgroup-and-per-task-series)
+  - [Kubernetes pods and containers](#kubernetes-pods-and-containers)
 - [Block I/O](#block-io)
   - [blockio](#blockio)
 - [CPU](#cpu)
