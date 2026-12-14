@@ -128,9 +128,9 @@ series of `cpu_usage` keep their `cgroup` label as it is.
 The log directories are read only when a cgroup's names are missing, and
 only when a directory's mtime has moved (or moved within a second of the
 last read); the mtimes are checked at most once a second. On a k3s node (c7i.xlarge, Debian 13) running seven pods, a read took 44 to 1229 us (p50 72 us, 13 reads in
-three minutes, all around pods being created and deleted); in between, a
-refresh with a sandbox pending costs a lock attempt and two `stat` calls a
-second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
+three minutes, all around pods being created and deleted); in between, with a
+sandbox pending, each BPF refresh makes one lock attempt and the mtime check
+makes two `stat` calls a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
 elsewhere, or a runtime that does not use the kubelet's log layout, leaves
 the names out and the ids in. Naming those containers would need the CRI API
 over the runtime's socket, which Rezolus does not read.
