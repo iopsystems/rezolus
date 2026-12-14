@@ -1349,6 +1349,10 @@ where
 
                 if let Some(ref rb) = ringbuffer {
                     let _ = rb.consume();
+                    // Label the Kubernetes cgroups whose names have appeared
+                    // since they were labelled: one atomic load when none is
+                    // waiting.
+                    crate::agent::kubernetes::retry();
                 }
 
                 for sweep in &map_sweeps {
