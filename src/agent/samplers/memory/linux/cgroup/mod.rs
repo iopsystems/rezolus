@@ -398,6 +398,11 @@ fn label_slot(slot: usize, relative: &Path, id: u64) -> bool {
     ]);
     let (labels, named) = crate::agent::kubernetes::labels(&base);
     let metadata: HashMap<String, String> = labels.into_iter().collect();
+    // A cgroup still waiting for its names is asked again each sweep; write
+    // only when its labels changed.
+    if CGROUP_MEMORY_USAGE.load_metadata(slot).as_ref() == Some(&metadata) {
+        return named;
+    }
     for metric in GAUGES.iter().chain(CGROUP_MEMORY_STAT.iter()) {
         metric.set_metadata(slot, metadata.clone());
     }
