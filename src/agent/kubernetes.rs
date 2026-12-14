@@ -32,12 +32,18 @@
 //! The directories are read only when a name is missing (a new cgroup, or
 //! one pending) and either directory's mtime has moved since the last read:
 //! a symlink added or removed in `/var/log/containers`, a pod directory in
-//! `/var/log/pods`. The mtimes are checked at most once per
+//! `/var/log/pods`, or changed within a second of the last read (directory
+//! mtimes come from a coarse clock, so a change in the same tick as a read
+//! leaves the mtime as it was). The mtimes are checked at most once per
 //! [`RESCAN_INTERVAL`], so the reads cost at most two `stat` calls and two
 //! directory listings per second however many cgroups ask, and the pending
 //! list is looked up again only after a read. A cgroup that never gets a log
 //! (a pod's sandbox container, which has a cgroup and no log) stays pending,
-//! labelled with its pod's names and its ids. These reads run on the BPF
+//! labelled with its pod's names and its ids, so on a Kubernetes node the
+//! pending list is never empty and [`retry`] takes the lock on each BPF
+//! refresh. A BPF cgroup slot is never released (it is reassigned when the
+//! kernel reuses the cgroup id), so a removed sandbox stays listed until
+//! then: at most `MAX_CGROUPS` entries per cgroup identity. These reads run on the BPF
 //! sampler threads; at one listing per second of a few hundred entries they
 //! are not throttled further (principle 17).
 //!
@@ -119,6 +125,17 @@ pub fn parse_cgroup(path: &str) -> Option<KubeCgroup> {
         });
     }
     let grandparent = n.checked_sub(3).map(|i| parts[i]);
+    // crun under CRI-O with the systemd cgroup manager runs the container's
+    // tasks in a `container` child of the container's scope.
+    if last == "container" {
+        let id = container_component(parent?)?;
+        let (qos, uid) = pod_component(grandparent?, None)?;
+        return Some(KubeCgroup {
+            qos,
+            pod_uid: uid,
+            container_id: Some(id),
+        });
+    }
     let (qos, uid) = pod_component(parent?, grandparent)?;
     let id = container_component(last)?;
     Some(KubeCgroup {
@@ -303,6 +320,8 @@ struct Pending {
     slot: usize,
     base: BTreeMap<String, String>,
     kube: KubeCgroup,
+    /// The labels last assigned.
+    labels: BTreeMap<String, String>,
 }
 
 /// The names, where they are read from, and the cgroups waiting for theirs.
@@ -312,6 +331,8 @@ pub(crate) struct Resolver {
     names: Names,
     /// The directories' mtimes at the last read, `None` before the first.
     read_at: Option<(Option<SystemTime>, Option<SystemTime>)>,
+    /// The wall-clock time of the last read.
+    read_wall: Option<SystemTime>,
     /// When the mtimes were last checked, and the least time between checks.
     checked: Option<Instant>,
     interval: Duration,
@@ -332,6 +353,7 @@ impl Resolver {
                 pods: BTreeMap::new(),
             },
             read_at: None,
+            read_wall: None,
             checked: None,
             interval: RESCAN_INTERVAL,
             reads: 0,
@@ -366,9 +388,17 @@ impl Resolver {
         self.dirs();
         let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let now = (mtime(&self.containers_dir), mtime(&self.pods_dir));
-        if self.read_at == Some(now) {
+        // A directory changed within a second of the last read may have
+        // changed again in the same clock tick (directory mtimes come from a
+        // coarse clock), leaving its mtime equal: read it again.
+        let recent = |m: Option<SystemTime>| {
+            m.zip(self.read_wall)
+                .is_some_and(|(m, read)| m + Duration::from_secs(1) >= read)
+        };
+        if self.read_at == Some(now) && !recent(now.0) && !recent(now.1) {
             return;
         }
+        let wall = SystemTime::now();
         let start = Instant::now();
         let names = |dir: &Path| -> Vec<String> {
             std::fs::read_dir(dir)
@@ -388,6 +418,7 @@ impl Resolver {
             .filter_map(|d| parse_pod_dir(d))
             .collect();
         self.read_at = Some(now);
+        self.read_wall = Some(wall);
         self.reads += 1;
         tracing::debug!(
             "kubernetes: read {} containers and {} pods in {} us",
@@ -428,6 +459,7 @@ impl Resolver {
                     slot,
                     base,
                     kube,
+                    labels: labels.clone(),
                 });
             }
         }
@@ -439,7 +471,9 @@ impl Resolver {
             .retain(|p| !(std::ptr::eq(p.identity, identity) && p.slot == slot));
     }
 
-    /// Label again each pending cgroup whose names are now known.
+    /// Label again each pending cgroup whose labels changed with the last
+    /// read: a container whose link appeared, or a sandbox whose pod's
+    /// directory did. A cgroup stays pending until every name is known.
     fn retry(&mut self) {
         if self.pending.is_empty() {
             return;
@@ -450,11 +484,12 @@ impl Resolver {
         }
         self.retried_at = self.reads;
         let names = &self.names;
-        self.pending.retain(|p| {
+        self.pending.retain_mut(|p| {
             let (mut labels, complete) = kube_labels(names, &p.kube);
-            if complete {
-                labels.extend(p.base.clone());
-                p.identity.assign(p.slot, labels);
+            labels.extend(p.base.clone());
+            if labels != p.labels {
+                p.identity.assign(p.slot, labels.clone());
+                p.labels = labels;
             }
             !complete
         });
@@ -635,6 +670,17 @@ mod tests {
             cut(format!("kubepods-besteffort-pod{UID_SYSTEMD}.slice"))
         );
         assert_eq!(parse_cgroup(&name), pod(Qos::BestEffort));
+    }
+
+    /// crun under CRI-O runs a container's tasks in a `container` child of
+    /// the scope.
+    #[test]
+    fn crun_container_child() {
+        let path = format!(
+            "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod{UID_SYSTEMD}.slice/crio-{ID}.scope/container"
+        );
+        assert_eq!(parse_cgroup(&path), container(Qos::Burstable, ID));
+        assert_eq!(parse_cgroup("/system.slice/foo.scope/container"), None);
     }
 
     #[test]
@@ -837,5 +883,38 @@ mod tests {
         assert!(r.pending.is_empty());
         let labels = TEST_GROUP.load_metadata(5).unwrap();
         assert!(!labels.contains_key("qos"));
+    }
+
+    /// A sandbox container has no log link, so it never completes; it still
+    /// gets its pod's names when the pod's directory appears after it.
+    #[test]
+    fn a_sandbox_gets_its_pods_names_later() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("containers")).unwrap();
+        std::fs::create_dir(root.path().join("pods")).unwrap();
+        let mut r = Resolver::new(root.path());
+        let sandbox = "e".repeat(64);
+        let path = format!("/kubepods/besteffort/pod{UID}/{sandbox}");
+        r.assign(
+            &TEST_IDENTITY,
+            6,
+            BTreeMap::from([("path".to_string(), path)]),
+        );
+        assert!(!TEST_GROUP.load_metadata(6).unwrap().contains_key("pod"));
+        std::fs::create_dir(root.path().join("pods").join(format!("batch_job-1_{UID}"))).unwrap();
+        r.retry();
+        let labels = TEST_GROUP.load_metadata(6).unwrap();
+        assert_eq!(labels["namespace"], "batch");
+        assert_eq!(labels["pod"], "job-1");
+        assert_eq!(labels["container_id"], sandbox);
+        assert!(!labels.contains_key("container"));
+        assert_eq!(r.pending.len(), 1, "still waiting for a container name");
+        let uid = TEST_IDENTITY.uid(6).unwrap();
+        r.retry();
+        assert_eq!(
+            TEST_IDENTITY.uid(6).unwrap(),
+            uid,
+            "unchanged labels are not reassigned"
+        );
     }
 }

@@ -92,8 +92,9 @@ below it, and the per-cgroup series above (and `cgroup_cpuset_cpus` and the
 cgroup path gives the ids, in both of the kubelet's layouts: the systemd
 cgroup driver's
 (`/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice/cri-containerd-<id>.scope`,
-with `crio-` for CRI-O and `docker-` for cri-dockerd) and the cgroupfs
-driver's (`/kubepods/burstable/pod<uid>/<id>`). The names come from the
+with `crio-` for CRI-O and `docker-` for cri-dockerd), and the cgroupfs
+driver's (`/kubepods/burstable/pod<uid>/<id>`), including crun's `container`
+child of a CRI-O scope. The names come from the
 kubelet's log directories, which it keeps for every runtime:
 `/var/log/containers/<pod>_<namespace>_<container>-<container id>.log` and
 `/var/log/pods/<namespace>_<pod>_<pod uid>/`. No runtime socket and no
@@ -102,7 +103,7 @@ API credentials are needed.
 | label | on | value |
 |---|---|---|
 | `qos` | pod and container cgroups | `guaranteed`, `burstable` or `besteffort`, from the cgroup's place in the tree |
-| `pod_uid` | pod and container cgroups | the pod's UID, `-` separated as the API spells it |
+| `pod_uid` | pod and container cgroups | the pod's UID as the API spells it (`-` separated; a static pod's is 32 hex digits, and its mirror pod in the API has another) |
 | `container_id` | container cgroups | the runtime's 64-digit container id |
 | `namespace`, `pod` | pod and container cgroups, once the pod's log directory exists | the pod's namespace and name |
 | `container` | container cgroups, once the container's log link exists | the container's name |
@@ -115,8 +116,9 @@ path holds; once it does, it is the full id from the link.
 The kubelet links a container's log after the container's cgroup exists, so
 a new container is labelled with its ids first and with its names within
 about a second, when the link appears. The labels change then, and the
-cgroup's series before and after are two series (two `__uid__`s), the first
-a second or so long. A pod's sandbox (pause) container has a cgroup and no
+cgroup's series before and after are two series (two `__uid__`s; two label
+sets for `memory_cgroup`, which has no `__uid__`), the first a second or so
+long. A pod's sandbox (pause) container has a cgroup and no
 log: its series carry the pod's names and its `container_id`, and no
 `container`. A pod deleted and created again under the same name has a new
 UID and new container ids, so its series are new series; select by `pod` and
@@ -124,8 +126,8 @@ UID and new container ids, so its series are new series; select by `pod` and
 series of `cpu_usage` keep their `cgroup` label as it is.
 
 The log directories are read only when a cgroup's names are missing, and
-only when the directory's mtime has moved; the mtimes are checked at most
-once a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
+only when a directory's mtime has moved (or moved within a second of the
+last read); the mtimes are checked at most once a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
 elsewhere, or a runtime that does not use the kubelet's log layout, leaves
 the names out and the ids in. Naming those containers would need the CRI API
 over the runtime's socket, which Rezolus does not read.
