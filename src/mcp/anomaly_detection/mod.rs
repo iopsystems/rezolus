@@ -93,12 +93,13 @@ impl AnomalySeverity {
         //   over the trend scale (1.4826*MAD(diff)/sqrt(2), RMS fallback).
         // - PointOutlier: `cusum::local_deviation`, the sample's distance from
         //   the trimmed mean of its M neighbours either side, over the point
-        //   scale (the same, but with the median nonzero difference as the
-        //   fallback). Detection still runs on the Allan-smoothed series and
+        //   scale (the same, but with the lower quartile of the nonzero
+        //   differences as the fallback; see `cusum::difference_noise`). Detection still runs on the Allan-smoothed series and
         //   its MAD; only the score is on the raw samples. A sample on the
         //   plateau after a step is measured against that plateau, so it does
         //   not outrank the TrendChange for the step.
-        // - Combined: max(point, shift).
+        // - Combined: max(point, shift), or the point score alone within M of
+        //   a TrendChange, whose step the shift score would repeat.
         match score {
             s if s >= 10.0 => Self::Critical,
             s if s >= 5.0 => Self::High,
@@ -1086,12 +1087,15 @@ fn identify_anomalies(
             );
             let shift_score =
                 cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
+            // The step excess within M of a TrendChange is that change's step
+            // (the segment fits leave a minority of the step's samples out),
+            // which the TrendChange already reports.
+            let near_trend_change = cusum
+                .trend_changes
+                .iter()
+                .any(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS);
             if matches!(anomaly_type, AnomalyType::LevelShift)
-                && (shift_score < cusum::TREND_MIN_SHIFT_NOISE
-                    || cusum
-                        .trend_changes
-                        .iter()
-                        .any(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS))
+                && (shift_score < cusum::TREND_MIN_SHIFT_NOISE || near_trend_change)
             {
                 // A LevelShift claims what a TrendChange claims, so it is held
                 // to the same noise floor, and one within M of a TrendChange
@@ -1101,6 +1105,7 @@ fn identify_anomalies(
             let severity_score = match anomaly_type {
                 AnomalyType::PointOutlier => point_score,
                 AnomalyType::LevelShift => shift_score,
+                AnomalyType::Combined if near_trend_change => point_score,
                 AnomalyType::Combined => point_score.max(shift_score),
                 AnomalyType::TrendChange => unreachable!(),
             };
@@ -1820,6 +1825,25 @@ mod tests {
             .all(|a| a.severity_score < burst / 100.0));
     }
 
+    #[test]
+    fn zero_mad_burst_beside_one_blip_keeps_its_magnitude() {
+        // With few events a median of the nonzero differences is the burst's
+        // own size, and the burst would score about 2.8.
+        let mut values = vec![0.0; 300];
+        values[75] = 1.0;
+        values[150] = 1000.0;
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let burst = result
+            .anomalies
+            .iter()
+            .filter(|a| a.index == 150)
+            .map(|a| a.severity_score)
+            .fold(0.0, f64::max);
+        assert!(burst >= 10.0, "{:?}", result.anomalies);
+        assert_eq!(result.anomalies[0].index, 150, "{:?}", result.anomalies);
+    }
+
     fn ramp(slope: f64, noise: bool) -> Vec<f64> {
         let base = if noise {
             gaussian_noise()
@@ -1867,6 +1891,27 @@ mod tests {
         }
         values[140] += 60.0;
         assert_eq!(trend_indices(&analyze_samples(values)), [150]);
+    }
+
+    #[test]
+    fn a_spike_cluster_before_a_step_does_not_hide_it() {
+        // Six spikes in one segment: a fit that left out at most M/5 samples,
+        // or started from least squares, kept some of them, and their
+        // residuals raised the scatter gate above a third of the step.
+        let step = |spikes: bool| {
+            let mut values = gaussian_noise();
+            for value in &mut values[150..] {
+                *value += 10.0;
+            }
+            if spikes {
+                for index in (133..=143).step_by(2) {
+                    values[index] += 40.0;
+                }
+            }
+            trend_indices(&analyze_samples(values))
+        };
+        assert_eq!(step(false), [150]);
+        assert_eq!(step(true), [150]);
     }
 
     #[test]

@@ -27,8 +27,9 @@ pub struct CusumAnalysis {
 // K=3 rejects small baseline wander even when averaging makes it statistically
 // significant; a 5-sigma step remains comfortably above this practical floor.
 pub(super) const TREND_MIN_SHIFT_NOISE: f64 = 3.0;
-// M=20 gives each trimmed mean enough samples to suppress single-point noise,
-// while retaining short sustained events in a 300-point recording.
+// M=20 gives each segment's robust line enough samples to leave out
+// single-point noise, while retaining short sustained events in a 300-point
+// recording.
 pub(super) const TREND_MIN_SEGMENT_POINTS: usize = 20;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -110,46 +111,76 @@ impl Line {
     }
 }
 
-/// A line through `segment`, robust to isolated spikes, with the sum of its
-/// squared residuals and the number of samples it was fitted to: fit by least
-/// squares, leave out up to a fifth of the samples (the largest residuals
-/// beyond 3 robust standard deviations), and fit again. The fifth matches the
-/// 20% trim elsewhere here: a spike is left out, but a minority cluster at
-/// another level (a step just inside the segment) is not, which keeps the
-/// strongest split at the step's edge.
-fn robust_line(segment: &[f64]) -> Option<(Line, f64, usize)> {
+impl Line {
+    /// Siegel's repeated-median line: the slope is the median over samples of
+    /// the median slope from that sample to every other, and the intercept
+    /// the median of what that slope leaves. It ignores any minority of
+    /// samples, so a cluster of spikes cannot tilt it. `None` with fewer than
+    /// two samples.
+    fn repeated_median(segment: &[f64]) -> Option<Self> {
+        if segment.len() < 2 {
+            return None;
+        }
+        let slopes: Vec<f64> = (0..segment.len())
+            .map(|i| {
+                let from_i: Vec<f64> = (0..segment.len())
+                    .filter(|&j| j != i)
+                    .map(|j| (segment[j] - segment[i]) / (j as f64 - i as f64))
+                    .collect();
+                median(&from_i)
+            })
+            .collect();
+        let slope = median(&slopes);
+        let intercepts: Vec<f64> = segment
+            .iter()
+            .enumerate()
+            .map(|(t, y)| y - slope * t as f64)
+            .collect();
+        Some(Self {
+            mean_t: 0.0,
+            mean_y: median(&intercepts),
+            slope,
+        })
+    }
+}
+
+/// A line through `segment`, robust to spikes, with every sample's absolute
+/// residual from it: start from the repeated-median line, leave out the
+/// samples whose residual from it exceeds 3 robust standard deviations
+/// (1.4826 times the median residual), at most a minority of them, and fit
+/// the rest by least squares. Spikes are left out however many there are
+/// below half the segment, and so is a minority cluster at another level (a
+/// step just inside the segment): a split up to M/2 from a step then scores
+/// about the step, and `detect_trend_changes` places it at the step's edge.
+fn robust_line(segment: &[f64]) -> Option<(Line, Vec<f64>)> {
+    let residuals = |line: &Line| -> Vec<f64> {
+        segment
+            .iter()
+            .enumerate()
+            .map(|(t, y)| (y - line.at(t as f64)).abs())
+            .collect()
+    };
     let mut keep = vec![true; segment.len()];
-    let line = Line::fit(segment, &keep)?;
-    let residuals: Vec<f64> = segment
-        .iter()
-        .enumerate()
-        .map(|(t, y)| (y - line.at(t as f64)).abs())
-        .collect();
-    let mut sorted = residuals.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = sorted[sorted.len() / 2];
-    let limit = 3.0 * 1.4826 * median;
-    if median > 0.0 {
+    if let Some(initial) = Line::repeated_median(segment) {
+        let first = residuals(&initial);
+        let limit = 3.0 * 1.4826 * median(&first);
         let mut order: Vec<usize> = (0..segment.len()).collect();
-        order.sort_by(|a, b| residuals[*b].total_cmp(&residuals[*a]));
-        for &t in order.iter().take(segment.len() / 5) {
-            if residuals[t] > limit {
+        order.sort_by(|a, b| first[*b].total_cmp(&first[*a]));
+        for &t in order.iter().take((segment.len() - 1) / 2) {
+            if first[t] > limit {
                 keep[t] = false;
             }
         }
     }
     let line = Line::fit(segment, &keep)?;
-    let (mut squares, mut kept) = (0.0, 0);
-    for (t, (y, _)) in segment
-        .iter()
-        .zip(&keep)
-        .enumerate()
-        .filter(|(_, (_, k))| **k)
-    {
-        squares += (y - line.at(t as f64)).powi(2);
-        kept += 1;
-    }
-    Some((line, squares, kept))
+    Some((line, residuals(&line)))
+}
+
+/// The upper median of a nonempty slice.
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
 }
 
 /// The step at `index` that the series' slope does not explain.
@@ -161,20 +192,21 @@ fn robust_line(segment: &[f64]) -> Option<(Line, f64, usize)> {
 /// on a step (also on a step on a ramp), and half a sample of slope at a
 /// corner where a ramp levels off at `index`.
 ///
-/// The excess is also zero when it is less than K times the residual standard
-/// deviation of the two fits. When a line does not describe the segments (a
-/// staircase whose stairs are shorter than M, an oscillation), the difference
-/// at the boundary is not evidence of a step: a load generator raising its
-/// rate 10% every 10 samples, with noise of 0.05% of the rate, otherwise
-/// scored every split from M to the end as a step of hundreds of noise units.
+/// The excess is also zero when it is less than K times the scatter of the
+/// samples about the worse-fitting of the two lines: 1.4826 times the median
+/// absolute residual of that segment. When a line does not describe a segment
+/// (a staircase whose stairs are shorter than M, an oscillation, a step just
+/// inside it), the difference at the boundary is not evidence of a step. The
+/// scatter is a median so that the spikes the fit left out do not raise it
+/// and hide a step beside them. It is per
+/// segment because a segment the line fits exactly would otherwise hide the
+/// other's misfit in a pooled median.
 pub(super) fn step_excess(values: &[f64], index: usize) -> f64 {
     let m = TREND_MIN_SEGMENT_POINTS;
     let before = &values[index.saturating_sub(m)..index];
     let after = &values[index..(index + m).min(values.len())];
-    let (
-        Some((line_before, squares_before, kept_before)),
-        Some((line_after, squares_after, kept_after)),
-    ) = (robust_line(before), robust_line(after))
+    let (Some((line_before, residuals_before)), Some((line_after, residuals_after))) =
+        (robust_line(before), robust_line(after))
     else {
         return 0.0;
     };
@@ -188,13 +220,9 @@ pub(super) fn step_excess(values: &[f64], index: usize) -> f64 {
     if excess <= magnitude * 1e-12 {
         return 0.0;
     }
-    // Two lines, two parameters each.
-    let freedom = (kept_before + kept_after).saturating_sub(4);
-    if freedom > 0 {
-        let scatter = ((squares_before + squares_after) / freedom as f64).sqrt();
-        if excess < TREND_MIN_SHIFT_NOISE * scatter {
-            return 0.0;
-        }
+    let scatter = 1.4826 * median(&residuals_before).max(median(&residuals_after));
+    if excess < TREND_MIN_SHIFT_NOISE * scatter {
+        return 0.0;
     }
     excess
 }
@@ -230,16 +258,21 @@ pub(super) struct DifferenceNoise {
 ///
 /// Quantized or sparse data can have MAD = 0 despite real variation, and the two
 /// scales then fall back differently because they score different things:
-/// - `trend`: RMS of the differences / sqrt(2). The trimmed-mean segments
-///   already reject isolated blips, so the scale only has to keep a lone
+/// - `trend`: RMS of the differences / sqrt(2). The robust segment fits
+///   already leave out isolated blips, so the scale only has to keep a lone
 ///   sustained step significant; the RMS does, and in a series with a 1-unit
 ///   and a 1000-unit step the larger one dominates it.
-/// - `point`: the median of the nonzero |difference - median| / sqrt(2), the
-///   typical size of the series' activity. A sample that is one of several
-///   similar blips (three 1s in 300 zeros) scores about 1.4, below a real step;
-///   a 1000-unit burst among 1-unit blips scores in the hundreds. The RMS would
-///   score each of the three blips 10, above a 5-sigma step. When every
-///   difference is the same (a noiseless ramp), it falls back to `trend`.
+/// - `point`: the lower quartile of the nonzero |difference - median| /
+///   sqrt(2), the size of the series' smaller movements. A sample that is one
+///   of several similar blips (three 1s in 300 zeros) scores about 1.4, below
+///   a real step, and a 1000-unit burst beside even one 1-unit blip scores
+///   about 1400. A median would not keep that magnitude when events are few:
+///   with one burst and one blip, half the nonzero differences are the
+///   burst's. The RMS would score each of the three blips 10, above a 5-sigma
+///   step. A lone burst is its own scale and scores about 1.4, as a lone blip
+///   does: with nothing else moving there is no smaller activity to measure
+///   it against. When every difference is the same (a noiseless ramp), it
+///   falls back to `trend`.
 pub(super) fn difference_noise(values: &[f64]) -> DifferenceNoise {
     let differences: Vec<f64> = values.windows(2).map(|w| w[1] - w[0]).collect();
     let Ok(mad) = super::mad::perform_mad_analysis(&differences, 1.0) else {
@@ -265,8 +298,7 @@ pub(super) fn difference_noise(values: &[f64]) -> DifferenceNoise {
     nonzero.sort_by(f64::total_cmp);
     let point = match nonzero.len() {
         0 => trend,
-        n if n % 2 == 0 => (nonzero[n / 2 - 1] + nonzero[n / 2]) / 2.0 / std::f64::consts::SQRT_2,
-        n => nonzero[n / 2] / std::f64::consts::SQRT_2,
+        n => nonzero[(n - 1) / 4] / std::f64::consts::SQRT_2,
     };
     DifferenceNoise { trend, point }
 }
@@ -315,29 +347,23 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
         if !apart(&changes, candidate.index) {
             continue;
         }
-        // The robust fit leaves out up to M/5 samples of a segment, so a large
-        // step scores about the same at every split up to M/5 either side of
-        // it, and noise picks among them (with a zero noise scale they all
-        // score f64::MAX and tie). Among splits within M/5 that score
-        // within one noise unit of the strongest, report the one at the
-        // largest observed edge: the step itself.
-        let reach = m / 5;
-        let refined = (candidate.index.saturating_sub(reach)..=candidate.index + reach)
-            .filter_map(|index| {
-                let score = score_at.get(index).copied().flatten()?;
-                (score >= candidate.severity_score - 1.0 && apart(&changes, index))
-                    .then_some((index, score))
-            })
-            .max_by(|a, b| {
-                let edge = |index: usize| (values[index] - values[index - 1]).abs();
-                edge(a.0)
-                    .total_cmp(&edge(b.0))
-                    .then_with(|| a.1.total_cmp(&b.1))
-                    .then_with(|| b.0.cmp(&a.0))
-            })
-            .map(|(index, severity_score)| TrendChangePoint {
-                index,
-                severity_score,
+        // The robust fit leaves out a minority of a segment, so a step scores
+        // about the same at every split up to M/2 either side of it, and noise
+        // picks among them (with a zero noise scale they all score f64::MAX
+        // and tie). Report the split within M/2 that two robust lines fit
+        // best over one fixed window around the candidate: off the step, one
+        // of the lines spans it and leaves the step's samples as residuals.
+        let refined = place(values, candidate.index)
+            .filter(|&index| apart(&changes, index))
+            .and_then(|index| {
+                score_at
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|severity_score| TrendChangePoint {
+                        index,
+                        severity_score,
+                    })
             });
         changes.push(refined.unwrap_or(TrendChangePoint {
             index: candidate.index,
@@ -346,6 +372,28 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     }
     changes.sort_by_key(|change| change.index);
     changes
+}
+
+/// The split within M/2 of `index` at which two robust lines fit the samples
+/// from M before `index` to M after it with the least total absolute residual.
+/// Ties go to the split nearest `index`. `None` when no split leaves two
+/// samples either side.
+fn place(values: &[f64], index: usize) -> Option<usize> {
+    let m = TREND_MIN_SEGMENT_POINTS;
+    let (lo, hi) = (index.saturating_sub(m), (index + m).min(values.len()));
+    let reach = m / 2;
+    (index.saturating_sub(reach).max(lo + 2)..=(index + reach).min(hi.saturating_sub(2)))
+        .filter_map(|split| {
+            let (_, before) = robust_line(&values[lo..split])?;
+            let (_, after) = robust_line(&values[split..hi])?;
+            let cost: f64 = before.iter().chain(&after).sum();
+            Some((split, cost))
+        })
+        .min_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| a.0.abs_diff(index).cmp(&b.0.abs_diff(index)))
+        })
+        .map(|(split, _)| split)
 }
 
 /// Detected cliff (dramatic change)
