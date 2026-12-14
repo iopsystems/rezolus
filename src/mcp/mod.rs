@@ -1115,7 +1115,11 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
                         high: high_severity,
                         medium: medium_severity,
                         low: low_severity,
-                        max_severity: result.anomalies[0].severity_score,
+                        max_severity: result
+                            .anomalies
+                            .iter()
+                            .map(|a| a.severity_score)
+                            .fold(0.0, f64::max),
                     });
                 }
             }
@@ -1147,7 +1151,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
             high,
             medium,
             low,
-            ..
+            max_severity,
         } in metrics_with_anomalies
         {
             let type_label = match metric_type.as_ref() {
@@ -1161,8 +1165,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
             };
 
             println!(
-                "• {} ({}) - {} anomalies (HIGH: {}, MEDIUM: {}, LOW: {})",
-                metric, type_label, total, high, medium, low
+                "• {} ({}) - {} anomalies, max score {:.1} (HIGH: {}, MEDIUM: {}, LOW: {})",
+                metric, type_label, total, max_severity, high, medium, low
             );
         }
 

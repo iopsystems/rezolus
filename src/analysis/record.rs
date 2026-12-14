@@ -36,7 +36,10 @@
 /// v7: correlations pair the two series by time; `optimal_lag_s` positive
 /// means metric2 follows metric1 (v6 and earlier had the sign reversed); a
 /// pair whose joined points are under half of both series is left out.
-pub const RECORD_SCHEMA_VERSION: u32 = 7;
+/// v8: anomaly detection holds TrendChange to a noise floor and a robust fit,
+/// scores every kind on the raw series' noise, and `MetricFeatures.anomalies`
+/// is ordered by severity score, highest first.
+pub const RECORD_SCHEMA_VERSION: u32 = 8;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -475,7 +478,7 @@ mod tests {
     fn record_wire_shape_is_pinned() {
         let v = serde_json::to_value(sample_record()).unwrap();
         let expected = serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 8,
             "context": {
                 "source": "rezolus",
                 "agent_version": "1.2.3",
