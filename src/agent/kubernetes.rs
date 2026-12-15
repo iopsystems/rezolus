@@ -407,13 +407,19 @@ impl Resolver {
         // read before are kept and the read is not counted: the next check
         // reads again, and no pending cgroup is relabelled from a listing
         // that failed.
+        // An error partway through a listing is a failed listing too: a
+        // shorter list would read as pods that are gone.
         let names = |dir: &Path| -> Option<Vec<String>> {
-            match std::fs::read_dir(dir) {
-                Ok(entries) => Some(
-                    entries
-                        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                        .collect(),
-                ),
+            let listed = std::fs::read_dir(dir).and_then(|entries| {
+                entries
+                    .filter_map(|e| match e {
+                        Ok(e) => e.file_name().into_string().ok().map(Ok),
+                        Err(e) => Some(Err(e)),
+                    })
+                    .collect::<std::io::Result<Vec<String>>>()
+            });
+            match listed {
+                Ok(names) => Some(names),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
                 Err(e) => {
                     tracing::debug!("kubernetes: cannot list {}: {e}", dir.display());
@@ -1017,6 +1023,33 @@ mod tests {
         let labels = TEST_GROUP.load_metadata(1).unwrap();
         assert_eq!(labels["container"], "app");
         assert_eq!(labels["pod"], "web-1");
+        assert!(r.pending.is_empty());
+    }
+
+    /// An absent pods directory (a node whose pod logs are elsewhere) is an
+    /// empty one, not a failed listing: the read counts, and a container's
+    /// link still names it.
+    #[test]
+    fn an_absent_pods_directory_is_empty() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("containers")).unwrap();
+        let mut r = Resolver::new(root.path());
+        let path = format!("/kubepods/besteffort/pod{UID}/{}", "e".repeat(64));
+        r.assign(
+            &TEST_IDENTITY,
+            0,
+            BTreeMap::from([("path".to_string(), path)]),
+        );
+        assert_eq!(r.reads, 1, "a missing directory still counts as a read");
+        link(
+            root.path(),
+            &format!("job-2_batch_work-{}.log", "e".repeat(64)),
+        );
+        touch_later(&root.path().join("containers"));
+        r.retry();
+        let labels = TEST_GROUP.load_metadata(0).unwrap();
+        assert_eq!(labels["container"], "work");
+        assert_eq!(labels["pod"], "job-2");
         assert!(r.pending.is_empty());
     }
 
