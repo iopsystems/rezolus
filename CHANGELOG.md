@@ -429,8 +429,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   of 8 noise units closer than 20 samples still report two (smaller steps
   that close are not always both found). Each anomaly has a
   `severity_score`, its size in noise units, not capped, and the CLI and
-  the MCP tool list anomalies on it, highest first. The sweep's per-metric list prints each metric's
-  `max score` and is sorted on it, where it was sorted on the anomaly count.
+  the MCP tool list anomalies on it, highest first. The sweep's per-metric
+  list prints each metric's `max score` and is sorted on it, where it was
+  sorted on the anomaly count.
   The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
   before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
   and never LOW. `extract-features` records are schema 8. PointOutliers and
