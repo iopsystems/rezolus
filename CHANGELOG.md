@@ -426,8 +426,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   TrendChange is now a step that the slopes of the 20 samples either side of
   it do not explain, of at least 3 noise units, so noise, a ramp and a change
   of slope report none, while a step on a ramp still reports one, and two steps
-  of 8 noise units closer than 20 samples still report two (smaller steps
-  that close are not always both found). Each anomaly has a
+  of 8 noise units closer than 20 samples report one TrendChange at them
+  (smaller steps that close are not always found). Each anomaly has a
   `severity_score`, its size in noise units, not capped, and the CLI and
   the MCP tool list anomalies on it, highest first. The sweep's per-metric
   list prints each metric's `max score` and is sorted on it, where it was

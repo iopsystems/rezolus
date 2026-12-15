@@ -215,9 +215,9 @@ fn robust_line(segment: &[f64]) -> Option<(Line, Vec<f64>, Vec<bool>)> {
 /// of the intercepts it leaves. Like the robust line it ignores a minority of
 /// spikes and follows a ramp, but it does not always agree with the robust
 /// line: a split it skips is not reported, even where the robust test would
-/// report it. On real recordings the skipped splits are mostly false
-/// positives at the first split of a smooth curve, but no test pins this
-/// down.
+/// report it. On the recordings checked, the splits it skipped were mostly
+/// the first split tested (index M) and splits along a smooth curve; no
+/// test pins this down.
 fn screening_line(segment: &[f64]) -> Line {
     let lag = (segment.len() / 2).max(1);
     let mut slopes: Vec<f64> = segment
