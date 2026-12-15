@@ -1,13 +1,13 @@
 # Rezolus 6.0.0: release readiness
 
-**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-04. At 52186192
+**Status: OPEN.** Plan opened 2026-10-08, updated 2026-12-15. At 52186192
 `Cargo.toml` was at `6.0.0-alpha.178`; no `v6.*` tag exists and the latest release is v5.33.2.
 Every GO criterion's status at 52186192 is under "Status at 6.0.0-alpha.178"
 below.
 This entry lists what has to be true before 6.0.0 is tagged and in what order,
 and records the decisions taken on 2026-10-08, 2026-10-12, 2026-11-05,
-2026-11-06, 2026-11-12, 2026-12-01 and 2026-12-02 (decision 18's conditions
-confirmed; its container condition resolved by decision 19). On 2026-10-12
+2026-11-06, 2026-11-12, 2026-12-01, 2026-12-02 and 2026-12-14 (decision 18's
+conditions confirmed; its container condition resolved by decision 19). On 2026-10-12
 6.x became `.dendro`-only for writing, decision 1 was withdrawn (an agent
 older than 5.21.0 is refused), and 6.0.0 now waits for metriken path steps 4
 to 7, the viewer move included. On 2026-11-05 and 2026-11-06 (decisions 8
@@ -19,8 +19,9 @@ became stored as the exporter serves them, replacing decision 13's renaming,
 an endpoint lost mid-run stopped changing `record`'s exit status, and the
 RPM upgrade fix joined the release. On 2026-12-01 (decision 18) tagging was
 held until dendro's single-file container is settled, and on 2026-12-02
-(decision 19) the container was adopted: 6.0.0 ships on dendro format v6. The
-parent issue is #1224, closed.
+(decision 19) the container was adopted: 6.0.0 ships on dendro format v6. On
+2026-12-14 (decision 20) metriken-recorder's GO check 6 was made to block
+6.0.0; measured on 2026-12-15, `hindsight` fails it. The parent issue is #1224, closed.
 
 Related entries in other repositories, opened the same day:
 
@@ -59,6 +60,7 @@ The container row was updated on 2026-12-02 for decision 19.
 | dendro's single-file container adopted or rejected (decision 18) | Open, decided; implementation pending | Adopted by decision 19 (2026-12-02): 6.0.0 ships on dendro format v6. Not yet specified, built or measured; the order is in decision 19 |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
 | dendro storage audit finding 2 removed or fixed | Open; removed for v6 archives once v6 ships | Decision 19 adopts the container that removes it. See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
+| `record` and `hindsight` pass metriken-recorder GO check 6 (decision 20) | Open; `hindsight` fails | Added 2026-12-15, measured at 6.0.0-alpha.209 against 6.0.0-alpha.48: `hindsight` CPU +185% and VmHWM +8.3%, ranges disjoint; `record` CPU +13.6% with ranges touching at one value, VmHWM +3.8%. See the check-6 item under "Confidence items outside the GO criteria" |
 
 ### CI
 
@@ -197,10 +199,45 @@ lets the repository admin role bypass it.
   convert-on-open that decision 19 requires is built. Decision 18
   makes 6.0.0 wait for the container to be settled; decision 19 adopts it.
 - metriken-recorder's GO check 6 (CPU and peak RSS of `record` and
-  `hindsight` against the recorder before the library) was never run.
-  Decision 10 waived the 24-hour run and decision 11 deferred the
-  measurement harness; neither names check 6, and whether it blocks 6.0.0
-  is not decided. No recorder cost figure exists for 6.0.
+  `hindsight` against the recorder before the library) was measured on
+  2026-12-15, and `hindsight` fails it. Decision 20 (2026-12-14) makes
+  check 6 a GO criterion. The harness is `scripts/recorder-cost.sh`
+  (`scripts/recorder-cost.sh record|hindsight RUNS OUTDIR ARM=BINARY ...`).
+  `$AGENT` must point at the agent under test: the image used already ran a
+  Rezolus agent on 4241 and another Rezolus process on 4242, and the first
+  attempt read that older agent without noticing. Method, on one 2-vCPU
+  x86_64 VM (Debian 13):
+  - Arms: 38122d4e (6.0.0-alpha.48, the parent of #1446, step 2) against
+    9253b44b (6.0.0-alpha.209). Both binaries were built once with the
+    release profile.
+  - Both arms read one 6.0.0-alpha.209 agent.
+  - Five alternating runs per build, 300 one-second passes each, and a
+    `record` A/A pair for the floor.
+  - CPU is utime+stime from `/proc/<pid>/stat`; peak RSS is `VmHWM`.
+
+  Medians, with [min, max] over five runs:
+
+  | tool | metric | 6.0.0-alpha.48 | 6.0.0-alpha.209 | change | check 6 |
+  |---|---|---|---|---|---|
+  | `record` | CPU s | 0.88 [0.87, 0.98] | 1.00 [0.98, 1.00] | +13.6% | passes by the letter: the ranges touch at 0.98 |
+  | `record` | VmHWM KiB | 70184 [67264, 70688] | 72884 [70956, 73532] | +3.8% | passes |
+  | `hindsight` | CPU s | 3.19 [3.12, 3.24] | 9.09 [9.05, 9.18] | +185% | fails, ranges disjoint |
+  | `hindsight` | VmHWM KiB | 67412 [67104, 67548] | 72988 [72896, 73272] | +8.3% | fails, ranges disjoint |
+
+  - The `record` A/A CPU ranges were 0.99–1.02 and 1.00–1.04 s, both with
+    median 1.01. So the floor resolves a 5% change.
+  - The `record` CPU result passes only because one value is shared. Its
+    median is 13.6% worse, and a re-run could fail it.
+  - An earlier run against a 5.28.0 agent showed the same CPU gaps
+    (`record` +16%, `hindsight` 2.5x).
+  - `record`'s archive is about 55% larger (median 1.86 MB against 2.90 MB), and
+    the `hindsight` buffer about 28% larger (12.2 MB against 15.7 MB).
+
+  The cause of the `hindsight` regression is not known. Read from the code,
+  not profiled, the suspects are:
+  - the per-tick retention work in metriken-recorder (`retain`), although
+    the lookback exceeded the run, so nothing was evicted;
+  - the dendro v5 write path, which decision 19's v6 replaces.
 
 ## Where 6.0 stands
 
@@ -536,6 +573,19 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
       reads its source with one, on a read-only filesystem (see "dendro storage audit findings 1 and 2").
     - Decision 14's systemslab reader pin is reopened by the move, as
       decision 18 already said.
+
+## Decisions (2026-12-14)
+
+20. **metriken-recorder's GO check 6 blocks 6.0.0** (owner, 2026-12-14).
+    `rezolus record` and `rezolus hindsight` must each pass it against
+    38122d4e, the commit before metriken path step 2. Check 6 is the CPU
+    and peak RSS rule in metriken `docs/journal/2026-10-12-metriken-recorder.md`:
+    a build fails when a median is more than 5% worse and the ranges do not
+    overlap. It is measured with `scripts/recorder-cost.sh`. Decisions 10 and
+    11 named neither check 6 nor its harness. The first measurement
+    (2026-12-15) fails `hindsight` on CPU and on peak RSS. It is recorded
+    under "Confidence items outside the GO criteria", where check 6 was
+    listed before this decision.
 
 ## Plan
 
@@ -893,6 +943,9 @@ reader.
   archive edited in place: removed by the single-file container or fixed in
   dendro (below, "dendro storage audit findings 1 and 2"). Decision 19
   chooses removal by v6.
+- `record` and `hindsight` pass metriken-recorder GO check 6 against
+  38122d4e, measured with `scripts/recorder-cost.sh` (decision 20). Open:
+  `hindsight` failed on CPU and peak RSS on 2026-12-15.
 
 ## dendro storage audit findings 1 and 2 (2026-12-02)
 
