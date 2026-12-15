@@ -409,6 +409,23 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`rezolus mcp detect-anomalies` no longer reports a train of
+  TrendChanges on noise and ramps, and lists anomalies by severity.** 5.x and
+  the 6.0 alphas reported a TrendChange wherever a CUSUM crossed, a few
+  seconds apart on series that were only noise or a ramp: one 300 s
+  recording returned 7,454 anomalies on 150 of its 250 metrics. A
+  TrendChange is now a step that the slopes of the 20 samples either side of
+  it do not explain, of at least 3 noise units, so noise, a ramp and a change
+  of slope report none, while a step on a ramp, and two steps closer than 20
+  samples, still report one. Each anomaly has a `severity_score`, its size in
+  noise units, not capped, and the CLI and the MCP tool list anomalies on
+  it, highest first. The sweep's per-metric list prints each metric's
+  `max score` and is sorted on it, where it was sorted on the anomaly count.
+  The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
+  before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
+  and never LOW. `extract-features` records are schema 8. PointOutliers and
+  Combined anomalies on histogram-quantile series can still be
+  over-reported. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
