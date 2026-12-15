@@ -1990,6 +1990,35 @@ mod tests {
     }
 
     #[test]
+    fn noise_has_no_trend_change_across_seeds() {
+        // The gap test extrapolates M/2 samples further than the adjacent
+        // test, and at a gate of K times its scatter it found steps in noise.
+        for seed in 0..40 {
+            let indices = trend_indices(&analyze_samples(seeded_noise(seed)));
+            assert!(indices.is_empty(), "seed {seed}: {indices:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_reports_the_value_detection_ran_on() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 20.0;
+        }
+        let result = analyze_samples(values);
+        let analysed = result.smoothed_values.as_ref().expect("smoothed");
+        let trend = result
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap();
+        assert_ne!(analysed[trend.index], result.values[trend.index]);
+        for anomaly in &result.anomalies {
+            assert_eq!(anomaly.value, analysed[anomaly.index], "{anomaly:?}");
+        }
+    }
+
+    #[test]
     fn a_spike_beside_a_step_does_not_hide_it() {
         // Left in the segment fit, the spike would raise the fit's residual
         // scatter above a third of the step, and the step would not count.
