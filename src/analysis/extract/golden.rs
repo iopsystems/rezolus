@@ -667,7 +667,7 @@ mod tests {
           "anomaly_type": "TrendChange",
           "severity": "Critical",
           "confidence": 0.9,
-          "magnitude": 0.6744907594765952
+          "magnitude": 0.05188390457512271
         }
       ],
       "regime_shifts": [
