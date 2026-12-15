@@ -215,7 +215,9 @@ pub struct AnomalyFeature {
     /// `AnomalySeverity` rendered as a string.
     pub severity: String,
     pub confidence: f64,
-    /// Deviation magnitude in robust sigmas (|value − median| / (MAD × 1.4826)); computed over the engine's analysis series, which may be Allan-smoothed.
+    /// Deviation magnitude in robust sigmas (|value − median| / (MAD × 1.4826)),
+    /// for every kind from `Anomaly::value` and the MAD of the series detection
+    /// ran on, which may be Allan-smoothed; not the raw-sample severity score.
     pub magnitude: f64,
 }
 

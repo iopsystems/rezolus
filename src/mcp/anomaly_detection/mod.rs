@@ -51,6 +51,9 @@ pub struct AnomalyDetectionResult {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Anomaly {
     pub timestamp: f64,
+    /// The series' value at `index` in the series detection ran on: the
+    /// Allan-smoothed values when `smoothed_values` is set, else the raw
+    /// ones, for every kind. Scores are measured on the raw values instead.
     pub value: f64,
     /// Position in the analysed series: the result's finite values, so it
     /// indexes `AnomalyDetectionResult::values` and `timestamps`, not the
@@ -89,15 +92,19 @@ impl AnomalySeverity {
         // from the raw series' first differences (`cusum::difference_noise`),
         // so the kinds rank against each other in one unit:
         // - TrendChange, LevelShift: `cusum::step_excess`, the step at the
-        //   index that the two adjacent M-point segments' slopes do not explain,
-        //   over the trend scale (1.4826*MAD(diff)/sqrt(2), RMS fallback).
-        // - PointOutlier: `cusum::local_deviation`, the sample's distance from
-        //   the trimmed mean of its M neighbours either side, over the point
-        //   scale (the same, but with the lower quartile of the nonzero
-        //   differences as the fallback; see `cusum::difference_noise`). Detection still runs on the Allan-smoothed series and
-        //   its MAD; only the score is on the raw samples. A sample on the
-        //   plateau after a step is measured against that plateau, so it does
-        //   not outrank the TrendChange for the step.
+        //   index that the slopes of the M-point segments either side of it
+        //   do not explain, over the trend scale: 1.4826*MAD(diff)/sqrt(2),
+        //   or RMS(diff)/sqrt(2) when that MAD is zero.
+        // - PointOutlier: `cusum::local_deviation`, the sample's distance
+        //   from the trimmed mean of its M neighbours either side, over the
+        //   point scale: the same when the MAD is nonzero, else the lower
+        //   quartile of |diff - median(diff)|/sqrt(2) over the differences
+        //   that are more than rounding (see `cusum::difference_noise`).
+        //   Within M of a TrendChange the neighbours come from the sample's
+        //   own side of it only, so a plateau sample after a step is
+        //   measured against the plateau and does not outrank the step.
+        //   Detection still runs on the Allan-smoothed series and its MAD;
+        //   only the score is on the raw samples.
         // - Combined: max(point, shift), or the point score alone within M of
         //   a TrendChange, whose step the shift score would repeat.
         match score {
@@ -1078,24 +1085,29 @@ fn identify_anomalies(
                 continue;
             };
 
-            // Both scores are in units of the raw series' noise (see
-            // `AnomalySeverity::from_score`), on the raw samples, not the
-            // smoothed ones the detection ran on.
-            let point_score = cusum::noise_units(
-                cusum::local_deviation(raw_values, idx),
-                cusum.point_noise_std_dev,
-            );
-            let shift_score =
-                cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
             // The step excess within M of a TrendChange is that change's step
             // (the segment fits leave a minority of the step's samples out),
             // which the TrendChange already reports.
             let near_trend_change = cusum
                 .trend_changes
                 .iter()
-                .any(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS);
+                .filter(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS)
+                .min_by_key(|change| change.index.abs_diff(idx))
+                .map(|change| change.index);
+            // Both scores are in units of the raw series' noise (see
+            // `AnomalySeverity::from_score`), on the raw samples, not the
+            // smoothed ones the detection ran on. Near a TrendChange a
+            // sample is measured against its own side of the step only.
+            let point_score = cusum::noise_units(
+                cusum::local_deviation(raw_values, idx, near_trend_change),
+                cusum.point_noise_std_dev,
+            );
+            // A PointOutlier does not use it, and it costs four robust fits.
+            let shift_score =
+                || cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
+            let near_trend_change = near_trend_change.is_some();
             if matches!(anomaly_type, AnomalyType::LevelShift)
-                && (shift_score < cusum::TREND_MIN_SHIFT_NOISE || near_trend_change)
+                && (near_trend_change || shift_score() < cusum::TREND_MIN_SHIFT_NOISE)
             {
                 // A LevelShift claims what a TrendChange claims, so it is held
                 // to the same noise floor, and one within M of a TrendChange
@@ -1104,9 +1116,9 @@ fn identify_anomalies(
             }
             let severity_score = match anomaly_type {
                 AnomalyType::PointOutlier => point_score,
-                AnomalyType::LevelShift => shift_score,
+                AnomalyType::LevelShift => shift_score(),
                 AnomalyType::Combined if near_trend_change => point_score,
-                AnomalyType::Combined => point_score.max(shift_score),
+                AnomalyType::Combined => point_score.max(shift_score()),
                 AnomalyType::TrendChange => unreachable!(),
             };
             let severity = AnomalySeverity::from_score(severity_score);
@@ -1128,7 +1140,7 @@ fn identify_anomalies(
         // split is kept: an isolated extreme sample can coincide with a step.
         anomalies.push(Anomaly {
             timestamp: timestamps[change.index],
-            value: raw_values[change.index],
+            value: values[change.index],
             index: change.index,
             anomaly_type: AnomalyType::TrendChange,
             severity: AnomalySeverity::from_score(change.severity_score),
@@ -1636,7 +1648,11 @@ mod tests {
     // Fixed-seed LCG + Box-Muller: deterministic unit Gaussian samples without
     // adding a test-only RNG dependency.
     fn gaussian_noise() -> Vec<f64> {
-        let mut state = 0x1743_0046_u64;
+        seeded_noise(0x1743_0046)
+    }
+
+    fn seeded_noise(seed: u64) -> Vec<f64> {
+        let mut state = seed;
         let mut uniform = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
@@ -1879,6 +1895,98 @@ mod tests {
                 result.anomalies
             );
         }
+    }
+
+    #[test]
+    fn two_steps_closer_than_m_are_reported() {
+        // +8 at 120 and +8 at 135: every adjacent segment that holds the
+        // 15-sample middle level fits a tilted line, and only the gap test
+        // (the levels either side of both) sees the 16-sigma rise.
+        for seed in 0..30 {
+            let mut values = seeded_noise(seed);
+            for value in &mut values[120..] {
+                *value += 8.0;
+            }
+            for value in &mut values[135..] {
+                *value += 8.0;
+            }
+            let indices = trend_indices(&analyze_samples(values));
+            assert!(
+                indices.iter().any(|i| (115..=140).contains(i)),
+                "seed {seed}: {indices:?}"
+            );
+            assert!(
+                indices.iter().all(|i| (100..=155).contains(i)),
+                "seed {seed}: {indices:?}"
+            );
+        }
+    }
+
+    fn flat_ramp_flat(length: usize, seed: Option<u64>) -> Vec<f64> {
+        let noise = seed.map_or_else(|| vec![0.0; 300], seeded_noise);
+        noise
+            .iter()
+            .enumerate()
+            .map(|(i, v)| 100.0 * (i.saturating_sub(100).min(length) as f64) / length as f64 + v)
+            .collect()
+    }
+
+    #[test]
+    fn a_ramp_between_flat_stretches_is_at_most_one_shift() {
+        // Where a ramp starts or levels off, a segment that holds the corner
+        // fits its majority side, and its line extrapolated to the boundary
+        // misses the other segment's by several samples of slope.
+        for length in [20, 30, 60, 120] {
+            for seed in std::iter::once(None).chain((0..20).map(Some)) {
+                let result = analyze_samples(flat_ramp_flat(length, seed));
+                let shifts = shift_anomalies(&result);
+                assert!(
+                    shifts.len() <= 1,
+                    "length {length} seed {seed:?}: {shifts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_mad_plateau_does_not_outrank_its_step() {
+        // The plateau's first samples, measured against neighbours on both
+        // sides of the step, scored about 700 against the step's 24.
+        let mut values = vec![0.0; 300];
+        for index in [30, 90, 150, 200] {
+            values[index] = 1.0;
+        }
+        for value in &mut values[250..] {
+            *value = 1000.0;
+        }
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let top = &result.anomalies[0];
+        assert!(
+            matches!(top.anomaly_type, AnomalyType::TrendChange),
+            "{:?}",
+            result.anomalies
+        );
+        assert_eq!(top.index, 250);
+        assert!(result.anomalies[1..]
+            .iter()
+            .all(|a| a.severity_score < top.severity_score));
+    }
+
+    #[test]
+    fn rounding_residue_is_not_the_point_scale() {
+        // A constant with a 1e-12 residue in one sample: as the point scale,
+        // the residue would score a 1-unit blip 1.4e12.
+        let mut values = vec![5.0; 300];
+        values[100] = 5.000000000001;
+        values[200] = 6.0;
+        let result = analyze_samples(values);
+        assert!(!result.anomalies.is_empty());
+        assert!(
+            result.anomalies.iter().all(|a| a.severity_score < 10.0),
+            "{:?}",
+            result.anomalies
+        );
     }
 
     #[test]
