@@ -213,8 +213,11 @@ fn robust_line(segment: &[f64]) -> Option<(Line, Vec<f64>, Vec<bool>)> {
 /// A line through `segment` from two medians, an order cheaper than
 /// `robust_line`: the median slope between samples M/2 apart, and the median
 /// of the intercepts it leaves. Like the robust line it ignores a minority of
-/// spikes and follows a ramp, so where it shows no step the robust line will
-/// not either.
+/// spikes and follows a ramp, but it does not always agree with the robust
+/// line: a split it skips is not reported, even where the robust test would
+/// report it. On real recordings the skipped splits are mostly false
+/// positives at the first split of a smooth curve, but no test pins this
+/// down.
 fn screening_line(segment: &[f64]) -> Line {
     let lag = (segment.len() / 2).max(1);
     let mut slopes: Vec<f64> = segment
@@ -552,8 +555,8 @@ fn detect_trend_changes(values: &[f64], noise: f64) -> Vec<TrendChangePoint> {
     // segment of one split and the before segment of another, and the gap
     // test's segments are the adjacent test's of other splits. A robust fit
     // costs an order more than a screening line, so a split is tested only
-    // where the screening lines differ by half of what its gate needs; in
-    // noise that is a few splits in a hundred.
+    // where the screening lines differ by `SCREEN_FRACTION` of what its gate
+    // needs; in noise that is a few splits in a hundred.
     let half = m / 2;
     let screens: Vec<Line> = (0..=values.len() - m)
         .map(|start| screening_line(&values[start..start + m]))
