@@ -226,7 +226,9 @@ target/release/rezolus recording combine two.dendro --ab baseline=0 experiment=1
 #   fills the slots by arm value (dashboard::combined::arm_slots): one recording per arm, every other shown
 #   beside (dashboard::dashboard::add_beside_sections).
 target/release/rezolus recording filter run.dendro --samplers cpu_usage,scheduler -o slim.dendro   # keep those samplers' streams
-target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep those metrics
+target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep every series of those metrics
+target/release/rezolus recording filter run.dendro --metrics 'task_ops{comm="nginx"}' --metrics mem_free -o slim.dendro  # union of series matching PromQL selectors or bare names
+target/release/rezolus recording filter run.dendro --metrics-file kpis.txt -o slim.dendro  # one selector per line; skips blanks/# comments; combines with --metrics; prunes long rows and occupants
 target/release/rezolus recording upgrade old.rez                      # any .rez (v1/v2/v3) or .parquet -> old.dendro
 target/release/rezolus recording upgrade in.parquet -o out.dendro     # (metriken-storage to_dendro::convert_path; --to v3 is refused)
 target/release/rezolus recording upgrade ab.parquet.ab.tar            # A/B tarball -> two recordings, arm=baseline/experiment
@@ -256,6 +258,13 @@ target/release/rezolus mcp query run.dendro "sum(irate(blockio_bytes[1m]))" --st
 #   humantime (default 1s, coarser on a recording of more than a million seconds); points at multiples of step
 #   (except cross-cadence: the slower sampler's rows; unstrided histogram functions: one per row), irate() over one step;
 #   each series prints min/max/mean/p50/p90/p99 (nearest rank), over the points strictly above --above when given.
+#   --points N (default 200): when any series has more than N points, the statistics are followed by one
+#   compact JSON line of the whole result (crates/dashboard/src/display_json.rs encode_query_json): a series
+#   over N as at most N buckets {t,min,lo,median,hi,max} with decimated:true, bucket_width in seconds and
+#   raw_points, every other series with all its values; non-finite points are left out of the buckets and
+#   counted in nonfinite_points. When none is over N, only the statistics. --band LO,HI sets lo/hi (default
+#   0.25,0.75). Statistics use every point; --above prints no JSON. The MCP query tool takes points (no upper
+#   limit; >= raw_points returns every point) and band:[lo,hi], and returns that JSON for any matrix.
 #   src/mcp/window.rs, shared with the MCP query tool (start/end/step; summarize=true [+ above] returns
 #   resultType "summary" with those statistics per series instead of the points). window::query asks the engine
 #   for the part of the window the recording covers (from the step grid point at or before the covered part's

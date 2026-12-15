@@ -1736,6 +1736,7 @@ fn errata_ride_on_the_plots_of_the_affected_recording_in_both_viewers() {
         let found = errata(&server);
         if !found.is_empty() {
             assert!(found.iter().all(|e| e["metric"] == "network_bytes"
+                && e["capture"] == "baseline"
                 && e["severity"] == "misleading"
                 && e["condition"] == "recorded by an agent before 5.20.1-alpha.3"
                 && e["reference"] == "https://github.com/iopsystems/rezolus/pull/1214"));

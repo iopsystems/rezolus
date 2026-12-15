@@ -23,6 +23,7 @@ tracing = "0.1"
 include_dir.workspace = true
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 histogram.workspace = true
 metriken-exposition.workspace = true
 metriken-query = { workspace = true, features = ["ingest"] }

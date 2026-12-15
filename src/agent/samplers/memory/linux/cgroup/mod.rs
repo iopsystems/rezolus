@@ -102,6 +102,9 @@ struct State {
     slots: HashMap<PathBuf, usize>,
     /// The cgroup id each occupied slot is labelled with.
     ids: HashMap<usize, u64>,
+    /// The slots of Kubernetes cgroups labelled before their names were
+    /// known, labelled again each sweep until they are (`kubernetes`).
+    unnamed: HashSet<usize>,
     warned_capacity: bool,
 }
 
@@ -140,6 +143,14 @@ impl CgroupMemory {
 }
 
 impl State {
+    fn set_named(&mut self, slot: usize, named: bool) {
+        if named {
+            self.unnamed.remove(&slot);
+        } else {
+            self.unnamed.insert(slot);
+        }
+    }
+
     fn sweep(&mut self, root: &Path) -> std::io::Result<usize> {
         let guard = CGROUP_MEMORY_ACQ.acquire_blocking();
         let result = self.sample(root);
@@ -207,25 +218,28 @@ impl State {
             self.warned_capacity = true;
         }
         let ids = &mut self.ids;
+        let unnamed = &mut self.unnamed;
         self.slots.retain(|path, slot| {
             if paths.contains_key(path) {
                 return true;
             }
             clear_slot(*slot);
             ids.remove(slot);
+            unnamed.remove(slot);
             false
         });
         let used: HashSet<usize> = self.slots.values().copied().collect();
         let mut free = (0..MAX_CGROUPS).filter(|slot| !used.contains(slot));
         for (path, id, reading) in readings {
-            let slot = if let Some(slot) = self.slots.get(path) {
+            let slot = if let Some(&slot) = self.slots.get(path) {
                 // A cgroup removed and created again at the same path between
                 // sweeps has a new id, so it is labelled as a new occupant.
-                if self.ids.get(slot) != Some(&id) {
-                    label_slot(*slot, path.strip_prefix(root).unwrap(), id);
-                    self.ids.insert(*slot, id);
+                if self.ids.get(&slot) != Some(&id) || self.unnamed.contains(&slot) {
+                    let named = label_slot(slot, path.strip_prefix(root).unwrap(), id);
+                    self.ids.insert(slot, id);
+                    self.set_named(slot, named);
                 }
-                *slot
+                slot
             } else if !reading.any() {
                 // Discovered, then gone before it could be read: no slot and
                 // no labels, so the stream never carries a phantom occupant.
@@ -233,7 +247,8 @@ impl State {
             } else if let Some(slot) = free.next() {
                 self.slots.insert(path.clone(), slot);
                 self.ids.insert(slot, id);
-                label_slot(slot, path.strip_prefix(root).unwrap(), id);
+                let named = label_slot(slot, path.strip_prefix(root).unwrap(), id);
+                self.set_named(slot, named);
                 slot
             } else {
                 unreachable!("staged readings fit the active slot capacity");
@@ -369,19 +384,39 @@ fn memory_name(relative: &Path) -> String {
 }
 
 /// Label `slot` with the cgroup's `name`, its `path` under the cgroupfs root,
-/// and its kernel cgroup `id`, which stays the same across agent restarts.
-fn label_slot(slot: usize, relative: &Path, id: u64) {
-    let metadata = HashMap::from([
-        ("id".into(), id.to_string()),
-        ("name".into(), memory_name(relative)),
-        ("path".into(), format!("/{}", relative.to_string_lossy())),
+/// and its kernel cgroup `id`, which stays the same across agent restarts,
+/// plus a Kubernetes pod's or container's names (`kubernetes`). False when
+/// one of those names is not known yet.
+fn label_slot(slot: usize, relative: &Path, id: u64) -> bool {
+    let base = std::collections::BTreeMap::from([
+        ("id".to_string(), id.to_string()),
+        ("name".to_string(), memory_name(relative)),
+        (
+            "path".to_string(),
+            format!("/{}", relative.to_string_lossy()),
+        ),
     ]);
+    let (labels, named) = crate::agent::kubernetes::labels(&base);
+    // A cgroup still waiting for its names is asked again each sweep; write
+    // only when its labels changed, and never take back the names this
+    // cgroup already has (its pod's logs are removed after the pod is gone).
+    let old = CGROUP_MEMORY_USAGE.load_metadata(slot);
+    if let Some(old) = old.as_ref().filter(|o| o.get("id") == base.get("id")) {
+        if crate::agent::kubernetes::loses_names(|k| old.contains_key(k), &labels) {
+            return true;
+        }
+    }
+    let metadata: HashMap<String, String> = labels.into_iter().collect();
+    if old.as_ref() == Some(&metadata) {
+        return named;
+    }
     for metric in GAUGES.iter().chain(CGROUP_MEMORY_STAT.iter()) {
         metric.set_metadata(slot, metadata.clone());
     }
     for metric in CGROUP_MEMORY_EVENTS {
         metric.set_metadata(slot, metadata.clone());
     }
+    named
 }
 
 /// The gauges with one column each.

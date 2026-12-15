@@ -32,6 +32,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `rezolus recording filter --metrics` takes PromQL series selectors as well
+  as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
+  `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
+  exporter can be cut down to some of its series. `--metrics` can be
+  repeated, and `--metrics-file PATH` reads one selector per line. A series
+  no selector matches is removed, and an occupant left with no kept series
+  is removed from its table's occupant stream. A `__name__` matcher takes `=`
+  only. A selector that matches no series in the tables kept is reported as
+  a warning. (#1661)
 - PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
   query tools accepts more of the language (metriken-query 0.53.0):
   - the functions `abs`, `ceil`, `floor`, `exp`, `ln`, `log2`, `log10`,
@@ -69,10 +78,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   notice above it: the severity, the metric, what is wrong, why it applies
   to this recording, and a link to the fix. In an archive read combined,
   each recording's charts carry that recording's errata. In a comparison,
-  only the baseline recording's errata are shown; an erratum of the
-  experiment's recording is not. The expanded single-chart view and
-  selections do not show the notice. Both the server and the static viewer
-  show it. (#1220)
+  a chart carries both recordings' errata, and each notice names the
+  recording it covers by its label in the comparison (#1756). The expanded
+  single-chart view and selections do not show the notice. Both the server
+  and the static viewer show it. (#1220)
 - **MCP `describe-recording` and `describe-metrics` list known errata.** An
   erratum is a defect in metrics recorded by agents of a range of versions;
   the table is compiled in (`crates/dashboard/src/errata.rs`) and checked
@@ -1158,6 +1167,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- **The MCP `query` tool returns at most 200 points or buckets per matrix
+  series by default.** A series of more than `points` points (default 200) comes back
+  as at most that many `buckets` `{t, min, lo, median, hi, max}`, with
+  `decimated: true`, `bucket_width` in seconds and `raw_points`, instead of
+  `values`. `lo` and `hi` are the quantiles `band` sets (default
+  `[0.25, 0.75]`); `unc_lo` and `unc_hi` are the median of the bucket's
+  points' uncertainty band lows and highs; non-finite points are left out of
+  the buckets and counted in `nonfinite_points`. A series within the budget
+  keeps its `values`. To get every point, pass `points` at least the series'
+  `raw_points`; it has no upper limit. Matrix results are now compact JSON,
+  without indentation. `rezolus mcp query` takes `--points N` and
+  `--band LO,HI`: when a series has more than N points, it prints that JSON
+  for the whole result after the statistics, which are still over every
+  point. (#1295)
 - Times a query returns and times it takes are converted between seconds and
   nanoseconds as Prometheus converts a millisecond time, to the nearest
   `f64` (metriken-query 0.53.1). This covers a point's timestamp,

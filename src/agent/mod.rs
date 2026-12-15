@@ -12,6 +12,9 @@ mod external_metrics;
 /// What a slot means: its labels and the `__uid__` minted per occupant.
 #[allow(unused_imports)]
 pub mod identity;
+// Kubernetes names for cgroups: parsing and the log-directory resolver build
+// and are tested on every platform; only the Linux cgroup samplers call them.
+pub(crate) mod kubernetes;
 pub mod sampler_status;
 mod samplers;
 mod timing;
