@@ -402,23 +402,34 @@ impl Resolver {
         }
         let wall = SystemTime::now();
         let start = Instant::now();
-        let names = |dir: &Path| -> Vec<String> {
-            std::fs::read_dir(dir)
-                .map(|entries| {
+        // An absent directory has no names. Any other failure (no file
+        // descriptors, no memory) says nothing about the pods, so the names
+        // read before are kept and the read is not counted: the next check
+        // reads again, and no pending cgroup is relabelled from a listing
+        // that failed.
+        let names = |dir: &Path| -> Option<Vec<String>> {
+            match std::fs::read_dir(dir) {
+                Ok(entries) => Some(
                     entries
                         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-                        .collect()
-                })
-                .unwrap_or_default()
+                        .collect(),
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(e) => {
+                    tracing::debug!("kubernetes: cannot list {}: {e}", dir.display());
+                    None
+                }
+            }
         };
-        self.names.containers = names(&self.containers_dir)
+        let (Some(containers), Some(pods)) = (names(&self.containers_dir), names(&self.pods_dir))
+        else {
+            return;
+        };
+        self.names.containers = containers
             .iter()
             .filter_map(|f| parse_container_log(f))
             .collect();
-        self.names.pods = names(&self.pods_dir)
-            .iter()
-            .filter_map(|d| parse_pod_dir(d))
-            .collect();
+        self.names.pods = pods.iter().filter_map(|d| parse_pod_dir(d)).collect();
         self.read_at = Some(now);
         self.read_wall = Some(wall);
         self.reads += 1;
@@ -506,9 +517,11 @@ impl Resolver {
 /// The labels holding names, which are never taken back once assigned.
 const NAME_KEYS: [&str; 3] = ["namespace", "pod", "container"];
 
-/// Whether `new` lacks a name the old labels had (`had` asks them). A cgroup's names go away only when
-/// the kubelet removes its pod's logs, after the pod is gone; relabelling it
-/// then would start a new series with fewer labels.
+/// Whether `new` lacks a name the old labels had (`had` asks them). A
+/// cgroup's names go away only when the kubelet removes its pod's logs, after
+/// the pod is gone; relabelling it then would start a new series with fewer
+/// labels. A listing that fails is not a removal: `Resolver::rescan` keeps
+/// the names it read before.
 pub(crate) fn loses_names(had: impl Fn(&str) -> bool, new: &BTreeMap<String, String>) -> bool {
     NAME_KEYS.iter().any(|k| had(k) && !new.contains_key(*k))
 }
@@ -963,6 +976,48 @@ mod tests {
         assert_eq!(TEST_GROUP.load_metadata(7).unwrap(), before);
         assert_eq!(TEST_IDENTITY.uid(7).unwrap(), uid, "not a new series");
         assert!(r.pending.is_empty(), "no longer waiting");
+    }
+
+    /// A listing that fails for a reason other than an absent directory
+    /// keeps the names read before: the pending cgroup is not dropped, and
+    /// a link that appears later still names it.
+    #[test]
+    fn a_failed_listing_does_not_drop_a_pending_cgroup() {
+        let root = tempfile::tempdir().unwrap();
+        let containers = root.path().join("containers");
+        let pods = root.path().join("pods");
+        std::fs::create_dir(&containers).unwrap();
+        std::fs::create_dir(&pods).unwrap();
+        std::fs::create_dir(pods.join(format!("default_web-1_{UID}"))).unwrap();
+        let mut r = Resolver::new(root.path());
+        let path = format!("/kubepods/burstable/pod{UID}/{ID}");
+        r.assign(
+            &TEST_IDENTITY,
+            1,
+            BTreeMap::from([("path".to_string(), path)]),
+        );
+        assert_eq!(TEST_GROUP.load_metadata(1).unwrap()["pod"], "web-1");
+        assert_eq!(r.pending.len(), 1);
+
+        // A file where the directory was: read_dir fails with ENOTDIR, also
+        // when the tests run as root, where a chmod would not.
+        let saved = root.path().join("pods.saved");
+        std::fs::rename(&pods, &saved).unwrap();
+        std::fs::write(&pods, b"").unwrap();
+        touch_later(&containers);
+        r.retry();
+        assert_eq!(r.pending.len(), 1, "still waiting for the link");
+        assert_eq!(TEST_GROUP.load_metadata(1).unwrap()["pod"], "web-1");
+
+        std::fs::remove_file(&pods).unwrap();
+        std::fs::rename(&saved, &pods).unwrap();
+        link(root.path(), &format!("web-1_default_app-{ID}.log"));
+        touch_later(&containers);
+        r.retry();
+        let labels = TEST_GROUP.load_metadata(1).unwrap();
+        assert_eq!(labels["container"], "app");
+        assert_eq!(labels["pod"], "web-1");
+        assert!(r.pending.is_empty());
     }
 
     /// A link added in the same mtime tick as a read leaves the directory's
