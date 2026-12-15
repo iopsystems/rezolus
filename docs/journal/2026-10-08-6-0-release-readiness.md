@@ -39,8 +39,9 @@ Related entries in other repositories, opened the same day:
 ## Status at 6.0.0-alpha.178 (2026-12-01)
 
 Checked at upstream/main 52186192. Each row is one GO criterion from the
-list at the end of this entry; the two rows before the last are decision 18's.
-The container row was updated on 2026-12-02 for decision 19.
+list at the end of this entry. The container and full `cargo-build` rows are
+decision 18's; the container row was updated on 2026-12-02 for decision 19.
+The last row is decision 20's, added on 2026-12-15 (UTC).
 
 | GO criterion | Status | Evidence |
 |---|---|---|
@@ -200,7 +201,7 @@ lets the repository admin role bypass it.
   makes 6.0.0 wait for the container to be settled; decision 19 adopts it.
 - metriken-recorder's GO check 6 (CPU and peak RSS of `record` and
   `hindsight` against the recorder before the library) was measured on
-  2026-12-15, and `hindsight` fails it. Decision 20 (2026-12-14) makes
+  2026-12-15 (UTC), and `hindsight` fails it. Decision 20 (2026-12-14) makes
   check 6 a GO criterion. The harness is `scripts/recorder-cost.sh`
   (`scripts/recorder-cost.sh record|hindsight RUNS OUTDIR ARM=BINARY ...`).
   `$AGENT` must point at the agent under test: the image used already ran a
@@ -228,10 +229,20 @@ lets the repository admin role bypass it.
     median 1.01. So the floor resolves a 5% change.
   - The `record` CPU result passes only because one value is shared. Its
     median is 13.6% worse, and a re-run could fail it.
-  - An earlier run against a 5.28.0 agent showed the same CPU gaps
-    (`record` +16%, `hindsight` 2.5x).
-  - `record`'s archive is about 55% larger (median 1.86 MB against 2.90 MB), and
-    the `hindsight` buffer about 28% larger (12.2 MB against 15.7 MB).
+  - The first attempt, which read the 5.28.0 agent on 4241, showed similar
+    CPU gaps (`record` +16%, `hindsight` 2.5x).
+  - `record`'s archive is about 56% larger (median 2.90 MB against 1.86 MB), and
+    the `hindsight` buffer about 28% larger (15.7 MB against 12.2 MB).
+  - `VmHWM` is polled once a second and misses `hindsight`'s peak during
+    its dump at SIGINT. Peak RSS from wait4 (`rusage_maxrss_kib`) is
+    higher for both builds: median 76872 KiB [72676, 85408] against
+    85764 KiB [85472, 86340], +11.6% with disjoint ranges, so the verdict
+    is the same.
+  - The measurement used the harness before four checks were added: it
+    now refuses a reused OUTDIR, leaves failed runs out of `SUMMARY`,
+    prints the agent's `/status` version and summarizes
+    `rusage_maxrss_kib`. The measuring code is unchanged, and every run
+    here exited 0.
 
   The cause of the `hindsight` regression is not known. Read from the code,
   not profiled, the suspects are:

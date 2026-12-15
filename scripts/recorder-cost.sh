@@ -25,10 +25,18 @@
 #          stime_s=.. vmhwm_kib=.. rusage_cpu_s=.. rusage_maxrss_kib=..
 #          out_bytes=.. buffer_bytes=..
 # cpu_s and vmhwm_kib are the check-6 figures. The last /proc poll can be up
-# to a second before exit, so cpu_s can miss the finalize; rusage_cpu_s and
-# rusage_maxrss_kib come from wait4 (GNU time) and include it.
+# to a second before exit, so both can miss the finalize: cpu_s its CPU, and
+# vmhwm_kib a peak in the final second (hindsight's dump at SIGINT).
+# rusage_cpu_s and rusage_maxrss_kib come from wait4 (GNU time) and include
+# it. out_bytes is record's output; hindsight writes its dump to a
+# timestamped file, so it reports 0 there. The script first prints the
+# version the agent at $AGENT reports on /status.
 #
-# Linux only. Needs GNU time at /usr/bin/time.
+# SUMMARY lines count only runs that exited 0, and name how many did not.
+# OUTDIR must not already hold a results.txt, so one summary never mixes
+# runs of two invocations.
+#
+# Linux only. Needs GNU time at /usr/bin/time, bc, curl and procps (pgrep).
 
 set -u
 
@@ -37,7 +45,7 @@ PASSES=${PASSES:-300}
 TICK=$(getconf CLK_TCK)
 
 if [ $# -lt 4 ]; then
-    sed -n '2,32p' "$0" >&2
+    sed -n '2,39p' "$0" >&2
     exit 2
 fi
 
@@ -58,8 +66,21 @@ esac
     echo "GNU time is needed at /usr/bin/time" >&2
     exit 2
 }
+for need in bc curl pgrep; do
+    command -v "$need" >/dev/null || {
+        echo "$need is needed" >&2
+        exit 2
+    }
+done
 
+if [ -e "$outdir/results.txt" ]; then
+    echo "$outdir/results.txt exists; give an empty OUTDIR" >&2
+    exit 2
+fi
 mkdir -p "$outdir"
+
+version=$(curl -sf "$AGENT/status" | grep -o '"version":"[^"]*"')
+echo "AGENT $AGENT ${version:-no /status answer}"
 
 # utime+stime in clock ticks, from fields 14 and 15 of /proc/<pid>/stat.
 # Fields are counted after the last ')' since comm may hold spaces.
@@ -174,24 +195,29 @@ summarize() {
     local key=$1
     awk -v tool="$tool" -v key="$key" '
         $1 == "RESULT" && index($0, "tool=" tool " ") {
-            arm = ""; v = ""
+            arm = ""; v = ""; rc = ""
             for (i = 2; i <= NF; i++) {
                 split($i, kv, "=")
                 if (kv[1] == "arm") arm = kv[2]
+                if (kv[1] == "exit") rc = kv[2]
                 if (kv[1] == key) v = kv[2]
             }
-            print arm, v
+            if (rc == "0") print arm, v
+            else print arm, "failed"
         }' "$outdir/results.txt" | sort -k1,1 -k2,2g |
         awk -v tool="$tool" -v key="$key" '
+            $2 == "failed" { f[$1]++; next }
             { a[$1] = a[$1] " " $2; n[$1]++ }
             END {
+                for (arm in f) if (!(arm in a)) printf "SUMMARY tool=%s arm=%s metric=%s runs=0 failed=%d\n", tool, arm, key, f[arm]
                 for (arm in a) {
                     split(substr(a[arm], 2), v, " ")
                     k = n[arm]
                     med = (k % 2) ? v[(k + 1) / 2] : (v[k / 2] + v[k / 2 + 1]) / 2
-                    printf "SUMMARY tool=%s arm=%s metric=%s runs=%d median=%s min=%s max=%s\n", tool, arm, key, k, med, v[1], v[k]
+                    printf "SUMMARY tool=%s arm=%s metric=%s runs=%d failed=%d median=%s min=%s max=%s\n", tool, arm, key, k, f[arm] + 0, med, v[1], v[k]
                 }
             }'
 }
 summarize cpu_s
 summarize vmhwm_kib
+summarize rusage_maxrss_kib
