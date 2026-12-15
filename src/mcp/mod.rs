@@ -955,6 +955,46 @@ fn run_detect_anomalies(file: PathBuf, query: Option<String>, selector: &Recordi
     run_exhaustive_detection(reader);
 }
 
+struct MetricAnomalySummary {
+    metric: String,
+    metric_type: String,
+    total: usize,
+    high: usize,
+    medium: usize,
+    low: usize,
+    max_severity: f64,
+}
+
+impl MetricAnomalySummary {
+    fn new(metric: String, metric_type: String, anomalies: &[anomaly_detection::Anomaly]) -> Self {
+        use anomaly_detection::AnomalySeverity;
+        let count =
+            |f: fn(&AnomalySeverity) -> bool| anomalies.iter().filter(|a| f(&a.severity)).count();
+        Self {
+            metric,
+            metric_type,
+            total: anomalies.len(),
+            high: count(|s| matches!(s, AnomalySeverity::High | AnomalySeverity::Critical)),
+            medium: count(|s| matches!(s, AnomalySeverity::Medium)),
+            low: count(|s| matches!(s, AnomalySeverity::Low)),
+            // Not `anomalies[0]`: this does not depend on their order.
+            max_severity: anomalies
+                .iter()
+                .map(|a| a.severity_score)
+                .fold(0.0, f64::max),
+        }
+    }
+}
+
+fn sort_metric_anomalies(metrics: &mut [MetricAnomalySummary]) {
+    // Rank metrics by their most severe anomaly, matching the detailed output.
+    metrics.sort_by(|a, b| {
+        b.max_severity
+            .total_cmp(&a.max_severity)
+            .then_with(|| a.metric.cmp(&b.metric))
+    });
+}
+
 fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     // Metrics to skip - these are raw building blocks or redundant metrics
     let skip_metrics = [
@@ -1065,38 +1105,11 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         match anomaly_detection::detect_anomalies(reader.as_ref(), &query) {
             Ok(result) => {
                 if !result.anomalies.is_empty() {
-                    let high_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| {
-                            matches!(
-                                a.severity,
-                                anomaly_detection::AnomalySeverity::High
-                                    | anomaly_detection::AnomalySeverity::Critical
-                            )
-                        })
-                        .count();
-                    let medium_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| {
-                            matches!(a.severity, anomaly_detection::AnomalySeverity::Medium)
-                        })
-                        .count();
-                    let low_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| matches!(a.severity, anomaly_detection::AnomalySeverity::Low))
-                        .count();
-
                     total_anomalies += result.anomalies.len();
-                    metrics_with_anomalies.push((
+                    metrics_with_anomalies.push(MetricAnomalySummary::new(
                         metric_name.clone(),
                         metric_type.to_string(),
-                        result.anomalies.len(),
-                        high_severity,
-                        medium_severity,
-                        low_severity,
+                        &result.anomalies,
                     ));
                 }
             }
@@ -1119,10 +1132,18 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         println!("Metrics with Anomalies:");
         println!("----------------------");
 
-        // Sort by total anomalies (descending)
-        metrics_with_anomalies.sort_by_key(|k| std::cmp::Reverse(k.2));
+        sort_metric_anomalies(&mut metrics_with_anomalies);
 
-        for (metric, metric_type, total, high, medium, low) in metrics_with_anomalies {
+        for MetricAnomalySummary {
+            metric,
+            metric_type,
+            total,
+            high,
+            medium,
+            low,
+            max_severity,
+        } in metrics_with_anomalies
+        {
             let type_label = match metric_type.as_ref() {
                 "counter" => "COUNTER",
                 "gauge" => "GAUGE",
@@ -1134,8 +1155,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
             };
 
             println!(
-                "• {} ({}) - {} anomalies (HIGH: {}, MEDIUM: {}, LOW: {})",
-                metric, type_label, total, high, medium, low
+                "• {} ({}) - {} anomalies, max score {:.1} (HIGH: {}, MEDIUM: {}, LOW: {})",
+                metric, type_label, total, max_severity, high, medium, low
             );
         }
 
@@ -2066,6 +2087,65 @@ pub(crate) mod tests {
     use metriken::Window;
     use metriken_exposition::{Counter, Snapshot};
     use std::collections::{BTreeMap, HashMap};
+
+    #[test]
+    fn exhaustive_anomalies_sort_by_severity_before_counts() {
+        let mut metrics: Vec<_> = [
+            ("many_small", 200, 1.0),
+            ("z_step", 1, 5.0),
+            ("a_step", 2, 5.0),
+        ]
+        .into_iter()
+        .map(|(name, total, max_severity)| MetricAnomalySummary {
+            metric: name.to_string(),
+            metric_type: "gauge".to_string(),
+            total,
+            high: total,
+            medium: 0,
+            low: 0,
+            max_severity,
+        })
+        .collect();
+        sort_metric_anomalies(&mut metrics);
+        assert!(metrics
+            .windows(2)
+            .all(|m| m[0].max_severity >= m[1].max_severity));
+        assert_eq!(
+            metrics
+                .iter()
+                .map(|m| m.metric.as_str())
+                .collect::<Vec<_>>(),
+            ["a_step", "z_step", "many_small"]
+        );
+    }
+
+    #[test]
+    fn metric_summary_takes_the_max_score_in_any_order() {
+        use anomaly_detection::{Anomaly, AnomalySeverity, AnomalyType};
+        let anomalies: Vec<Anomaly> = [
+            (1.0, AnomalySeverity::Low),
+            (12.0, AnomalySeverity::Critical),
+            (4.0, AnomalySeverity::Medium),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (severity_score, severity))| Anomaly {
+            timestamp: index as f64,
+            value: 0.0,
+            index,
+            anomaly_type: AnomalyType::PointOutlier,
+            severity,
+            severity_score,
+            confidence: 0.9,
+        })
+        .collect();
+        let summary = MetricAnomalySummary::new("m".into(), "gauge".into(), &anomalies);
+        assert_eq!(summary.max_severity, 12.0);
+        assert_eq!(
+            (summary.total, summary.high, summary.medium, summary.low),
+            (3, 1, 1, 1)
+        );
+    }
 
     #[test]
     fn format_query_result_shows_rate_bounds() {

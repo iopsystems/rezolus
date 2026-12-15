@@ -51,6 +51,9 @@ pub struct AnomalyDetectionResult {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Anomaly {
     pub timestamp: f64,
+    /// The series' value at `index` in the series detection ran on: the
+    /// Allan-smoothed values when `smoothed_values` is set, else the raw
+    /// ones, for every kind. Scores are measured on the raw values instead.
     pub value: f64,
     /// Position in the analysed series: the result's finite values, so it
     /// indexes `AnomalyDetectionResult::values` and `timestamps`, not the
@@ -58,6 +61,11 @@ pub struct Anomaly {
     pub index: usize,
     pub anomaly_type: AnomalyType,
     pub severity: AnomalySeverity,
+    /// The magnitude in units of the raw series' noise, finite and not capped;
+    /// anomalies are sorted on it, highest first. `AnomalySeverity::from_score`
+    /// says what each kind measures.
+    #[serde(default)]
+    pub severity_score: f64,
     pub confidence: f64,
 }
 
@@ -75,6 +83,37 @@ pub enum AnomalySeverity {
     Medium,
     High,
     Critical,
+}
+
+impl AnomalySeverity {
+    fn from_score(score: f64) -> Self {
+        // Bins: <3 Low, 3..5 Medium, 5..10 High, >=10 Critical. Every kind's
+        // score is a magnitude on the RAW samples over a noise scale estimated
+        // from the raw series' first differences (`cusum::difference_noise`),
+        // so the kinds rank against each other in one unit:
+        // - TrendChange, LevelShift: `cusum::step_excess`, the step at the
+        //   index that the slopes of the M-point segments either side of it
+        //   do not explain, over the trend scale: 1.4826*MAD(diff)/sqrt(2),
+        //   or RMS(diff)/sqrt(2) when that MAD is zero.
+        // - PointOutlier: `cusum::local_deviation`, the sample's distance
+        //   from the trimmed mean of its M neighbours either side, over the
+        //   point scale: the same when the MAD is nonzero, else the lower
+        //   quartile of |diff - median(diff)|/sqrt(2) over the differences
+        //   that are more than rounding (see `cusum::difference_noise`).
+        //   Within M of a TrendChange the neighbours come from the sample's
+        //   own side of it only, so a plateau sample after a step is
+        //   measured against the plateau and does not outrank the step.
+        //   Detection still runs on the Allan-smoothed series and its MAD;
+        //   only the score is on the raw samples.
+        // - Combined: max(point, shift), or the point score alone within M of
+        //   a TrendChange, whose step the shift score would repeat.
+        match score {
+            s if s >= 10.0 => Self::Critical,
+            s if s >= 5.0 => Self::High,
+            s if s >= 3.0 => Self::Medium,
+            _ => Self::Low,
+        }
+    }
 }
 
 /// Validate and fix common query issues
@@ -595,7 +634,7 @@ fn analyze(
     // Combine analyses to identify high-confidence anomalies
     let anomalies = identify_anomalies(
         &timestamps,
-        analysis_values,
+        (analysis_values, &values),
         &mad_analysis,
         &cusum_analysis,
         &allan_analysis,
@@ -814,16 +853,16 @@ fn apply_allan_smoothing(
 /// Combine analyses to identify high-confidence anomalies
 fn identify_anomalies(
     timestamps: &[f64],
-    values: &[f64],
+    series: (&[f64], &[f64]),
     mad: &MadAnalysis,
     cusum: &CusumAnalysis,
     allan: &AllanAnalysis,
     hadamard: &HadamardAnalysis,
     modified: &ModifiedAllanAnalysis,
 ) -> Vec<Anomaly> {
+    let (values, raw_values) = series;
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
-
     for &idx in &mad.outliers {
         *anomaly_scores.entry(idx).or_insert(0.0) += 1.0;
     }
@@ -1041,22 +1080,48 @@ fn identify_anomalies(
             } else if cusum.positive_shifts.contains(&idx) || cusum.negative_shifts.contains(&idx) {
                 AnomalyType::LevelShift
             } else {
-                AnomalyType::TrendChange
+                // Noise transitions, cliffs and their neighbours are evidence,
+                // but cannot become TrendChange without a sustained robust shift.
+                continue;
             };
 
-            // Determine severity based on confidence and deviation
-            // Stricter criteria for higher severity levels
-            let severity = if method_confidence >= 0.95 && deviation_factor > 10.0 {
-                AnomalySeverity::Critical
-            } else if method_confidence >= 0.9
-                || (method_confidence >= 0.85 && deviation_factor > 7.0)
+            // The step excess within M of a TrendChange is that change's step
+            // (the segment fits leave a minority of the step's samples out),
+            // which the TrendChange already reports.
+            let near_trend_change = cusum
+                .trend_changes
+                .iter()
+                .filter(|change| change.index.abs_diff(idx) < cusum::TREND_MIN_SEGMENT_POINTS)
+                .min_by_key(|change| change.index.abs_diff(idx))
+                .map(|change| change.index);
+            // Both scores are in units of the raw series' noise (see
+            // `AnomalySeverity::from_score`), on the raw samples, not the
+            // smoothed ones the detection ran on. Near a TrendChange a
+            // sample is measured against its own side of the step only.
+            let point_score = cusum::noise_units(
+                cusum::local_deviation(raw_values, idx, near_trend_change),
+                cusum.point_noise_std_dev,
+            );
+            // A PointOutlier does not use it, and it costs four robust fits.
+            let shift_score =
+                || cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
+            let near_trend_change = near_trend_change.is_some();
+            if matches!(anomaly_type, AnomalyType::LevelShift)
+                && (near_trend_change || shift_score() < cusum::TREND_MIN_SHIFT_NOISE)
             {
-                AnomalySeverity::High
-            } else if method_confidence >= 0.8 || deviation_factor > 7.0 {
-                AnomalySeverity::Medium
-            } else {
-                AnomalySeverity::Low
+                // A LevelShift claims what a TrendChange claims, so it is held
+                // to the same noise floor, and one within M of a TrendChange
+                // is that change seen by the global-mean CUSUM.
+                continue;
+            }
+            let severity_score = match anomaly_type {
+                AnomalyType::PointOutlier => point_score,
+                AnomalyType::LevelShift => shift_score(),
+                AnomalyType::Combined if near_trend_change => point_score,
+                AnomalyType::Combined => point_score.max(shift_score()),
+                AnomalyType::TrendChange => unreachable!(),
             };
+            let severity = AnomalySeverity::from_score(severity_score);
 
             anomalies.push(Anomaly {
                 timestamp,
@@ -1064,15 +1129,31 @@ fn identify_anomalies(
                 index: idx,
                 anomaly_type,
                 severity,
+                severity_score,
                 confidence: method_confidence,
             });
         }
     }
 
+    for change in &cusum.trend_changes {
+        // LevelShifts near the split were dropped above. An outlier at the
+        // split is kept: an isolated extreme sample can coincide with a step.
+        anomalies.push(Anomaly {
+            timestamp: timestamps[change.index],
+            value: values[change.index],
+            index: change.index,
+            anomaly_type: AnomalyType::TrendChange,
+            severity: AnomalySeverity::from_score(change.severity_score),
+            severity_score: change.severity_score,
+            confidence: 0.9,
+        });
+    }
+
     anomalies.sort_by(|a, b| {
-        a.timestamp
-            .partial_cmp(&b.timestamp)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.severity_score
+            .total_cmp(&a.severity_score)
+            .then_with(|| a.timestamp.total_cmp(&b.timestamp))
+            .then_with(|| a.index.cmp(&b.index))
     });
 
     anomalies
@@ -1105,6 +1186,16 @@ fn format_timestamp(timestamp: f64) -> String {
         .map(|dt: DateTime<Utc>| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| "invalid".to_string());
     format!("{datetime} (epoch: {timestamp:.0})")
+}
+
+/// A severity score for display: two decimals, or scientific notation from
+/// 10^4 up, where a zero-noise scale can put a score as high as `f64::MAX`.
+fn format_score(score: f64) -> String {
+    if score < 1e4 {
+        format!("{score:.2}")
+    } else {
+        format!("{score:.3e}")
+    }
 }
 
 /// Format anomaly detection results for display
@@ -1468,7 +1559,7 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
     output.push('\n');
 
     if !result.anomalies.is_empty() {
-        output.push_str("Detected Anomalies (Confidence ≥ 70%)\n");
+        output.push_str("Detected Anomalies (Confidence ≥ 70%, highest severity first)\n");
         output.push_str("--------------------------------------\n");
 
         let mut critical = Vec::new();
@@ -1485,40 +1576,23 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
             }
         }
 
-        if !critical.is_empty() {
-            output.push_str("\nCRITICAL Severity:\n");
-            for anomaly in critical.iter().take(5) {
-                output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
-                    format_timestamp(anomaly.timestamp),
-                    anomaly.value,
-                    anomaly.anomaly_type,
-                    anomaly.confidence * 100.0
-                ));
+        for (label, group, limit) in [
+            ("CRITICAL", critical, 5),
+            ("HIGH", high, 5),
+            ("MEDIUM", medium, 3),
+            ("LOW", low, 3),
+        ] {
+            if group.is_empty() {
+                continue;
             }
-        }
-
-        if !high.is_empty() {
-            output.push_str("\nHIGH Severity:\n");
-            for anomaly in high.iter().take(5) {
+            output.push_str(&format!("\n{label} Severity:\n"));
+            for anomaly in group.iter().take(limit) {
                 output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
+                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Severity: {} noise units, Confidence: {:.2}%\n",
                     format_timestamp(anomaly.timestamp),
                     anomaly.value,
                     anomaly.anomaly_type,
-                    anomaly.confidence * 100.0
-                ));
-            }
-        }
-
-        if !medium.is_empty() && (critical.len() + high.len()) < 5 {
-            output.push_str("\nMEDIUM Severity:\n");
-            for anomaly in medium.iter().take(3) {
-                output.push_str(&format!(
-                    "  - Time: {}\n    Value: {:.4}, Type: {:?}, Confidence: {:.2}%\n",
-                    format_timestamp(anomaly.timestamp),
-                    anomaly.value,
-                    anomaly.anomaly_type,
+                    format_score(anomaly.severity_score),
                     anomaly.confidence * 100.0
                 ));
             }
@@ -1570,6 +1644,581 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Fixed-seed LCG + Box-Muller: deterministic unit Gaussian samples without
+    // adding a test-only RNG dependency.
+    fn gaussian_noise() -> Vec<f64> {
+        seeded_noise(0x1743_0046)
+    }
+
+    fn seeded_noise(seed: u64) -> Vec<f64> {
+        let mut state = seed;
+        let mut uniform = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((state >> 11) as f64 + 0.5) / (1_u64 << 53) as f64
+        };
+        (0..300)
+            .map(|_| (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos())
+            .collect()
+    }
+
+    fn analyze_samples(values: Vec<f64>) -> AnomalyDetectionResult {
+        let timestamps = (0..values.len()).map(|i| i as f64).collect();
+        analyze("test", timestamps, values, 1.0).unwrap()
+    }
+
+    fn trend_indices(result: &AnomalyDetectionResult) -> Vec<usize> {
+        result
+            .anomalies
+            .iter()
+            .filter(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .map(|a| a.index)
+            .collect()
+    }
+
+    #[test]
+    fn gaussian_noise_has_no_trend_change() {
+        let result = analyze_samples(gaussian_noise());
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn quantized_noise_and_isolated_spikes_have_no_trend_change() {
+        let quantized = (0..300).map(|i| (i % 3) as f64).collect();
+        assert!(trend_indices(&analyze_samples(quantized)).is_empty());
+        let mut spike = vec![0.0; 300];
+        spike[150] = 10.0;
+        assert!(trend_indices(&analyze_samples(spike)).is_empty());
+    }
+
+    #[test]
+    fn five_sigma_step_has_one_trend_change() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        let result = analyze_samples(values);
+        let indices = trend_indices(&result);
+        assert_eq!(indices.len(), 1, "{indices:?}");
+        assert!(indices[0].abs_diff(150) <= 5, "{indices:?}");
+        let trend = result
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap();
+        let expected =
+            cusum::step_excess(&result.values, trend.index) / result.cusum_analysis.noise_std_dev;
+        assert_eq!(trend.severity_score, expected);
+    }
+
+    #[test]
+    fn one_sigma_step_has_no_trend_change() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 1.0;
+        }
+        let result = analyze_samples(values);
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn two_five_sigma_steps_thirty_points_apart_stay_separate() {
+        let mut values = gaussian_noise();
+        for value in &mut values[100..] {
+            *value += 5.0;
+        }
+        for value in &mut values[130..] {
+            *value += 5.0;
+        }
+        let result = analyze_samples(values);
+        let mut indices = trend_indices(&result);
+        indices.sort_unstable();
+        assert_eq!(indices.len(), 2, "{indices:?}");
+        assert!(indices[0].abs_diff(100) <= 5, "{indices:?}");
+        assert!(indices[1].abs_diff(130) <= 5, "{indices:?}");
+    }
+
+    #[test]
+    fn sixty_sigma_spike_has_no_trend_change() {
+        let mut values = gaussian_noise();
+        values[150] += 60.0;
+        let result = analyze_samples(values);
+        assert!(trend_indices(&result).is_empty(), "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn point_outlier_at_a_validated_split_is_preserved() {
+        let mut values = gaussian_noise();
+        values[150] += 60.0;
+        let mut result = analyze_samples(values);
+        // Supply an agreed split at the spike to exercise consolidation without
+        // depending on the smoothing window or the split localization tie-break.
+        result.mad_analysis = mad::perform_mad_analysis(&result.values, 4.0).unwrap();
+        result.cusum_analysis.cliffs.push(CliffPoint {
+            index: 150,
+            magnitude: 60.0,
+            direction: ChangeDirection::Increase,
+        });
+        result.cusum_analysis.trend_changes = vec![cusum::TrendChangePoint {
+            index: 150,
+            severity_score: 5.0,
+        }];
+        let anomalies = identify_anomalies(
+            &result.timestamps,
+            (&result.values, &result.values),
+            &result.mad_analysis,
+            &result.cusum_analysis,
+            &result.allan_analysis,
+            &result.hadamard_analysis,
+            &result.modified_allan_analysis,
+        );
+        assert!(anomalies.iter().any(|a| a.index == 150
+            && matches!(
+                a.anomaly_type,
+                AnomalyType::PointOutlier | AnomalyType::Combined
+            )));
+        assert!(anomalies
+            .iter()
+            .any(|a| a.index == 150 && matches!(a.anomaly_type, AnomalyType::TrendChange)));
+    }
+
+    fn five_sigma_step_trend_score() -> f64 {
+        let mut step = gaussian_noise();
+        for value in &mut step[150..] {
+            *value += 5.0;
+        }
+        analyze_samples(step)
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap()
+            .severity_score
+    }
+
+    #[test]
+    fn zero_mad_sparse_blips_do_not_outrank_a_five_sigma_step() {
+        let mut values = vec![0.0; 300];
+        for index in [75, 150, 225] {
+            values[index] = 1.0;
+        }
+        let sparse = analyze_samples(values);
+        assert_eq!(sparse.mad_analysis.mad, 0.0);
+        assert!(!sparse.anomalies.is_empty());
+        let trend_score = five_sigma_step_trend_score();
+        assert!(
+            sparse
+                .anomalies
+                .iter()
+                .all(|a| a.severity_score.is_finite() && a.severity_score < trend_score),
+            "{trend_score} {:?}",
+            sparse.anomalies
+        );
+    }
+
+    #[test]
+    fn zero_mad_burst_outranks_blips_by_its_magnitude() {
+        // A mostly-zero counter with 1-unit blips and one 1000-unit burst.
+        let mut values = vec![0.0; 300];
+        for index in [30, 60, 90, 120, 180, 210, 240, 270] {
+            values[index] = 1.0;
+        }
+        values[150] = 1000.0;
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let burst = result
+            .anomalies
+            .iter()
+            .filter(|a| a.index == 150)
+            .map(|a| a.severity_score)
+            .fold(0.0, f64::max);
+        // Scored against the 1-unit activity, not against the burst itself.
+        assert!(burst >= 10.0, "{:?}", result.anomalies);
+        assert_eq!(result.anomalies[0].index, 150, "{:?}", result.anomalies);
+        assert!(result
+            .anomalies
+            .iter()
+            .filter(|a| a.index.abs_diff(150) > 1)
+            .all(|a| a.severity_score < burst / 100.0));
+    }
+
+    #[test]
+    fn zero_mad_burst_beside_one_blip_keeps_its_magnitude() {
+        // With few events a median of the nonzero differences is the burst's
+        // own size, and the burst would score about 2.8.
+        let mut values = vec![0.0; 300];
+        values[75] = 1.0;
+        values[150] = 1000.0;
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let burst = result
+            .anomalies
+            .iter()
+            .filter(|a| a.index == 150)
+            .map(|a| a.severity_score)
+            .fold(0.0, f64::max);
+        assert!(burst >= 10.0, "{:?}", result.anomalies);
+        assert_eq!(result.anomalies[0].index, 150, "{:?}", result.anomalies);
+    }
+
+    fn ramp(slope: f64, noise: bool) -> Vec<f64> {
+        let base = if noise {
+            gaussian_noise()
+        } else {
+            vec![0.0; 300]
+        };
+        base.iter()
+            .enumerate()
+            .map(|(i, v)| 1000.0 + slope * i as f64 + v)
+            .collect()
+    }
+
+    fn shift_anomalies(result: &AnomalyDetectionResult) -> Vec<&Anomaly> {
+        result
+            .anomalies
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.anomaly_type,
+                    AnomalyType::TrendChange | AnomalyType::LevelShift
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ramp_is_at_most_one_anomaly() {
+        for (slope, noise) in [(1.0, false), (0.2, true)] {
+            let result = analyze_samples(ramp(slope, noise));
+            assert!(
+                result.anomalies.len() <= 1,
+                "slope {slope} noise {noise}: {:?}",
+                result.anomalies
+            );
+        }
+    }
+
+    #[test]
+    fn two_steps_closer_than_m_are_reported() {
+        // +8 at 120 and +8 at 135: every adjacent segment that holds the
+        // 15-sample middle level fits a tilted line, and only the gap test
+        // (the levels either side of both) sees the 16-sigma rise.
+        for seed in 0..30 {
+            let mut values = seeded_noise(seed);
+            for value in &mut values[120..] {
+                *value += 8.0;
+            }
+            for value in &mut values[135..] {
+                *value += 8.0;
+            }
+            let indices = trend_indices(&analyze_samples(values));
+            assert!(
+                indices.iter().any(|i| (115..=140).contains(i)),
+                "seed {seed}: {indices:?}"
+            );
+            assert!(
+                indices.iter().all(|i| (100..=155).contains(i)),
+                "seed {seed}: {indices:?}"
+            );
+        }
+    }
+
+    fn flat_ramp_flat(length: usize, seed: Option<u64>) -> Vec<f64> {
+        let noise = seed.map_or_else(|| vec![0.0; 300], seeded_noise);
+        noise
+            .iter()
+            .enumerate()
+            .map(|(i, v)| 100.0 * (i.saturating_sub(100).min(length) as f64) / length as f64 + v)
+            .collect()
+    }
+
+    #[test]
+    fn a_ramp_between_flat_stretches_is_at_most_one_shift() {
+        // Where a ramp starts or levels off, a segment that holds the corner
+        // fits its majority side, and its line extrapolated to the boundary
+        // misses the other segment's by several samples of slope.
+        for length in [20, 30, 60, 120] {
+            for seed in std::iter::once(None).chain((0..20).map(Some)) {
+                let result = analyze_samples(flat_ramp_flat(length, seed));
+                let shifts = shift_anomalies(&result);
+                assert!(
+                    shifts.len() <= 1,
+                    "length {length} seed {seed:?}: {shifts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_mad_plateau_does_not_outrank_its_step() {
+        // The plateau's first samples, measured against neighbours on both
+        // sides of the step, scored about 700 against the step's 24.
+        let mut values = vec![0.0; 300];
+        for index in [30, 90, 150, 200] {
+            values[index] = 1.0;
+        }
+        for value in &mut values[250..] {
+            *value = 1000.0;
+        }
+        let result = analyze_samples(values);
+        assert_eq!(result.mad_analysis.mad, 0.0);
+        let top = &result.anomalies[0];
+        assert!(
+            matches!(top.anomaly_type, AnomalyType::TrendChange),
+            "{:?}",
+            result.anomalies
+        );
+        assert_eq!(top.index, 250);
+        assert!(result.anomalies[1..]
+            .iter()
+            .all(|a| a.severity_score < top.severity_score));
+    }
+
+    #[test]
+    fn rounding_residue_is_not_the_point_scale() {
+        // A constant with a 1e-12 residue in one sample: as the point scale,
+        // the residue would score a 1-unit blip 1.4e12.
+        let mut values = vec![5.0; 300];
+        values[100] = 5.000000000001;
+        values[200] = 6.0;
+        let result = analyze_samples(values);
+        assert!(!result.anomalies.is_empty());
+        assert!(
+            result.anomalies.iter().all(|a| a.severity_score < 10.0),
+            "{:?}",
+            result.anomalies
+        );
+    }
+
+    #[test]
+    fn noise_has_no_trend_change_across_seeds() {
+        // The gap test extrapolates M/2 samples further than the adjacent
+        // test, and at a gate of K times its scatter it found steps in noise.
+        for seed in 0..40 {
+            let indices = trend_indices(&analyze_samples(seeded_noise(seed)));
+            assert!(indices.is_empty(), "seed {seed}: {indices:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_reports_the_value_detection_ran_on() {
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 20.0;
+        }
+        let result = analyze_samples(values);
+        let analysed = result.smoothed_values.as_ref().expect("smoothed");
+        let trend = result
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap();
+        assert_ne!(analysed[trend.index], result.values[trend.index]);
+        for anomaly in &result.anomalies {
+            assert_eq!(anomaly.value, analysed[anomaly.index], "{anomaly:?}");
+        }
+    }
+
+    #[test]
+    fn a_spike_beside_a_step_does_not_hide_it() {
+        // Left in the segment fit, the spike would raise the fit's residual
+        // scatter above a third of the step, and the step would not count.
+        let mut values = gaussian_noise();
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        values[140] += 60.0;
+        assert_eq!(trend_indices(&analyze_samples(values)), [150]);
+    }
+
+    #[test]
+    fn a_spike_cluster_before_a_step_does_not_hide_it() {
+        // Six spikes in one segment: a fit that left out at most M/5 samples,
+        // or started from least squares, kept some of them, and their
+        // residuals raised the scatter gate above a third of the step.
+        let step = |spikes: bool| {
+            let mut values = gaussian_noise();
+            for value in &mut values[150..] {
+                *value += 10.0;
+            }
+            if spikes {
+                for index in (133..=143).step_by(2) {
+                    values[index] += 40.0;
+                }
+            }
+            trend_indices(&analyze_samples(values))
+        };
+        assert_eq!(step(false), [150]);
+        assert_eq!(step(true), [150]);
+    }
+
+    #[test]
+    fn large_steps_are_placed_at_their_edge() {
+        for (at, size) in [(150, 200.0), (250, 200.0), (150, 20.0), (250, -20.0)] {
+            let mut values = gaussian_noise();
+            for value in &mut values[at..] {
+                *value += size;
+            }
+            assert_eq!(trend_indices(&analyze_samples(values)), [at], "{at} {size}");
+        }
+    }
+
+    #[test]
+    fn a_level_shift_near_a_trend_change_is_dropped() {
+        // A large step up on a falling ramp: the global-mean CUSUM fires a
+        // LevelShift two samples before it, whose own step excess clears K.
+        // It describes the step the TrendChange reports.
+        let mut values = ramp(-0.2, true);
+        for value in &mut values[150..] {
+            *value += 200.0;
+        }
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert_eq!(shifts.len(), 1, "{shifts:?}");
+        assert!(matches!(shifts[0].anomaly_type, AnomalyType::TrendChange));
+        assert_eq!(shifts[0].index, 150);
+    }
+
+    #[test]
+    fn a_staircase_finer_than_m_is_not_a_train_of_steps() {
+        // A load generator's rate: +10% every 10 samples from 10000, with
+        // noise of about 5 (a recorded load ramp had this shape). Every stair
+        // is hundreds of noise units, but two fit in one M-point segment, so
+        // at the segments' resolution it is a ramp.
+        let values: Vec<f64> = gaussian_noise()
+            .iter()
+            .take(240)
+            .enumerate()
+            .map(|(i, v)| 10_000.0 * 1.1_f64.powi(i as i32 / 10) + 5.0 * v)
+            .collect();
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert!(shifts.len() <= 1, "{shifts:?}");
+    }
+
+    #[test]
+    fn a_five_sigma_step_on_a_ramp_is_reported() {
+        let mut values = ramp(0.2, true);
+        for value in &mut values[150..] {
+            *value += 5.0;
+        }
+        let result = analyze_samples(values);
+        let shifts = shift_anomalies(&result);
+        assert_eq!(shifts.len(), 1, "{:?}", result.anomalies);
+        assert!(matches!(shifts[0].anomaly_type, AnomalyType::TrendChange));
+        assert!(shifts[0].index.abs_diff(150) <= 5, "{shifts:?}");
+        assert!(shifts[0].severity_score >= cusum::TREND_MIN_SHIFT_NOISE);
+    }
+
+    #[test]
+    fn a_larger_step_ranks_above_a_smaller_one_without_a_tie() {
+        let mut values = gaussian_noise();
+        for value in &mut values[100..] {
+            *value += 20.0;
+        }
+        for value in &mut values[200..] {
+            *value += 200.0;
+        }
+        let result = analyze_samples(values);
+        let trends: Vec<&Anomaly> = result
+            .anomalies
+            .iter()
+            .filter(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .collect();
+        assert_eq!(trends.len(), 2, "{trends:?}");
+        assert!(trends[0].index.abs_diff(200) <= 5, "{trends:?}");
+        assert!(trends[1].index.abs_diff(100) <= 5, "{trends:?}");
+        assert!(trends[0].severity_score > 5.0 * trends[1].severity_score);
+        // The step ranks above every other anomaly, including the plateau's.
+        assert_eq!(result.anomalies[0].index, trends[0].index);
+    }
+
+    #[test]
+    fn plateau_outliers_do_not_outrank_the_step_that_caused_them() {
+        let mut values = gaussian_noise();
+        for value in &mut values[250..] {
+            *value += 20.0;
+        }
+        let result = analyze_samples(values);
+        let trend = result
+            .anomalies
+            .iter()
+            .find(|a| matches!(a.anomaly_type, AnomalyType::TrendChange))
+            .unwrap();
+        let plateau: Vec<&Anomaly> = result
+            .anomalies
+            .iter()
+            .filter(|a| a.index > trend.index && a.index != trend.index)
+            .collect();
+        // The plateau is less than half the series, so the global-median MAD
+        // still flags it; its scores are measured against the plateau.
+        assert!(!plateau.is_empty(), "{:?}", result.anomalies);
+        assert!(
+            plateau
+                .iter()
+                .all(|a| a.severity_score < trend.severity_score),
+            "{trend:?} {plateau:?}"
+        );
+    }
+
+    #[test]
+    fn anomalies_are_ranked_by_severity_in_shared_cli_and_mcp_output() {
+        // The largest change is last in time: a 6-sigma step, then a
+        // 30-sigma step whose plateau the global-median MAD flags as outliers.
+        let mut values = gaussian_noise();
+        for value in &mut values[80..] {
+            *value += 6.0;
+        }
+        for value in &mut values[250..] {
+            *value += 30.0;
+        }
+        let result = analyze_samples(values);
+        assert!(result.anomalies.len() > 1, "{:?}", result.anomalies);
+        assert!(result
+            .anomalies
+            .windows(2)
+            .all(|a| a[0].severity_score >= a[1].severity_score));
+        // A sort by time would put the 30-sigma step after the 6-sigma one
+        // and fail the check above.
+        assert!(
+            result
+                .anomalies
+                .windows(2)
+                .any(|a| a[0].timestamp > a[1].timestamp),
+            "{:?}",
+            result.anomalies
+        );
+        assert!(
+            result.anomalies[0].index.abs_diff(250) <= 5,
+            "{:?}",
+            result.anomalies
+        );
+        assert!(result
+            .anomalies
+            .iter()
+            .any(|a| matches!(a.anomaly_type, AnomalyType::TrendChange)));
+        assert!(result
+            .anomalies
+            .iter()
+            .any(|a| !matches!(a.anomaly_type, AnomalyType::TrendChange)));
+
+        let text = format_anomaly_detection_result(&result);
+        let displayed: Vec<f64> = text
+            .lines()
+            .filter_map(|line| {
+                line.split("Severity: ")
+                    .nth(1)?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        assert!(displayed.len() > 1, "{text}");
+        assert!(
+            displayed.windows(2).all(|scores| scores[0] >= scores[1]),
+            "{text}"
+        );
+    }
 
     /// A latency series with a level shift halfway, and a +Inf every tenth
     /// point (a quantile past the histogram's highest finite bucket).
