@@ -84,9 +84,69 @@ per-process counterparts, for `cpu_usage` only, off by default
 (`process_attribution` follows `task_attribution` unless set): see
 [cpu_usage](#cpu_usage).
 
+### Kubernetes pods and containers
+
+On a Kubernetes node every pod has a cgroup and every container a cgroup
+below it, and the per-cgroup series above (and `cgroup_cpuset_cpus` and the
+`memory_cgroup` series) also carry the pod's and the container's names. The
+cgroup path gives the ids, in both of the kubelet's layouts: the systemd
+cgroup driver's
+(`/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice/cri-containerd-<id>.scope`,
+with `crio-` for CRI-O and `docker-` for cri-dockerd), and the cgroupfs
+driver's (`/kubepods/burstable/pod<uid>/<id>`), including crun's `container`
+child of a CRI-O scope. The names come from the
+kubelet's log directories, which it keeps for every runtime:
+`/var/log/containers/<pod>_<namespace>_<container>-<container id>.log` and
+`/var/log/pods/<namespace>_<pod>_<pod uid>/`. No runtime socket and no
+API credentials are needed.
+
+| label | on | value |
+|---|---|---|
+| `qos` | pod and container cgroups | `guaranteed`, `burstable` or `besteffort`, from the cgroup's place in the tree |
+| `pod_uid` | pod and container cgroups | the pod's UID as the API spells it (`-` separated; a static pod's is 32 hex digits, and its mirror pod in the API has another) |
+| `container_id` | container cgroups | the runtime's 64-digit container id |
+| `namespace`, `pod` | pod and container cgroups, once the pod's log directory exists | the pod's namespace and name |
+| `container` | container cgroups, once the container's log link exists | the container's name |
+
+The BPF samplers see the last three components of a cgroup's path, each cut
+to 63 bytes, which leaves 48 of a containerd id's 64 digits. Until a
+container's log link exists its `container_id` is the part of the id the
+path holds; once it does, it is the full id from the link.
+
+The kubelet links a container's log after the container's cgroup exists, so
+a new container is labelled with its ids first and with its names within
+about a second, when the link appears. The labels change then, and the
+cgroup's series before and after are two series (two `__uid__`s; two label
+sets for `memory_cgroup`, which has no `__uid__`), the first a second or so
+long. A pod's sandbox (pause) container has a cgroup and no
+log: its series carry the pod's names and its `container_id`, and no
+`container`. A cgroup's names are never taken back: when the kubelet
+removes a deleted pod's logs, its series keep the names they had. A pod deleted and created again under the same name has a new
+UID and new container ids, so its series are new series; select by `pod` and
+`container` to follow a workload across recreations. The per-task and per-process
+series of `cpu_usage` keep their `cgroup` label as it is.
+
+The log directories are read only when a cgroup's names are missing, and
+only when a directory's mtime has moved (or moved within a second of the
+last read); the mtimes are checked at most once a second. On a k3s node (c7i.xlarge, Debian 13) running seven pods, a read took 44 to 1229 us (p50 72 us, 13 reads in
+three minutes, all around pods being created and deleted); in between, with a
+sandbox pending, each BPF refresh makes one lock attempt and the mtime check
+makes two `stat` calls a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
+elsewhere, or a runtime that does not use the kubelet's log layout, leaves
+the names out and the ids in. Naming those containers would need the CRI API
+over the runtime's socket, which Rezolus does not read.
+
+Running as a DaemonSet, the agent needs the host's cgroup tree and log
+directories at the same paths, read-only: hostPath mounts of
+`/sys/fs/cgroup`, `/var/log/pods` and `/var/log/containers`. The links in
+`/var/log/containers` point into `/var/log/pods`, but only their names are
+read, so the targets need not resolve. Run with `hostPID: true` and the
+capabilities the BPF samplers need, as on the host.
+
 ## Table of Contents
 
 - [Per-cgroup and per-task series](#per-cgroup-and-per-task-series)
+  - [Kubernetes pods and containers](#kubernetes-pods-and-containers)
 - [Block I/O](#block-io)
   - [blockio](#blockio)
 - [CPU](#cpu)

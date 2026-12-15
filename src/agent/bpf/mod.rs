@@ -1696,9 +1696,11 @@ where
         );
 
         // Written through `SlotIdentity`, which mints a new `__uid__` when the
-        // name changes, so a renamed cgroup is a new series.
+        // labels change, so a renamed cgroup is a new series. A Kubernetes
+        // pod's or container's cgroup also gets its names (`kubernetes`).
         if !path.is_empty() {
-            identity.assign(
+            crate::agent::kubernetes::assign(
+                identity,
                 cgroup_info.id() as usize,
                 [("name".to_string(), path)].into_iter().collect(),
             );
