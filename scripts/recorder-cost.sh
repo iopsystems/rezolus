@@ -32,7 +32,9 @@
 # timestamped file, so it reports 0 there. The script first prints the
 # version the agent at $AGENT reports on /status.
 #
-# SUMMARY lines count only runs that exited 0, and name how many did not.
+# SUMMARY lines count only runs that exited 0 and were polled at least once,
+# and name how many did not (exit=nopoll for one that exited before its
+# first poll).
 # OUTDIR must not already hold a results.txt, so one summary never mixes
 # runs of two invocations.
 #
@@ -140,6 +142,9 @@ EOF
     start=$(date +%s.%N)
     /usr/bin/time -f '%e %U %S %M' -o "$dir/rusage" "${cmd[@]}" >"$dir/log" 2>&1 &
     local tpid=$!
+    # Stop the child if this script is stopped mid-run: hindsight runs until
+    # SIGINT, whatever its lookback.
+    trap "pkill -INT -P $tpid; exit 130" INT TERM
     local pid
     pid=$(child_of "$tpid") || {
         echo "no child process for $arm round $round" >&2
@@ -165,6 +170,9 @@ EOF
     done
     wait "$tpid"
     local rc=$?
+    trap - INT TERM
+    # A process that exited before its first poll has no /proc figures.
+    [ "$rc" = 0 ] && [ -z "$ticks" ] && rc=nopoll
     end=$(date +%s.%N)
 
     local ut=0 st=0
@@ -191,7 +199,7 @@ for round in $(seq 1 "$runs"); do
     done
 done
 
-# Per arm: median and range of cpu_s and vmhwm_kib over its runs.
+# Per arm: median and range of each figure over its runs.
 summarize() {
     local key=$1
     awk -v tool="$tool" -v key="$key" '
@@ -220,5 +228,6 @@ summarize() {
             }'
 }
 summarize cpu_s
+summarize rusage_cpu_s
 summarize vmhwm_kib
 summarize rusage_maxrss_kib

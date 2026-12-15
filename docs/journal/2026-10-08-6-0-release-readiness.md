@@ -61,7 +61,7 @@ The last row is decision 20's, added on 2026-12-15 (UTC).
 | dendro's single-file container adopted or rejected (decision 18) | Open, decided; implementation pending | Adopted by decision 19 (2026-12-02): 6.0.0 ships on dendro format v6. Not yet specified, built or measured; the order is in decision 19 |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
 | dendro storage audit finding 2 removed or fixed | Open; removed for v6 archives once v6 ships | Decision 19 adopts the container that removes it. See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
-| `record` and `hindsight` pass metriken-recorder GO check 6 (decision 20) | Open; `hindsight` fails | Added 2026-12-15 (UTC), measured at 6.0.0-alpha.209 against 6.0.0-alpha.48: `hindsight` CPU +185% and VmHWM +8.3%, ranges disjoint; `record` CPU +13.6% with ranges touching at one value, VmHWM +3.8%. See the check-6 item under "Confidence items outside the GO criteria" |
+| `record` and `hindsight` pass metriken-recorder GO check 6 (decision 20) | Open; `hindsight` fails; `record` passes by the polled figure only | Added 2026-12-15 (UTC), measured at 6.0.0-alpha.209 against 6.0.0-alpha.48: `hindsight` CPU +185% and VmHWM +8.3%, ranges disjoint; `record` polled CPU +13.6% with ranges touching at one value, but CPU from wait4, which includes the finalize, +9.8% with ranges disjoint; VmHWM +3.8%. Whether `record` passes is for the owner to decide. See the check-6 item under "Confidence items outside the GO criteria" |
 
 ### CI
 
@@ -221,16 +221,25 @@ lets the repository admin role bypass it.
   | tool | metric | 6.0.0-alpha.48 | 6.0.0-alpha.209 | change | check 6 |
   |---|---|---|---|---|---|
   | `record` | CPU s | 0.88 [0.87, 0.98] | 1.00 [0.98, 1.00] | +13.6% | passes by the letter: the ranges touch at 0.98 |
+  | `record` | CPU s, wait4 | 1.02 [1.00, 1.10] | 1.12 [1.11, 1.14] | +9.8% | fails, ranges disjoint |
   | `record` | VmHWM KiB | 70184 [67264, 70688] | 72884 [70956, 73532] | +3.8% | passes |
   | `hindsight` | CPU s | 3.19 [3.12, 3.24] | 9.09 [9.05, 9.18] | +185% | fails, ranges disjoint |
+  | `hindsight` | CPU s, wait4 | 3.31 [3.24, 3.35] | 9.24 [9.21, 9.34] | +179% | fails, ranges disjoint |
   | `hindsight` | VmHWM KiB | 67412 [67104, 67548] | 72988 [72896, 73272] | +8.3% | fails, ranges disjoint |
 
   - The `record` A/A CPU ranges were 0.99–1.02 and 1.00–1.04 s, both with
     median 1.01. So the floor resolves a 5% change.
-  - The `record` CPU result passes only because one value is shared. Its
-    median is 13.6% worse, and a re-run could fail it.
-  - The first attempt, which read the 5.28.0 agent on 4241, showed similar
-    CPU gaps (`record` +16%, `hindsight` 2.5x).
+  - The `record` CPU result passes only because one value is shared: base
+    round 1, 0.98 s, against the current build's lowest, 0.98 s. Its
+    median is 13.6% worse. The polled figure is the one check 6 names, but
+    the last poll can come up to a second before exit and so misses the
+    finalize. The CPU wait4 reports for the same runs (GNU time,
+    `rusage_cpu_s`) includes it, and by that figure `record` fails: +9.8%,
+    1.02 s [1.00, 1.10] against 1.12 s [1.11, 1.14]. Whether `record`
+    passes check 6 is for the owner to decide.
+  - The first attempt, which read the 5.28.0 agent on 4241, failed `record`
+    by the polled figure as well: 0.94 s [0.93, 0.99] against 1.09 s
+    [1.06, 1.11], +16% with disjoint ranges; `hindsight` was 2.5x.
   - `record`'s archive is about 56% larger (median 2.90 MB against 1.86 MB), and
     the `hindsight` buffer about 28% larger (15.7 MB against 12.2 MB).
   - `VmHWM` is polled once a second and misses `hindsight`'s peak during
@@ -240,14 +249,18 @@ lets the repository admin role bypass it.
     is the same.
   - The measurement used the harness before these were added: it now
     checks for bc, curl and pgrep, refuses a reused OUTDIR, leaves failed
-    runs out of `SUMMARY`, prints the agent's `/status` version and also
-    summarizes `rusage_maxrss_kib`. The measuring code is unchanged, and every run
-    here exited 0.
+    runs out of `SUMMARY`, prints the agent's `/status` version, also
+    summarizes `rusage_cpu_s` and `rusage_maxrss_kib`, marks a run that
+    exited before its first poll as failed (`exit=nopoll`), and stops the
+    child when it is itself stopped. The measuring code is unchanged, and
+    every run here exited 0 and was polled.
 
   The cause of the `hindsight` regression is not known. Read from the code,
   not profiled, the suspects are:
   - the per-tick retention work in metriken-recorder (`retain`), although
-    the lookback exceeded the run, so nothing was evicted;
+    the lookback exceeded the run, so nothing was evicted. The baseline's
+    hindsight also sealed and evicted every interval (`buffer.maintain()`),
+    so if this is the cause, it is the cost of each tick that differs;
   - the dendro v5 write path, which decision 19's v6 replaces.
 
 ## Where 6.0 stands
