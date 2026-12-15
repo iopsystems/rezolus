@@ -79,7 +79,7 @@ if [ -e "$outdir/results.txt" ]; then
 fi
 mkdir -p "$outdir"
 
-version=$(curl -sf "$AGENT/status" | grep -o '"version":"[^"]*"')
+version=$(curl -sf --max-time 5 "$AGENT/status" | grep -o '"version":"[^"]*"')
 echo "AGENT $AGENT ${version:-no /status answer}"
 
 # utime+stime in clock ticks, from fields 14 and 15 of /proc/<pid>/stat.
@@ -144,6 +144,7 @@ EOF
     pid=$(child_of "$tpid") || {
         echo "no child process for $arm round $round" >&2
         wait "$tpid"
+        echo "RESULT tool=$tool arm=$arm round=$round exit=nochild" | tee -a "$outdir/results.txt"
         return 1
     }
 

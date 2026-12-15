@@ -21,7 +21,7 @@ RPM upgrade fix joined the release. On 2026-12-01 (decision 18) tagging was
 held until dendro's single-file container is settled, and on 2026-12-02
 (decision 19) the container was adopted: 6.0.0 ships on dendro format v6. On
 2026-12-14 (decision 20) metriken-recorder's GO check 6 was made to block
-6.0.0; measured on 2026-12-15, `hindsight` fails it. The parent issue is #1224, closed.
+6.0.0; measured on 2026-12-15 (UTC), `hindsight` fails it. The parent issue is #1224, closed.
 
 Related entries in other repositories, opened the same day:
 
@@ -61,7 +61,7 @@ The last row is decision 20's, added on 2026-12-15 (UTC).
 | dendro's single-file container adopted or rejected (decision 18) | Open, decided; implementation pending | Adopted by decision 19 (2026-12-02): 6.0.0 ships on dendro format v6. Not yet specified, built or measured; the order is in decision 19 |
 | A full `cargo-build` run passes at the commit to be tagged (decision 18) | Open | See "CI" below |
 | dendro storage audit finding 2 removed or fixed | Open; removed for v6 archives once v6 ships | Decision 19 adopts the container that removes it. See "dendro storage audit findings 1 and 2"; finding 1's rezolus triggers are fixed (added 2026-12-02 at 6.0.0-alpha.181) |
-| `record` and `hindsight` pass metriken-recorder GO check 6 (decision 20) | Open; `hindsight` fails | Added 2026-12-15, measured at 6.0.0-alpha.209 against 6.0.0-alpha.48: `hindsight` CPU +185% and VmHWM +8.3%, ranges disjoint; `record` CPU +13.6% with ranges touching at one value, VmHWM +3.8%. See the check-6 item under "Confidence items outside the GO criteria" |
+| `record` and `hindsight` pass metriken-recorder GO check 6 (decision 20) | Open; `hindsight` fails | Added 2026-12-15 (UTC), measured at 6.0.0-alpha.209 against 6.0.0-alpha.48: `hindsight` CPU +185% and VmHWM +8.3%, ranges disjoint; `record` CPU +13.6% with ranges touching at one value, VmHWM +3.8%. See the check-6 item under "Confidence items outside the GO criteria" |
 
 ### CI
 
@@ -238,10 +238,10 @@ lets the repository admin role bypass it.
     higher for both builds: median 76872 KiB [72676, 85408] against
     85764 KiB [85472, 86340], +11.6% with disjoint ranges, so the verdict
     is the same.
-  - The measurement used the harness before four checks were added: it
-    now refuses a reused OUTDIR, leaves failed runs out of `SUMMARY`,
-    prints the agent's `/status` version and summarizes
-    `rusage_maxrss_kib`. The measuring code is unchanged, and every run
+  - The measurement used the harness before these were added: it now
+    checks for bc, curl and pgrep, refuses a reused OUTDIR, leaves failed
+    runs out of `SUMMARY`, prints the agent's `/status` version and also
+    summarizes `rusage_maxrss_kib`. The measuring code is unchanged, and every run
     here exited 0.
 
   The cause of the `hindsight` regression is not known. Read from the code,
@@ -594,7 +594,7 @@ Main was at fe47b669 (`6.0.0-alpha.124`); the latest release was v5.29.2.
     a build fails when a median is more than 5% worse and the ranges do not
     overlap. It is measured with `scripts/recorder-cost.sh`. Decisions 10 and
     11 named neither check 6 nor its harness. The first measurement
-    (2026-12-15) fails `hindsight` on CPU and on peak RSS. It is recorded
+    (2026-12-15 UTC) fails `hindsight` on CPU and on peak RSS. It is recorded
     under "Confidence items outside the GO criteria", where check 6 was
     listed before this decision.
 
@@ -956,7 +956,7 @@ reader.
   chooses removal by v6.
 - `record` and `hindsight` pass metriken-recorder GO check 6 against
   38122d4e, measured with `scripts/recorder-cost.sh` (decision 20). Open:
-  `hindsight` failed on CPU and peak RSS on 2026-12-15.
+  `hindsight` failed on CPU and peak RSS on 2026-12-15 (UTC).
 
 ## dendro storage audit findings 1 and 2 (2026-12-02)
 
