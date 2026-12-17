@@ -2609,9 +2609,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-recorder"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4001fe7caa6beb7a64943112a9d400f74379aa79ba6be0bd2ae02993f70b0a39"
+checksum = "53800ec9da565161c8edcc68d1569023e0b98234a231a8e4d0d2149975231867"
 dependencies = [
  "async-trait",
  "dendro",
@@ -2631,9 +2631,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-storage"
-version = "0.15.1"
+version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4ead70f7a1325c51174261681ada6792b95407062bb78b1be3236f94d486815"
+checksum = "053d868b485172526badb15be53403663055ff9c9dfa77ac123ff093d7356ff0"
 dependencies = [
  "arrow",
  "bytes",
@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.212"
+version = "6.0.0-alpha.213"
 dependencies = [
  "allan",
  "anyhow",

@@ -22,7 +22,8 @@ pub fn command() -> Command {
              buffer to a `.dendro` file — effectively recording the minutes *before* the trigger,\n\
              at a resolution finer than your normal observability stack keeps.\n\n\
              The buffer is an ordinary `.dendro` recording with retention: everything older than\n\
-             the lookback is evicted every tick, so the file stays bounded. It is readable\n\
+             the lookback is evicted each time the lookback's start has moved a sixtieth of the\n\
+             lookback (every 15 s for 15m), so the file stays bounded. It is readable\n\
              while it is being written — `rezolus view`, the MCP tools and\n\
              `rezolus recording metadata` all open it live — and a snapshot is a consistent\n\
              point-in-time copy taken without pausing the recording.\n\n\
@@ -227,7 +228,10 @@ pub fn run(config: Config) {
     recorder_cfg.timeout = timeout;
     recorder_cfg.wire_names = crate::recorder::stream::ACCEPTED_WIRE_NAMES.to_vec();
     // The buffer is a recording with retention: everything older than the
-    // lookback is evicted each tick, measured back from the newest row.
+    // lookback, measured back from the newest row, is evicted. The recorder
+    // runs a retention pass once the cutoff has moved a sixtieth of the
+    // lookback; a pass costs the writer about the same whether or not it
+    // drops anything.
     recorder_cfg.retain = Some(lookback);
     // A dump copies the buffer while it records. The agent's frame for an
     // interval arrives just after the recorder's aligned tick, so committed

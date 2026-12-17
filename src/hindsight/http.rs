@@ -118,7 +118,10 @@ pub struct StatusResponse {
     /// buffer is full, and further because retention drops whole segments
     /// rather than rewriting them: up to two lookbacks plus one interval
     /// when the lookback is shorter than the seal policy's `max_age`, and up
-    /// to the lookback plus `max_age` otherwise.
+    /// to the lookback plus `max_age` otherwise. Retention runs once the
+    /// cutoff has moved a sixtieth of the lookback, and sealing and dropping
+    /// can each lag one such step, so up to two sixtieths of the lookback
+    /// more may be kept on top of that.
     pub oldest_timestamp: Option<u64>,
     pub newest_timestamp: Option<u64>,
     pub retained_secs: Option<u64>,
