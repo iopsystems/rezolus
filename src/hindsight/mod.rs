@@ -229,9 +229,9 @@ pub fn run(config: Config) {
     recorder_cfg.wire_names = crate::recorder::stream::ACCEPTED_WIRE_NAMES.to_vec();
     // The buffer is a recording with retention: everything older than the
     // lookback, measured back from the newest row, is evicted. The recorder
-    // (0.17.1) runs a retention pass once the cutoff has moved a sixtieth of
-    // the lookback, not every tick: a pass costs the same whatever it drops,
-    // and one per tick made hindsight several times the CPU of 6.0.0-alpha.48.
+    // runs a retention pass once the cutoff has moved a sixtieth of the
+    // lookback; a pass costs the writer about the same whether or not it
+    // drops anything.
     recorder_cfg.retain = Some(lookback);
     // A dump copies the buffer while it records. The agent's frame for an
     // interval arrives just after the recorder's aligned tick, so committed

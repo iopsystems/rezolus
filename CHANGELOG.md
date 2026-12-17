@@ -418,12 +418,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
-- **hindsight uses less CPU.** From 6.0.0-alpha.52, hindsight ran a
-  retention pass on every tick, and a pass costs about the same whatever it
-  drops: on a 2-vCPU host recording a 1 s agent with a 600 s lookback, it
-  used 2.85 times the CPU of 6.0.0-alpha.48. It now runs one once the
-  lookback's start has moved a sixtieth of the lookback (every 15 s for the
-  default 15m), and uses 70% less CPU than 6.0.0-alpha.48; the buffer may
+- **hindsight uses less CPU.** hindsight runs a retention pass on every
+  tick, and in the 6.0 alphas a pass cost about 2.8 times what it did at
+  6.0.0-alpha.48, whatever it dropped: on a 2-vCPU host recording a 1 s
+  agent with a 600 s lookback, 6.0.0-alpha.209 used 2.8 times the CPU of
+  6.0.0-alpha.48 (measured at alpha.209; the tagged prereleases
+  6.0.0-alpha.179 and alpha.201 have the same retention path). It now runs
+  a pass once the lookback's start has moved a sixtieth of the lookback
+  (every 15 s for the default 15m), and uses 70% less CPU than
+  6.0.0-alpha.48; the buffer may
   hold up to two sixtieths of the lookback more than before. The agent's
   section template (sent from 6.0.0-alpha.62) was stored three times in
   each recording's metadata, by hindsight and by `record`; the copy kept as

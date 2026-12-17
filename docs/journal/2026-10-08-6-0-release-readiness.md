@@ -266,10 +266,10 @@ lets the repository admin role bypass it.
   - `hindsight` CPU: metriken-recorder ran a retention pass on every tick,
     and dendro 0.8.3's pass (`ArchiveMut::evict_streams`: per-stream bounds
     upserts and statements prepared anew, then `refresh_newest`) costs about
-    2.9 times dendro 0.4.0's, whether or not anything is old enough to drop.
+    2.7 times dendro 0.4.0's (writer on-CPU 10.63 s against 3.95 s), whether or not anything is old enough to drop.
     The dendro writer thread was 10.6 s of the current build's on-CPU time
     against 3.95 s for base. metriken-recorder 0.17.1 (iopsystems/metriken
-    #482) runs a pass once the cutoff has moved a sixtieth of the window, so
+    #481, released in #482) runs a pass once the cutoff has moved a sixtieth of the window, so
     a buffer may keep up to two sixtieths of the window more.
   - Peak RSS of both tools: the agent's 170 KB section template is stored
     three times in each source's metadata (the identity layers' entries and
@@ -304,7 +304,8 @@ lets the repository admin role bypass it.
   `scripts/recorder-cost.sh` (300 passes, 5 alternating runs per arm, an
   A/A pair of the new build after the A/B), one c7i.large per tool, both
   arms reading a 6.0.0-alpha.213 agent on the same host. On v5 the arm is
-  c2369b03 (6.0.0-alpha.213: metriken-recorder 0.17.1, metriken-storage
+  c2369b03 (a commit on this change's branch, squashed when it merged;
+  6.0.0-alpha.213: metriken-recorder 0.17.1, metriken-storage
   0.15.2, dendro 0.8.3). On v6 it is c2369b03 built through a local,
   uncommitted `[patch]` against the v6 metriken port merged with those
   releases and dendro v0.9.0-alpha.3 (decision 24; the patch and the build

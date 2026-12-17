@@ -4,9 +4,9 @@ Opened 2026-12-15, updated 2026-12-17. Status: open. On the releases,
 `hindsight` passes check 6 on v6 and fails it on v5 (VmHWM), and `record`
 on v6 passes by the letter but is about 11% worse paired by round. `hindsight` CPU:
 retention on every tick, fixed in metriken-recorder 0.17.1 (iopsystems/metriken
-#482). Peak RSS of both tools: the agent's section template stored three
+#481, released in #482). Peak RSS of both tools: the agent's section template stored three
 times in each source's metadata; metriken-storage 0.15.2 (iopsystems/metriken
-#483) drops the identity layers' fold cache, one of the three. Both are taken
+#483, released in #484) drops the identity layers' fold cache, one of the three. Both are taken
 at 6.0.0-alpha.213. `record` CPU: spread over dendro's per-tick commit and
 the per-frame path; judged on dendro v6 (decision 23 of the readiness
 entry). The 2026-12-17 re-runs are under "Check 6 on the releases".
@@ -58,10 +58,11 @@ Measured (one 300 s run per arm, per-thread on-CPU time from
 
 The other threads were 0.5 to 0.6 s in each arm, so cur's 6.7 s over base is
 the writer thread. The baseline's hindsight was eviction-bound too; dendro
-0.8.3 made each pass about 2.9 times as expensive.
+0.8.3 made each pass about 2.7 times as expensive (writer on-CPU 10.63 s
+against 3.95 s).
 
-The fix, released in metriken-recorder 0.17.1 (iopsystems/metriken #482,
-714084d): the recorder runs a retention pass for a source once the cutoff
+The fix, released in metriken-recorder 0.17.1 (iopsystems/metriken #481,
+released in #482, 714084d): the recorder runs a retention pass for a source once the cutoff
 has moved a sixtieth of `retain` since the last pass. The first pass waits
 until the cutoff is past the oldest stamp staged, the step restarts when a
 stamp falls below the last cutoff, and the retention state resets when the
@@ -169,7 +170,8 @@ step if the gap is to be closed rather than accepted.
 
 ## Check 6 on the releases (2026-12-17)
 
-rezolus c2369b03 (6.0.0-alpha.213: metriken-recorder 0.17.1,
+rezolus c2369b03 (a commit on this change's branch, squashed when it
+merged; the build is 6.0.0-alpha.213: metriken-recorder 0.17.1,
 metriken-storage 0.15.2, dendro 0.8.3) against 38122d4e (6.0.0-alpha.48),
 `scripts/recorder-cost.sh` with 300 passes, 5 alternating runs per arm and
 an A/A pair (c2369b03 against itself, 5 runs each) after the A/B. Each tool
