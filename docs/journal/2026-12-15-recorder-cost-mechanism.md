@@ -11,8 +11,9 @@ at 6.0.0-alpha.213. `record` CPU: spread over dendro's per-tick commit and
 the per-frame path; judged on dendro v6 (decision 23 of the readiness
 entry). The 2026-12-17 re-runs are under "Check 6 on the releases".
 
-metriken-recorder's GO check 6 failed for `hindsight` (CPU 2.85x polled, 2.79x by wait4; VmHWM
-+8.3%) and for `record` (CPU from wait4 +9.8%), against 38122d4e
+metriken-recorder's GO check 6 failed for `hindsight` (CPU 2.85x polled,
+2.79x by wait4; VmHWM +8.3%) and for `record` (CPU from wait4 +9.8%),
+against 38122d4e
 (6.0.0-alpha.48: dendro 0.4.0, metriken-storage 0.2.1, no metriken-recorder);
 see the check-6 item in `2026-10-08-6-0-release-readiness.md`. This entry
 names the mechanism of each and records the fix and what is left.
@@ -170,8 +171,8 @@ step if the gap is to be closed rather than accepted.
 
 ## Check 6 on the releases (2026-12-17)
 
-rezolus c2369b03 (a commit on the branch of the PR that added this section, squashed when it
-merged; the build is 6.0.0-alpha.213: metriken-recorder 0.17.1,
+rezolus c2369b03 (a commit on the branch of the PR that took the version to
+6.0.0-alpha.213, squashed when it merged; metriken-recorder 0.17.1,
 metriken-storage 0.15.2, dendro 0.8.3) against 38122d4e (6.0.0-alpha.48),
 `scripts/recorder-cost.sh` with 300 passes, 5 alternating runs per arm and
 an A/A pair (c2369b03 against itself, 5 runs each) after the A/B. Each tool
