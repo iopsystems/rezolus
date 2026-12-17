@@ -266,11 +266,11 @@ lets the repository admin role bypass it.
   - `hindsight` CPU: metriken-recorder ran a retention pass on every tick,
     and dendro 0.8.3's pass (`ArchiveMut::evict_streams`: per-stream bounds
     upserts and statements prepared anew, then `refresh_newest`) costs about
-    2.7 times dendro 0.4.0's (writer on-CPU 10.63 s against 3.95 s), whether or not anything is old enough to drop.
-    The dendro writer thread was 10.6 s of the current build's on-CPU time
-    against 3.95 s for base. metriken-recorder 0.17.1 (iopsystems/metriken
-    #481, released in #482) runs a pass once the cutoff has moved a sixtieth of the window, so
-    a buffer may keep up to two sixtieths of the window more.
+    2.7 times dendro 0.4.0's (writer on-CPU 10.63 s against 3.95 s), whether
+    or not anything is old enough to drop. metriken-recorder 0.17.1
+    (iopsystems/metriken #481, released in #482) runs a pass once the cutoff
+    has moved a sixtieth of the window, so a buffer may keep up to two
+    sixtieths of the window more.
   - Peak RSS of both tools: the agent's 170 KB section template is stored
     three times in each source's metadata (the identity layers' entries and
     fold cache, and the merged key), about 800 KB against 70 KB at

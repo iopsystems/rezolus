@@ -11,7 +11,7 @@ at 6.0.0-alpha.213. `record` CPU: spread over dendro's per-tick commit and
 the per-frame path; judged on dendro v6 (decision 23 of the readiness
 entry). The 2026-12-17 re-runs are under "Check 6 on the releases".
 
-metriken-recorder's GO check 6 failed for `hindsight` (CPU 2.85x, VmHWM
+metriken-recorder's GO check 6 failed for `hindsight` (CPU 2.85x polled, 2.79x by wait4; VmHWM
 +8.3%) and for `record` (CPU from wait4 +9.8%), against 38122d4e
 (6.0.0-alpha.48: dendro 0.4.0, metriken-storage 0.2.1, no metriken-recorder);
 see the check-6 item in `2026-10-08-6-0-release-readiness.md`. This entry
