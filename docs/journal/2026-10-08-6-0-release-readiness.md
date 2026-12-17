@@ -304,7 +304,7 @@ lets the repository admin role bypass it.
   `scripts/recorder-cost.sh` (300 passes, 5 alternating runs per arm, an
   A/A pair of the new build after the A/B), one c7i.large per tool, both
   arms reading a 6.0.0-alpha.213 agent on the same host. On v5 the arm is
-  c2369b03 (a commit on this change's branch, squashed when it merged;
+  c2369b03 (a commit on the branch of the PR that added this item, squashed when it merged;
   6.0.0-alpha.213: metriken-recorder 0.17.1, metriken-storage
   0.15.2, dendro 0.8.3). On v6 it is c2369b03 built through a local,
   uncommitted `[patch]` against the v6 metriken port merged with those

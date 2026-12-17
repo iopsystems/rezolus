@@ -170,7 +170,7 @@ step if the gap is to be closed rather than accepted.
 
 ## Check 6 on the releases (2026-12-17)
 
-rezolus c2369b03 (a commit on this change's branch, squashed when it
+rezolus c2369b03 (a commit on the branch of the PR that added this section, squashed when it
 merged; the build is 6.0.0-alpha.213: metriken-recorder 0.17.1,
 metriken-storage 0.15.2, dendro 0.8.3) against 38122d4e (6.0.0-alpha.48),
 `scripts/recorder-cost.sh` with 300 passes, 5 alternating runs per arm and
