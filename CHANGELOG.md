@@ -418,6 +418,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **hindsight uses less CPU and memory.** From 6.0.0-alpha.52, hindsight ran
+  a retention pass on every tick, and a pass costs about the same whatever it
+  drops: on a 2-vCPU host recording a 1 s agent with a 600 s lookback, it
+  used 2.85 times the CPU of 6.0.0-alpha.48. It now runs one once the
+  lookback's start has moved a sixtieth of the lookback (every 15 s for the
+  default 15m), so the buffer may hold up to two sixtieths of the lookback
+  more than before. The agent's section template (sent from 6.0.0-alpha.62)
+  was stored three times in each recording's metadata, by hindsight and by
+  `record`; the copy kept as a cache of the identity layers is no longer
+  stored, which shrinks a recording's source metadata by about a third
+  (584 KB to 379 KB with a 174 KB template). metriken-recorder
+  0.17.1, metriken-storage 0.15.2.
 - **`rezolus mcp detect-anomalies` no longer reports a train of
   TrendChanges on noise and ramps, and lists anomalies by severity.** 5.x and
   the 6.0 alphas reported a TrendChange wherever a CUSUM crossed, a few

@@ -17,8 +17,9 @@
 interval = "1s"
 
 # Specify the lookback period: how far back the rolling buffer reaches.
-# Everything older than this is evicted every tick, which is what keeps the
-# buffer file bounded.
+# Everything older than this is evicted, which is what keeps the buffer file
+# bounded. Eviction runs each time the lookback's start has moved a sixtieth
+# of the lookback (every 15s for 15m), so a little more than this is kept.
 duration = "15m"
 
 # Specify the address of the Rezolus Agent. Hindsight subscribes to its
