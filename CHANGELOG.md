@@ -437,10 +437,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   per-task or per-cgroup table had seen, about 120 to 140 bytes each, after
   the lookback had dropped its rows. On a host where about 160 new entries a
   second appeared, each hindsight process grew by 90 to 100 MB an hour. The
-  tagged prereleases 6.0.0-alpha.179 and alpha.201 have this growth; so,
-  from reading the code but not measured, does 5.23.0 through 5.33.2's
-  hindsight with an `output` ending in `.dendro`, which this release does
-  not change. The writer now forgets a task or cgroup that has had no row
+  tagged prereleases 6.0.0-alpha.179 and alpha.201 have this growth.
+  Reading the code, 5.23.0 through 5.33.2 have the same growth when
+  hindsight's `output` ends in `.dendro`; this was not measured, and this
+  release does not change 5.x. The writer now forgets a task or cgroup that has had no row
   within the lookback. One that comes back after that is numbered afresh,
   so while its earlier rows are still in the buffer a query shows them and
   its new rows as two series with the same visible labels. `record` writes
