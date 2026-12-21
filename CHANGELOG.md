@@ -432,6 +432,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   hindsight and by `record`; the copy kept as a cache of the identity
   layers is no longer stored, which shrinks a recording's source metadata
   by about a third (584 KB to 379 KB with a 174 KB template). metriken-recorder 0.17.1, metriken-storage 0.15.2.
+- **hindsight's memory no longer grows while tasks and cgroups come and
+  go.** The buffer's writer kept every task, cgroup and other per-occupant
+  series it had seen, including those whose rows the lookback had already
+  dropped, at about 120 to 140 bytes each. On a host where about 160 new
+  per-task and per-cgroup series a second appeared, each hindsight process grew by 90 to
+  100 MB an hour. The tagged prereleases 6.0.0-alpha.179 and alpha.201 have
+  this growth. The writer now forgets an occupant once the lookback has
+  dropped all its rows. `record` keeps every row it writes and is
+  unchanged. metriken-storage 0.15.3.
 - **`rezolus mcp detect-anomalies` no longer reports a train of
   TrendChanges on noise and ramps, and lists anomalies by severity.** 5.x and
   the 6.0 alphas reported a TrendChange wherever a CUSUM crossed, a few
