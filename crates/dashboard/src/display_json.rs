@@ -534,6 +534,25 @@ mod tests {
         check_buckets(1771371481, 19, 7, &samples).unwrap();
     }
 
+    /// The shape of a second CI failure (run 50904639537): start
+    /// 1727956772, step 12 s, budget 1, samples starting `(2, 0.0), (1,
+    /// 0.0)`. The span is 21636 s, so the one bucket is 43200 s wide and the
+    /// reducer's tolerance is 4.32 s. The first point, at 1727956796, is 4 s
+    /// before the boundary at 1727956800 = 39999 * 43200, so the reducer puts
+    /// it in the bucket starting there, which `floor(t / width)` does not:
+    /// 47 of the 48 finite points were found.
+    #[test]
+    fn the_first_point_just_before_the_only_buckets_edge_is_in_it() {
+        let samples: Vec<(u64, f64)> = [(2, 0.0), (1, 0.0)]
+            .into_iter()
+            .chain(std::iter::repeat_n((9, 0.0), 46))
+            .chain(std::iter::repeat_n((9, f64::NAN), 154))
+            .collect();
+        let (t, width) = (1727956796.0, 43200.0);
+        assert_eq!(reducer_bucket(t, width), (t / width).floor() as i64 + 1);
+        check_buckets(1727956772, 12, 1, &samples).unwrap();
+    }
+
     proptest! {
         #[test]
         fn bucket_extrema_bracket_every_raw_point(
