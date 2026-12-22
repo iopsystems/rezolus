@@ -2631,9 +2631,9 @@ dependencies = [
 
 [[package]]
 name = "metriken-storage"
-version = "0.15.2"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053d868b485172526badb15be53403663055ff9c9dfa77ac123ff093d7356ff0"
+checksum = "d6aec6d9195050be3ada01c1b5fdbc927d9437547f1aed4765ee6b9af195544e"
 dependencies = [
  "arrow",
  "bytes",
@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.213"
+version = "6.0.0-alpha.214"
 dependencies = [
  "allan",
  "anyhow",
