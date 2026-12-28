@@ -399,13 +399,14 @@ mod tests {
     /// Points at `start` plus the running sum of `gap * step`, encoded over
     /// `[start, last point]`: every finite point lies within the min and max
     /// of the bucket the reducer puts it in, every bucket holds a point, and
-    /// every non-finite point is counted in nonfinite_points instead.
+    /// every non-finite point is counted in nonfinite_points instead. Returns
+    /// the reported `bucket_width`.
     fn check_buckets(
         start: u64,
         step: u64,
         budget: usize,
         samples: &[(u64, f64)],
-    ) -> Result<(), TestCaseError> {
+    ) -> Result<f64, TestCaseError> {
         let mut t = start;
         let values: Vec<_> = samples
             .iter()
@@ -468,13 +469,13 @@ mod tests {
             }
         }
         prop_assert_eq!(covered, finite.len());
-        Ok(())
+        Ok(width)
     }
 
-    /// The minimal input from a CI failure (run 48888139259). The width is
-    /// 10241 s after one retry, and the point 990016 at 1771406251 is 1 s
-    /// (9.8e-5 widths) before the boundary at 1771406252, so the reducer puts
-    /// it in the bucket starting there, not the one `floor(t / width)` names.
+    /// A 7-bucket budget at a 19 s step. The width is 10241 s after one
+    /// retry, and the point 990016 at 1771406251 is 1 s (9.8e-5 widths)
+    /// before the boundary at 1771406252, so the reducer puts it in the
+    /// bucket starting there, not the one `floor(t / width)` names.
     #[test]
     fn a_point_just_before_a_boundary_is_checked_in_the_reducers_bucket() {
         const SAMPLES: &str = "6:0 9:0 9:0 6:0 4:0 6:0 8:0 8:0 5:0 9:7 9:137340 7:-850920 6:317861 3:inf \
@@ -531,16 +532,15 @@ mod tests {
         assert_eq!(samples.len(), 379);
         let (t, width) = (1771406251.0, 10241.0);
         assert_eq!(reducer_bucket(t, width), (t / width).floor() as i64 + 1);
-        check_buckets(1771371481, 19, 7, &samples).unwrap();
+        assert_eq!(check_buckets(1771371481, 19, 7, &samples).unwrap(), width);
     }
 
-    /// The shape of a second CI failure (run 50904639537): start
-    /// 1727956772, step 12 s, budget 1, samples starting `(2, 0.0), (1,
-    /// 0.0)`. The span is 21636 s, so the one bucket is 43200 s wide and the
+    /// One bucket for the whole series: a budget of 1 at a 12 s step from
+    /// 1727956772. The span is 21636 s, so the bucket is 43200 s wide and the
     /// reducer's tolerance is 4.32 s. The first point, at 1727956796, is 4 s
     /// before the boundary at 1727956800 = 39999 * 43200, so the reducer puts
-    /// it in the bucket starting there, which `floor(t / width)` does not:
-    /// 47 of the 48 finite points were found.
+    /// it in the bucket starting there; `floor(t / width)` would leave it out
+    /// and count 47 of the 48 finite points.
     #[test]
     fn the_first_point_just_before_the_only_buckets_edge_is_in_it() {
         let samples: Vec<(u64, f64)> = [(2, 0.0), (1, 0.0)]
@@ -550,7 +550,7 @@ mod tests {
             .collect();
         let (t, width) = (1727956796.0, 43200.0);
         assert_eq!(reducer_bucket(t, width), (t / width).floor() as i64 + 1);
-        check_buckets(1727956772, 12, 1, &samples).unwrap();
+        assert_eq!(check_buckets(1727956772, 12, 1, &samples).unwrap(), width);
     }
 
     proptest! {
