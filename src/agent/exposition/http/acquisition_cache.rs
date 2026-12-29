@@ -366,6 +366,152 @@ mod tests {
         assert!(plan(&cache.wide).skip.contains(&KEY));
     }
 
+    static EVERY_PASS_GROUP: AcquisitionGroup =
+        AcquisitionGroup::new_cached_sparse("unattributed", "every_pass_probe");
+    #[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+    static EVERY_PASS_GROUP_REG: &'static AcquisitionGroup = &EVERY_PASS_GROUP;
+    #[metric(name = "snapshot_every_pass_gauge", metadata = { acq_group = "every_pass_probe" })]
+    static EVERY_PASS_GAUGE: metriken::GaugeGroup = metriken::GaugeGroup::new(16);
+
+    /// A sampler whose interval equals the stream's dispatches a sweep on
+    /// every pass, and the pass builds its frame while that sweep is still
+    /// reading. Each frame must carry the sweep that finished before it, with
+    /// a window past the previous frame's: `StreamSubscription` leaves out a
+    /// group whose window did not advance, so a frame that reuses its cached
+    /// copy sends no row for the group.
+    #[test]
+    fn a_sweep_dispatched_every_pass_reaches_every_frame() {
+        let _serialize = super::super::snapshot::BUILDER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        const NAME: &str = "unattributed/every_pass_probe";
+        let long = |cache: &mut V3Builder| {
+            cache
+                .build_stream(vec![])
+                .into_iter()
+                .find_map(|g| match g {
+                    StreamGroup::Long(g) if g.name == NAME => Some(g),
+                    _ => None,
+                })
+        };
+        let wide = |cache: &mut V3Builder| {
+            cache
+                .snapshot(Stamp::now(), Duration::from_secs(1), vec![], HashMap::new())
+                .groups
+                .into_iter()
+                .find(|g| g.name == NAME)
+        };
+        let mut cache = V3Builder::new();
+        let guard = EVERY_PASS_GROUP.acquire_blocking();
+        EVERY_PASS_GAUGE.set_metadata(3, [("name".into(), "/a".into())].into());
+        EVERY_PASS_GAUGE.set(3, 0);
+        guard.finish();
+        // The builder has sent sweep 0, and sweep 1 finished after it.
+        let primed = long(&mut cache).unwrap();
+        assert_eq!(primed.occupants[0].gauges, vec![Some(0)]);
+        wide(&mut cache).unwrap();
+        let mut previous = primed.window.map(|w| w.end_ns);
+        std::thread::sleep(Duration::from_millis(1));
+        let guard = EVERY_PASS_GROUP.acquire_blocking();
+        EVERY_PASS_GAUGE.set(3, 1);
+        guard.finish();
+        for pass in 2..=6 {
+            // The pass dispatches its sweep, which is still reading when the
+            // frame is built.
+            let sweep = EVERY_PASS_GROUP.begin_staged();
+            let frame = long(&mut cache).expect("the finished sweep is in the frame");
+            let snapshot = wide(&mut cache).expect("the finished sweep is in the snapshot");
+            assert_eq!(
+                frame.occupants[0].gauges,
+                vec![Some(pass - 1)],
+                "pass {pass}"
+            );
+            assert_eq!(snapshot.gauges, vec![Some(pass - 1)], "pass {pass}");
+            assert_eq!(frame.window, snapshot.window);
+            assert!(
+                frame.window.map(|w| w.end_ns) > previous,
+                "pass {pass}: the window did not advance past {previous:?}, so the stream \
+                 leaves the group out"
+            );
+            previous = frame.window.map(|w| w.end_ns);
+            std::thread::sleep(Duration::from_millis(1));
+            let guard = sweep.publish_blocking();
+            EVERY_PASS_GAUGE.set(3, pass);
+            guard.finish();
+        }
+        let guard = EVERY_PASS_GROUP.acquire_blocking();
+        EVERY_PASS_GAUGE.clear_metadata(3);
+        EVERY_PASS_GAUGE.set(3, i64::MIN);
+        guard.finish();
+    }
+
+    /// A sweep that outlasts several stream intervals delays no frame, whether
+    /// it is reading or publishing: each frame repeats the last finished
+    /// sweep, and the stream sends no row for it until the sweep finishes.
+    /// The sweep thread holds its stage until the frames are built, so a frame
+    /// that waited for it would never return; the time bound only makes that
+    /// failure a message rather than a hang.
+    #[test]
+    fn a_sweep_longer_than_the_stream_interval_does_not_delay_a_frame() {
+        let _serialize = super::super::snapshot::BUILDER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        const NAME: &str = "unattributed/every_pass_probe";
+        const INTERVAL: Duration = Duration::from_millis(50);
+        const BOUND: Duration = Duration::from_secs(5);
+        let long = |cache: &mut V3Builder| {
+            cache
+                .build_stream(vec![])
+                .into_iter()
+                .find_map(|g| match g {
+                    StreamGroup::Long(g) if g.name == NAME => Some(g),
+                    _ => None,
+                })
+        };
+        let mut cache = V3Builder::new();
+        let guard = EVERY_PASS_GROUP.acquire_blocking();
+        EVERY_PASS_GAUGE.set_metadata(5, [("name".into(), "/slow".into())].into());
+        EVERY_PASS_GAUGE.set(5, 1);
+        guard.finish();
+        let finished = long(&mut cache).unwrap();
+        for publishing in [false, true] {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let sweep = std::thread::spawn(move || {
+                let staged = EVERY_PASS_GROUP.begin_staged();
+                let guard = publishing.then(|| staged.publish_blocking());
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                if let Some(guard) = guard {
+                    EVERY_PASS_GAUGE.set(5, 2);
+                    guard.finish();
+                }
+            });
+            started_rx.recv().unwrap();
+            for _ in 0..4 {
+                let start = std::time::Instant::now();
+                let frame = long(&mut cache).unwrap();
+                let built = start.elapsed();
+                assert!(
+                    built < BOUND,
+                    "publishing={publishing}: a frame took {built:?}"
+                );
+                assert_eq!(frame.window, finished.window, "publishing={publishing}");
+                assert_eq!(frame.occupants, finished.occupants);
+                std::thread::sleep(INTERVAL);
+            }
+            release_tx.send(()).unwrap();
+            sweep.join().unwrap();
+        }
+        let after = long(&mut cache).unwrap();
+        assert_eq!(after.occupants[0].gauges, vec![Some(2)]);
+        assert!(after.window.unwrap().end_ns > finished.window.unwrap().end_ns);
+        let guard = EVERY_PASS_GROUP.acquire_blocking();
+        EVERY_PASS_GAUGE.clear_metadata(5);
+        EVERY_PASS_GAUGE.set(5, i64::MIN);
+        guard.finish();
+    }
+
     #[test]
     fn cached_group_encoder_matches_canonical_v3_bytes_at_array_boundaries() {
         let schema = Arc::new(GroupSchema {

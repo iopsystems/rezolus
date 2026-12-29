@@ -418,6 +418,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
+  interval equals the stream's.** A sweep held the group's lock while it
+  read cgroupfs, and the agent builds each stream frame just after it starts
+  the sweep, so the frame found the group locked and sent no row for it. With
+  `[samplers.memory_cgroup] interval = "1s"` recorded at `--interval 1s`, a
+  614 s recording held 2 sweep rows instead of about 614. The default 60 s
+  interval lost none, since the frame after the one built during a sweep is
+  built before the next sweep starts. The sweep now reads unlocked and takes the
+  lock only to publish what it read, so a frame built while it reads carries
+  the previous sweep. A frame built during that publish still repeats the
+  sweep before, so in rare cases a sweep is lost. In the tagged prereleases
+  6.0.0-alpha.179 and alpha.201.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
