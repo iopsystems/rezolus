@@ -1000,17 +1000,17 @@ seconds as a JSON number) and `step` (a humantime string or seconds as a JSON
 number). A matrix series with at most `points` points (default 200) is
 returned with all its `values`. A longer series is returned as at most
 `points` buckets `{t, min, lo, median, hi, max}`, with `decimated: true`,
-`bucket_width` in seconds and `raw_points`, the series' point count. A bucket
-covers a multiple of `bucket_width` from the Unix epoch, and `t` is its start
-(a bucket of one point has that point's time). A point less than 1e-4
-bucket widths before a boundary is counted in the bucket after it. `lo` and
-`hi` are the quantiles given by `band` (default `[0.25, 0.75]`). `unc_lo` and
-`unc_hi` are the median of the bucket's points' uncertainty band lows and the
-median of their highs. Non-finite points are left out of the buckets and
-counted in `nonfinite_points`. `points` has no upper limit; a value at least a
-series' `raw_points` returns all its points. When `summarize` is true the tool
-returns the statistics per series instead, over every point, or over the
-points above `above` when that is given.
+`bucket_width` in seconds and `raw_points`, the series' point count. Each
+bucket is `bucket_width` long and starts at a multiple of `bucket_width` from
+the Unix epoch. `t` is that start (a bucket of one point has that point's
+time). A point less than 1e-4 bucket widths before a boundary is counted in
+the bucket after it. `lo` and `hi` are the quantiles given by `band` (default
+`[0.25, 0.75]`). `unc_lo` and `unc_hi` are the median of the bucket's points'
+uncertainty band lows and the median of their highs. Non-finite points are
+left out of the buckets and counted in `nonfinite_points`. `points` has no
+upper limit; a value at least a series' `raw_points` returns all its points.
+When `summarize` is true the tool returns the statistics per series instead,
+over every point, or over the points above `above` when that is given.
 
 `extract-features` distills a whole recording into one deterministic, versioned
 JSON record — the structured input for an AI-assisted bottleneck assessment,
