@@ -430,8 +430,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   built while it reads carries the previous sweep. A sweep is still lost
   when the next one publishes before a frame has copied it: when a sweep
   that was still running at its frame is followed by one that finishes
-  before its frame, or when a frame is built during a publish. In the tagged
-  prereleases 6.0.0-alpha.179 and alpha.201.
+  before its frame, or when a frame that would have copied it is built
+  during the next publish. The tagged prereleases 6.0.0-alpha.179 and
+  alpha.201 hold the lock for the whole sweep.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
