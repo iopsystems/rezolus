@@ -76,6 +76,10 @@
                   "lower": "sync"
                 },
                 {
+                  "name": "Transfer",
+                  "lower": "transfer"
+                },
+                {
                   "name": "Memory",
                   "lower": "memory"
                 },

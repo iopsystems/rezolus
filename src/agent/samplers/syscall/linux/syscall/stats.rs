@@ -19,7 +19,7 @@ static LATENCY_HISTOGRAM_MAX: u8 = 64;
 // acquisition groups keep the names they had under those samplers.
 //
 /// Brackets the `counters` map's refresh (single writer: this sampler's
-/// own BPF refresh path). The map holds one bank of the 17 op counters per
+/// own BPF refresh path). The map holds one bank of the 18 op counters per
 /// CPU (padded to 24, three cachelines), read with `cpu_counters`, so each `syscall{op}` is a per-CPU group.
 pub static COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
     crate::agent::samplers::bpf_sampler_name("syscall"),
@@ -31,10 +31,10 @@ static COUNTERS_ACQ_REG: &'static AcquisitionGroup = &COUNTERS_ACQ;
 
 // Per-cgroup (`CgroupCounters`) group for the per-cgroup
 // syscall-class breakdown — see `docs/principles.md` principle 18 and
-// `crate::agent::timing::AcquisitionGroup::new_slotted`. All 17
+// `crate::agent::timing::AcquisitionGroup::new_slotted`. All 18
 // `CGROUP_SYSCALL_*` counters below share this ONE group: they are all the
 // `cgroup_syscall` metric family (distinguished by the `op` label, backed
-// by 17 separate BPF maps) — the exact like-entities shape principle 18
+// by 18 separate BPF maps) — the exact like-entities shape principle 18
 // cites `syscall_latency`'s 16 op-class histograms for (see that sampler's
 // stats.rs), applied here to counters instead of histograms.
 pub static CGROUP_COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
@@ -187,6 +187,13 @@ pub static SYSCALL_EVENT: CounterGroup = CounterGroup::new(MAX_CPUS);
 )]
 pub static SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CPUS);
 
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "transfer", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CPUS);
+
 /*
  * per-cgroup
  */
@@ -310,13 +317,20 @@ pub static CGROUP_SYSCALL_EVENT: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 )]
 pub static CGROUP_SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "transfer", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
 /*
  * latency
  */
 
-// ONE group for all 17 syscall-class latency histograms: they are LIKE
+// ONE group for all 18 syscall-class latency histograms: they are LIKE
 // ENTITIES — instances of a single "syscall latency" family distinguished
-// by the `op` label — read back-to-back as one sweep, not 17 independent
+// by the `op` label — read back-to-back as one sweep, not 18 independent
 // read sections. See the `# Granularity rule` on
 // `crate::agent::samplers::ACQUISITION_GROUPS` and
 // docs/journal/2026-08-17-window-sidecar-cost.md's addendum, which names
@@ -470,4 +484,12 @@ pub static SYSCALL_EVENT_LATENCY: RwLockCounterHistogram =
     metadata = { unit = "nanoseconds", op = "sync", acq_group = "syscall_latency_latencies" }
 )]
 pub static SYSCALL_SYNC_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "transfer", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);

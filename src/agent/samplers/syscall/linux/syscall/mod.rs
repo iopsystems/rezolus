@@ -57,6 +57,7 @@ static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[&[
     &CGROUP_SYSCALL_TIMER,
     &CGROUP_SYSCALL_EVENT,
     &CGROUP_SYSCALL_SYNC,
+    &CGROUP_SYSCALL_TRANSFER,
 ]];
 
 fn handle_cgroup_info(data: &[u8]) -> i32 {
@@ -102,6 +103,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
         &SYSCALL_TIMER,
         &SYSCALL_EVENT,
         &SYSCALL_SYNC,
+        &SYSCALL_TRANSFER,
     ];
 
     let cgroup_attribution = counts && config.cgroup_attribution_or(NAME, true);
@@ -166,6 +168,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &mut maps.timer_latency,
                 &mut maps.event_latency,
                 &mut maps.sync_latency,
+                &mut maps.transfer_latency,
             ]);
         }
         if !counts {
@@ -192,6 +195,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &mut maps.cgroup_syscall_timer,
                 &mut maps.cgroup_syscall_event,
                 &mut maps.cgroup_syscall_sync,
+                &mut maps.cgroup_syscall_transfer,
             ]);
         }
         for map in skip {
@@ -206,12 +210,12 @@ fn init(config: Arc<Config>) -> SamplerResult {
     }
 
     if latency {
-        // All 17 syscall-class latency histograms share ONE group: they are
+        // All 18 syscall-class latency histograms share ONE group: they are
         // LIKE ENTITIES (one "syscall latency" family, distinguished by the
         // `op` label) read as a single sweep — see stats.rs's `LATENCIES_ACQ`
         // doc comment. `BpfBuilder` batches every `.histogram()` call below
         // (same group reference) into one `HistogramBatch`, so it is stamped
-        // once per refresh, not 17 times.
+        // once per refresh, not 18 times.
         builder = builder
             .histogram("other_latency", &SYSCALL_OTHER_LATENCY, &LATENCIES_ACQ)
             .histogram("read_latency", &SYSCALL_READ_LATENCY, &LATENCIES_ACQ)
@@ -233,7 +237,12 @@ fn init(config: Arc<Config>) -> SamplerResult {
             .histogram("ipc_latency", &SYSCALL_IPC_LATENCY, &LATENCIES_ACQ)
             .histogram("timer_latency", &SYSCALL_TIMER_LATENCY, &LATENCIES_ACQ)
             .histogram("event_latency", &SYSCALL_EVENT_LATENCY, &LATENCIES_ACQ)
-            .histogram("sync_latency", &SYSCALL_SYNC_LATENCY, &LATENCIES_ACQ);
+            .histogram("sync_latency", &SYSCALL_SYNC_LATENCY, &LATENCIES_ACQ)
+            .histogram(
+                "transfer_latency",
+                &SYSCALL_TRANSFER_LATENCY,
+                &LATENCIES_ACQ,
+            );
     }
 
     if cgroup_attribution {
@@ -340,6 +349,12 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &CGROUP_COUNTERS_ACQ,
                 &CGROUP_IDENTITY,
             )
+            .cgroup_counters(
+                "cgroup_syscall_transfer",
+                &CGROUP_SYSCALL_TRANSFER,
+                &CGROUP_COUNTERS_ACQ,
+                &CGROUP_IDENTITY,
+            )
             .ringbuf_handler("cgroup_info", handle_cgroup_info);
     }
 
@@ -376,6 +391,7 @@ impl SkelExt for ModSkel<'_> {
             "cgroup_syscall_timer" => &self.maps.cgroup_syscall_timer,
             "cgroup_syscall_event" => &self.maps.cgroup_syscall_event,
             "cgroup_syscall_sync" => &self.maps.cgroup_syscall_sync,
+            "cgroup_syscall_transfer" => &self.maps.cgroup_syscall_transfer,
             "counters" => &self.maps.counters,
             "syscall_lut" => &self.maps.syscall_lut,
             "other_latency" => &self.maps.other_latency,
@@ -395,6 +411,7 @@ impl SkelExt for ModSkel<'_> {
             "timer_latency" => &self.maps.timer_latency,
             "event_latency" => &self.maps.event_latency,
             "sync_latency" => &self.maps.sync_latency,
+            "transfer_latency" => &self.maps.transfer_latency,
             _ => unimplemented!(),
         }
     }
