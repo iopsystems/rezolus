@@ -19,7 +19,7 @@ static LATENCY_HISTOGRAM_MAX: u8 = 64;
 // acquisition groups keep the names they had under those samplers.
 //
 /// Brackets the `counters` map's refresh (single writer: this sampler's
-/// own BPF refresh path). The map holds one bank of the 18 op counters per
+/// own BPF refresh path). The map holds one bank of the op counters (`OPS`) per
 /// CPU (padded to 24, three cachelines), read with `cpu_counters`, so each `syscall{op}` is a per-CPU group.
 pub static COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
     crate::agent::samplers::bpf_sampler_name("syscall"),
@@ -31,11 +31,11 @@ static COUNTERS_ACQ_REG: &'static AcquisitionGroup = &COUNTERS_ACQ;
 
 // Per-cgroup (`CgroupCounters`) group for the per-cgroup
 // syscall-class breakdown — see `docs/principles.md` principle 18 and
-// `crate::agent::timing::AcquisitionGroup::new_slotted`. All 18
+// `crate::agent::timing::AcquisitionGroup::new_slotted`. All the
 // `CGROUP_SYSCALL_*` counters below share this ONE group: they are all the
 // `cgroup_syscall` metric family (distinguished by the `op` label, backed
-// by 18 separate BPF maps) — the exact like-entities shape principle 18
-// cites `syscall_latency`'s 16 op-class histograms for (see that sampler's
+// by one BPF map each) — the exact like-entities shape principle 18
+// cites `syscall_latency`'s op-class histograms for (see that sampler's
 // stats.rs), applied here to counters instead of histograms.
 pub static CGROUP_COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
     crate::agent::samplers::bpf_sampler_name("syscall"),
@@ -328,10 +328,10 @@ pub static CGROUP_SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CGROUPS
  * latency
  */
 
-// ONE group for all 18 syscall-class latency histograms: they are LIKE
+// ONE group for all the syscall-class latency histograms: they are LIKE
 // ENTITIES — instances of a single "syscall latency" family distinguished
-// by the `op` label — read back-to-back as one sweep, not 18 independent
-// read sections. See the `# Granularity rule` on
+// by the `op` label — read back-to-back as one sweep, not one read section
+// each. See the `# Granularity rule` on
 // `crate::agent::samplers::ACQUISITION_GROUPS` and
 // docs/journal/2026-08-17-window-sidecar-cost.md's addendum, which names
 // syscall_latency explicitly as the collapse-to-one-group case. Mechanism:
@@ -493,3 +493,197 @@ pub static SYSCALL_SYNC_LATENCY: RwLockCounterHistogram =
 )]
 pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
+/*
+ * op-class tables
+ */
+
+// Off Linux these tables back only the tests below: the sampler that reads
+// them is Linux-only.
+
+/// The number of op classes.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const OP_CLASSES: usize = 18;
+
+/// The op classes in index order. An index is the group `syscall_lut()`
+/// gives a syscall, the counter's offset in a CPU's bank of the BPF
+/// `counters` map, and the `case` in mod.bpf.c that picks the class's
+/// latency histogram and per-cgroup map. The tests below check each table
+/// here, and the program's switches, against it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const OPS: [&str; OP_CLASSES] = [
+    "other",
+    "read",
+    "write",
+    "poll",
+    "lock",
+    "time",
+    "sleep",
+    "socket",
+    "yield",
+    "filesystem",
+    "memory",
+    "process",
+    "query",
+    "ipc",
+    "timer",
+    "event",
+    "sync",
+    "transfer",
+];
+
+/// The per-CPU `syscall` counters, by index.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static COUNTERS: [&CounterGroup; OP_CLASSES] = [
+    &SYSCALL_OTHER,
+    &SYSCALL_READ,
+    &SYSCALL_WRITE,
+    &SYSCALL_POLL,
+    &SYSCALL_LOCK,
+    &SYSCALL_TIME,
+    &SYSCALL_SLEEP,
+    &SYSCALL_SOCKET,
+    &SYSCALL_YIELD,
+    &SYSCALL_FILESYSTEM,
+    &SYSCALL_MEMORY,
+    &SYSCALL_PROCESS,
+    &SYSCALL_QUERY,
+    &SYSCALL_IPC,
+    &SYSCALL_TIMER,
+    &SYSCALL_EVENT,
+    &SYSCALL_SYNC,
+    &SYSCALL_TRANSFER,
+];
+
+/// The per-cgroup `cgroup_syscall` counters by index, each with its BPF map.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static CGROUP_COUNTERS: [(&str, &CounterGroup); OP_CLASSES] = [
+    ("cgroup_syscall_other", &CGROUP_SYSCALL_OTHER),
+    ("cgroup_syscall_read", &CGROUP_SYSCALL_READ),
+    ("cgroup_syscall_write", &CGROUP_SYSCALL_WRITE),
+    ("cgroup_syscall_poll", &CGROUP_SYSCALL_POLL),
+    ("cgroup_syscall_lock", &CGROUP_SYSCALL_LOCK),
+    ("cgroup_syscall_time", &CGROUP_SYSCALL_TIME),
+    ("cgroup_syscall_sleep", &CGROUP_SYSCALL_SLEEP),
+    ("cgroup_syscall_socket", &CGROUP_SYSCALL_SOCKET),
+    ("cgroup_syscall_yield", &CGROUP_SYSCALL_YIELD),
+    ("cgroup_syscall_filesystem", &CGROUP_SYSCALL_FILESYSTEM),
+    ("cgroup_syscall_memory", &CGROUP_SYSCALL_MEMORY),
+    ("cgroup_syscall_process", &CGROUP_SYSCALL_PROCESS),
+    ("cgroup_syscall_query", &CGROUP_SYSCALL_QUERY),
+    ("cgroup_syscall_ipc", &CGROUP_SYSCALL_IPC),
+    ("cgroup_syscall_timer", &CGROUP_SYSCALL_TIMER),
+    ("cgroup_syscall_event", &CGROUP_SYSCALL_EVENT),
+    ("cgroup_syscall_sync", &CGROUP_SYSCALL_SYNC),
+    ("cgroup_syscall_transfer", &CGROUP_SYSCALL_TRANSFER),
+];
+
+/// The `syscall_latency` histograms by index, each with its BPF map.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static LATENCIES: [(&str, &RwLockCounterHistogram); OP_CLASSES] = [
+    ("other_latency", &SYSCALL_OTHER_LATENCY),
+    ("read_latency", &SYSCALL_READ_LATENCY),
+    ("write_latency", &SYSCALL_WRITE_LATENCY),
+    ("poll_latency", &SYSCALL_POLL_LATENCY),
+    ("lock_latency", &SYSCALL_LOCK_LATENCY),
+    ("time_latency", &SYSCALL_TIME_LATENCY),
+    ("sleep_latency", &SYSCALL_SLEEP_LATENCY),
+    ("socket_latency", &SYSCALL_SOCKET_LATENCY),
+    ("yield_latency", &SYSCALL_YIELD_LATENCY),
+    ("filesystem_latency", &SYSCALL_FILESYSTEM_LATENCY),
+    ("memory_latency", &SYSCALL_MEMORY_LATENCY),
+    ("process_latency", &SYSCALL_PROCESS_LATENCY),
+    ("query_latency", &SYSCALL_QUERY_LATENCY),
+    ("ipc_latency", &SYSCALL_IPC_LATENCY),
+    ("timer_latency", &SYSCALL_TIMER_LATENCY),
+    ("event_latency", &SYSCALL_EVENT_LATENCY),
+    ("sync_latency", &SYSCALL_SYNC_LATENCY),
+    ("transfer_latency", &SYSCALL_TRANSFER_LATENCY),
+];
+
+#[cfg(test)]
+mod op_class_tests {
+    use super::*;
+
+    /// The `op` label of the registered static metric that is `metric`.
+    fn op_of<T: 'static>(metric: &'static T) -> &'static str {
+        metriken::metrics()
+            .static_metrics()
+            .iter()
+            .find(|m| {
+                m.as_any()
+                    .and_then(|a| a.downcast_ref::<T>())
+                    .is_some_and(|a| std::ptr::eq(a, metric))
+            })
+            .expect("the metric is registered")
+            .metadata()
+            .get("op")
+            .expect("the metric has an op label")
+    }
+
+    #[test]
+    fn counters_are_in_index_order() {
+        for (i, counter) in COUNTERS.iter().enumerate() {
+            assert_eq!(op_of(*counter), OPS[i], "COUNTERS[{i}]");
+        }
+    }
+
+    #[test]
+    fn cgroup_counters_are_in_index_order() {
+        for (i, (map, counter)) in CGROUP_COUNTERS.iter().enumerate() {
+            assert_eq!(op_of(*counter), OPS[i], "CGROUP_COUNTERS[{i}]");
+            assert_eq!(*map, format!("cgroup_syscall_{}", OPS[i]), "map {i}");
+        }
+    }
+
+    #[test]
+    fn latencies_are_in_index_order() {
+        for (i, (map, histogram)) in LATENCIES.iter().enumerate() {
+            assert_eq!(op_of(*histogram), OPS[i], "LATENCIES[{i}]");
+            assert_eq!(*map, format!("{}_latency", OPS[i]), "map {i}");
+        }
+    }
+
+    /// The maps each `switch (group)` in mod.bpf.c increments, by index
+    /// (`default` is index 0), named by the text between `&` and the
+    /// following `,`.
+    fn bpf_switch(incr: &str) -> Vec<(usize, String)> {
+        let source = include_str!("mod.bpf.c");
+        let mut arms = Vec::new();
+        let mut index = None;
+        for line in source.lines().map(str::trim) {
+            if let Some(n) = line.strip_prefix("case ").and_then(|c| c.strip_suffix(':')) {
+                index = Some(n.parse::<usize>().expect("a numeric case"));
+            } else if line == "default:" {
+                index = Some(0);
+            } else if let Some(rest) = line.strip_prefix(incr) {
+                if let Some(i) = index.take() {
+                    let map = rest.split(',').next().unwrap();
+                    arms.push((i, map.to_string()));
+                }
+            }
+        }
+        arms.sort();
+        arms
+    }
+
+    #[test]
+    fn bpf_latency_switch_matches_the_index_order() {
+        let expect: Vec<(usize, String)> = LATENCIES
+            .iter()
+            .enumerate()
+            .map(|(i, (map, _))| (i, map.to_string()))
+            .collect();
+        assert_eq!(bpf_switch("histogram_incr(&"), expect);
+    }
+
+    #[test]
+    fn bpf_cgroup_switch_matches_the_index_order() {
+        let expect: Vec<(usize, String)> = CGROUP_COUNTERS
+            .iter()
+            .enumerate()
+            .map(|(i, (map, _))| (i, map.to_string()))
+            .collect();
+        assert_eq!(bpf_switch("cgroup_incr(&"), expect);
+    }
+}

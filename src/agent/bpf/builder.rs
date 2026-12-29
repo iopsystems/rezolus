@@ -30,9 +30,9 @@ use std::time::Duration;
 /// the same batch iff they name literally the same `&'static
 /// AcquisitionGroup`, regardless of how far apart they are in `items` —
 /// this is what lets `BpfBuilder::histogram` registrations for a
-/// multi-member family (e.g. syscall_latency's 16 op-class histograms)
-/// merge into one `HistogramBatch` (see `histogram.rs`) even though the
-/// call sites list them as 16 separate `.histogram()` lines, not one
+/// multi-member family (e.g. syscall_latency's op-class histograms)
+/// merge into one `HistogramBatch` (see `histogram.rs`) even though each
+/// is registered by its own `.histogram()` call, not one
 /// `.histograms(group, vec![...])` call.
 ///
 /// Batch order is first-appearance order (the first pair naming a given
@@ -1082,7 +1082,7 @@ where
             // pointer identity (NOT registration order or map name): every
             // `.histogram()` call that named the SAME `&'static
             // AcquisitionGroup` lands in one `HistogramBatch`, so a
-            // multi-member family (e.g. syscall_latency's 16 op-class
+            // multi-member family (e.g. syscall_latency's op-class
             // histograms, all registered against one shared group) is read
             // — and its window stamped — as a single sweep. Calls naming
             // different groups, including a single-member family's own
@@ -1293,7 +1293,7 @@ where
                 .collect();
 
             // One `CgroupCounters` per group, as for histograms: the maps of
-            // a like-entities family (e.g. `cgroup_syscall`'s 17 op-class
+            // a like-entities family (e.g. `cgroup_syscall`'s op-class
             // maps) are read in one sweep under one window.
             let mut cgroup_counters: Vec<CgroupCounters> = batch_by_group(
                 self.cgroup_counters

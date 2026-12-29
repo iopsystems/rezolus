@@ -85,26 +85,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
         LATENCIES_ACQ.set_member_bound(0);
     }
 
-    let counters = vec![
-        &SYSCALL_OTHER,
-        &SYSCALL_READ,
-        &SYSCALL_WRITE,
-        &SYSCALL_POLL,
-        &SYSCALL_LOCK,
-        &SYSCALL_TIME,
-        &SYSCALL_SLEEP,
-        &SYSCALL_SOCKET,
-        &SYSCALL_YIELD,
-        &SYSCALL_FILESYSTEM,
-        &SYSCALL_MEMORY,
-        &SYSCALL_PROCESS,
-        &SYSCALL_QUERY,
-        &SYSCALL_IPC,
-        &SYSCALL_TIMER,
-        &SYSCALL_EVENT,
-        &SYSCALL_SYNC,
-        &SYSCALL_TRANSFER,
-    ];
+    let counters = COUNTERS.to_vec();
 
     let cgroup_attribution = counts && config.cgroup_attribution_or(NAME, true);
 
@@ -210,152 +191,22 @@ fn init(config: Arc<Config>) -> SamplerResult {
     }
 
     if latency {
-        // All 18 syscall-class latency histograms share ONE group: they are
+        // All the syscall-class latency histograms share ONE group: they are
         // LIKE ENTITIES (one "syscall latency" family, distinguished by the
         // `op` label) read as a single sweep — see stats.rs's `LATENCIES_ACQ`
         // doc comment. `BpfBuilder` batches every `.histogram()` call below
         // (same group reference) into one `HistogramBatch`, so it is stamped
-        // once per refresh, not 18 times.
-        builder = builder
-            .histogram("other_latency", &SYSCALL_OTHER_LATENCY, &LATENCIES_ACQ)
-            .histogram("read_latency", &SYSCALL_READ_LATENCY, &LATENCIES_ACQ)
-            .histogram("write_latency", &SYSCALL_WRITE_LATENCY, &LATENCIES_ACQ)
-            .histogram("poll_latency", &SYSCALL_POLL_LATENCY, &LATENCIES_ACQ)
-            .histogram("lock_latency", &SYSCALL_LOCK_LATENCY, &LATENCIES_ACQ)
-            .histogram("time_latency", &SYSCALL_TIME_LATENCY, &LATENCIES_ACQ)
-            .histogram("sleep_latency", &SYSCALL_SLEEP_LATENCY, &LATENCIES_ACQ)
-            .histogram("socket_latency", &SYSCALL_SOCKET_LATENCY, &LATENCIES_ACQ)
-            .histogram("yield_latency", &SYSCALL_YIELD_LATENCY, &LATENCIES_ACQ)
-            .histogram(
-                "filesystem_latency",
-                &SYSCALL_FILESYSTEM_LATENCY,
-                &LATENCIES_ACQ,
-            )
-            .histogram("memory_latency", &SYSCALL_MEMORY_LATENCY, &LATENCIES_ACQ)
-            .histogram("process_latency", &SYSCALL_PROCESS_LATENCY, &LATENCIES_ACQ)
-            .histogram("query_latency", &SYSCALL_QUERY_LATENCY, &LATENCIES_ACQ)
-            .histogram("ipc_latency", &SYSCALL_IPC_LATENCY, &LATENCIES_ACQ)
-            .histogram("timer_latency", &SYSCALL_TIMER_LATENCY, &LATENCIES_ACQ)
-            .histogram("event_latency", &SYSCALL_EVENT_LATENCY, &LATENCIES_ACQ)
-            .histogram("sync_latency", &SYSCALL_SYNC_LATENCY, &LATENCIES_ACQ)
-            .histogram(
-                "transfer_latency",
-                &SYSCALL_TRANSFER_LATENCY,
-                &LATENCIES_ACQ,
-            );
+        // once per refresh, not once per class.
+        for (map, histogram) in LATENCIES {
+            builder = builder.histogram(map, histogram, &LATENCIES_ACQ);
+        }
     }
 
     if cgroup_attribution {
-        builder = builder
-            .cgroup_counters(
-                "cgroup_syscall_other",
-                &CGROUP_SYSCALL_OTHER,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_read",
-                &CGROUP_SYSCALL_READ,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_write",
-                &CGROUP_SYSCALL_WRITE,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_poll",
-                &CGROUP_SYSCALL_POLL,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_lock",
-                &CGROUP_SYSCALL_LOCK,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_time",
-                &CGROUP_SYSCALL_TIME,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_sleep",
-                &CGROUP_SYSCALL_SLEEP,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_socket",
-                &CGROUP_SYSCALL_SOCKET,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_yield",
-                &CGROUP_SYSCALL_YIELD,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_filesystem",
-                &CGROUP_SYSCALL_FILESYSTEM,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_memory",
-                &CGROUP_SYSCALL_MEMORY,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_process",
-                &CGROUP_SYSCALL_PROCESS,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_query",
-                &CGROUP_SYSCALL_QUERY,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_ipc",
-                &CGROUP_SYSCALL_IPC,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_timer",
-                &CGROUP_SYSCALL_TIMER,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_event",
-                &CGROUP_SYSCALL_EVENT,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_sync",
-                &CGROUP_SYSCALL_SYNC,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .cgroup_counters(
-                "cgroup_syscall_transfer",
-                &CGROUP_SYSCALL_TRANSFER,
-                &CGROUP_COUNTERS_ACQ,
-                &CGROUP_IDENTITY,
-            )
-            .ringbuf_handler("cgroup_info", handle_cgroup_info);
+        for (map, counter) in CGROUP_COUNTERS {
+            builder = builder.cgroup_counters(map, counter, &CGROUP_COUNTERS_ACQ, &CGROUP_IDENTITY);
+        }
+        builder = builder.ringbuf_handler("cgroup_info", handle_cgroup_info);
     }
 
     let bpf = builder.build()?;
