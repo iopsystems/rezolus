@@ -986,6 +986,39 @@ impl MetricAnomalySummary {
     }
 }
 
+/// Anomalies of an exhaustive sweep, counted by kind.
+#[derive(Debug, Default, PartialEq)]
+struct KindCounts {
+    point_outlier: usize,
+    combined: usize,
+    level_shift: usize,
+    trend_change: usize,
+}
+
+impl KindCounts {
+    fn add(&mut self, anomalies: &[anomaly_detection::Anomaly]) {
+        use anomaly_detection::AnomalyType;
+        for anomaly in anomalies {
+            *match anomaly.anomaly_type {
+                AnomalyType::PointOutlier => &mut self.point_outlier,
+                AnomalyType::Combined => &mut self.combined,
+                AnomalyType::LevelShift => &mut self.level_shift,
+                AnomalyType::TrendChange => &mut self.trend_change,
+            } += 1;
+        }
+    }
+}
+
+impl std::fmt::Display for KindCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PointOutlier {}, Combined {}, LevelShift {}, TrendChange {}",
+            self.point_outlier, self.combined, self.level_shift, self.trend_change
+        )
+    }
+}
+
 fn sort_metric_anomalies(metrics: &mut [MetricAnomalySummary]) {
     // Rank metrics by their most severe anomaly, matching the detailed output.
     metrics.sort_by(|a, b| {
@@ -1086,6 +1119,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     );
 
     let mut total_anomalies = 0;
+    let mut by_kind = KindCounts::default();
     let mut metrics_with_anomalies = Vec::new();
 
     for (metric_name, metric_type, custom_query) in &metrics_to_analyze {
@@ -1106,6 +1140,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
             Ok(result) => {
                 if !result.anomalies.is_empty() {
                     total_anomalies += result.anomalies.len();
+                    by_kind.add(&result.anomalies);
                     metrics_with_anomalies.push(MetricAnomalySummary::new(
                         metric_name.clone(),
                         metric_type.to_string(),
@@ -1126,7 +1161,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         metrics_to_analyze.len(),
         metrics_with_anomalies.len()
     );
-    println!("Total anomalies detected: {}\n", total_anomalies);
+    println!("Total anomalies detected: {}", total_anomalies);
+    println!("By kind: {}\n", by_kind);
 
     if !metrics_with_anomalies.is_empty() {
         println!("Metrics with Anomalies:");
@@ -2119,6 +2155,36 @@ pub(crate) mod tests {
                 .map(|m| m.metric.as_str())
                 .collect::<Vec<_>>(),
             ["a_step", "z_step", "many_small"]
+        );
+    }
+
+    #[test]
+    fn kind_counts_count_each_kind() {
+        use anomaly_detection::{Anomaly, AnomalySeverity, AnomalyType};
+        let anomalies: Vec<Anomaly> = [
+            AnomalyType::PointOutlier,
+            AnomalyType::Combined,
+            AnomalyType::PointOutlier,
+            AnomalyType::TrendChange,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, anomaly_type)| Anomaly {
+            timestamp: index as f64,
+            value: 0.0,
+            index,
+            anomaly_type,
+            severity: AnomalySeverity::Low,
+            severity_score: 1.0,
+            confidence: 0.9,
+        })
+        .collect();
+        let mut counts = KindCounts::default();
+        counts.add(&anomalies);
+        counts.add(&anomalies[..1]);
+        assert_eq!(
+            counts.to_string(),
+            "PointOutlier 3, Combined 1, LevelShift 0, TrendChange 1"
         );
     }
 

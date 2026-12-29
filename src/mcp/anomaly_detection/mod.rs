@@ -104,7 +104,10 @@ impl AnomalySeverity {
         //   own side of it only, so a plateau sample after a step is
         //   measured against the plateau and does not outrank the step.
         //   Detection still runs on the Allan-smoothed series and its MAD;
-        //   only the score is on the raw samples.
+        //   only the score is on the raw samples. A MAD outlier is listed as
+        //   a point only when that distance is more than rounding and, on a
+        //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths
+        //   (`cusum::local_resolution`), so no point scores 0.
         // - Combined: max(point, shift), or the point score alone within M of
         //   a TrendChange, whose step the shift score would repeat.
         match score {
@@ -501,7 +504,18 @@ pub fn detect_anomalies(
         }
     };
 
-    let (timestamps, values) = extract_time_series(&query_result, &query)?;
+    let (timestamps, values, bands) = extract_time_series(&query_result, &query)?;
+    // A histogram quantile is the upper edge of the bucket it fell in, and its
+    // band is that bucket: the quantile is known only to within its width.
+    // Other bands (a rate's acquisition window) are not a value resolution.
+    let resolution: Vec<Option<f64>> = if query.contains("histogram_quantile") {
+        bands
+            .iter()
+            .map(|band| band.map(|(lo, hi)| hi - lo).filter(|w| w.is_finite()))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     if values.is_empty() {
         // No data: surface valid labels to help diagnose an over-restrictive selector
@@ -552,24 +566,31 @@ pub fn detect_anomalies(
         return Err("Query returned no data points. The metric might not exist or label selectors filtered out all series.".into());
     }
 
-    analyze(&query, timestamps, values, step)
+    analyze(&query, timestamps, values, resolution, step)
 }
 
 /// The analyses of one extracted series, `values` at `timestamps`, sampled
-/// every `step` seconds. Non-finite values are left out and counted.
+/// every `step` seconds. `resolution` is each value's resolution (see
+/// `Samples::resolution`), parallel to `values`, or empty when the series has
+/// none. Non-finite values are left out and counted.
 fn analyze(
     query: &str,
     timestamps: Vec<f64>,
     values: Vec<f64>,
+    resolution: Vec<Option<f64>>,
     step: f64,
 ) -> Result<AnomalyDetectionResult, Box<dyn std::error::Error>> {
     let received = values.len();
     let infinite_points = values.iter().filter(|v| **v == f64::INFINITY).count();
-    let (timestamps, values): (Vec<f64>, Vec<f64>) = timestamps
-        .into_iter()
-        .zip(values)
-        .filter(|(_, v)| v.is_finite())
-        .unzip();
+    let finite: Vec<bool> = values.iter().map(|v| v.is_finite()).collect();
+    let keep = |i: &usize| finite[*i];
+    let resolution: Vec<Option<f64>> = if resolution.len() == received {
+        (0..received).filter(keep).map(|i| resolution[i]).collect()
+    } else {
+        Vec::new()
+    };
+    let timestamps: Vec<f64> = (0..received).filter(keep).map(|i| timestamps[i]).collect();
+    let values: Vec<f64> = (0..received).filter(keep).map(|i| values[i]).collect();
     let non_finite_points = received - values.len();
     if values.is_empty() {
         return Err(format!(
@@ -634,7 +655,11 @@ fn analyze(
     // Combine analyses to identify high-confidence anomalies
     let anomalies = identify_anomalies(
         &timestamps,
-        (analysis_values, &values),
+        Samples {
+            analysed: analysis_values,
+            raw: &values,
+            resolution: &resolution,
+        },
         &mad_analysis,
         &cusum_analysis,
         &allan_analysis,
@@ -672,10 +697,13 @@ fn analyze(
 }
 
 /// Extract time series data from query result
+/// The timestamps, values and per-value bands (`MatrixSample::bands`; empty
+/// when the series has none or was summed from several) of a query result.
+#[allow(clippy::type_complexity)]
 fn extract_time_series(
     result: &QueryResult,
     query: &str,
-) -> Result<(Vec<f64>, Vec<f64>), Box<dyn std::error::Error>> {
+) -> Result<(Vec<f64>, Vec<f64>, Vec<Option<(f64, f64)>>), Box<dyn std::error::Error>> {
     match result {
         QueryResult::Vector { result, .. } => {
             // Vector results from query_range indicate something is wrong:
@@ -733,7 +761,7 @@ fn extract_time_series(
         }
         QueryResult::Matrix { result, .. } => {
             if result.is_empty() {
-                return Ok((vec![], vec![]));
+                return Ok((vec![], vec![], vec![]));
             }
 
             if result.len() > 1 {
@@ -750,12 +778,13 @@ fn extract_time_series(
 
                 let timestamps: Vec<f64> = timestamp_values.keys().map(|&ts| ts as f64).collect();
                 let values: Vec<f64> = timestamp_values.values().copied().collect();
-                Ok((timestamps, values))
+                Ok((timestamps, values, Vec::new()))
             } else {
                 let series = &result[0];
                 let timestamps: Vec<f64> = series.values.iter().map(|(ts, _)| *ts).collect();
                 let values: Vec<f64> = series.values.iter().map(|(_, val)| *val).collect();
-                Ok((timestamps, values))
+                let bands = series.bands.clone().unwrap_or_default();
+                Ok((timestamps, values, bands))
             }
         }
         QueryResult::Scalar { result, .. } => {
@@ -850,17 +879,44 @@ fn apply_allan_smoothing(
     (smoothed, window_seconds)
 }
 
+/// The samples `identify_anomalies` reads.
+struct Samples<'a> {
+    /// The values detection ran on: Allan-smoothed, or the raw ones.
+    analysed: &'a [f64],
+    /// The raw values, which scores are measured on.
+    raw: &'a [f64],
+    /// Per raw value, the width of the band the value is known within (a
+    /// histogram quantile's bucket), `None` where it has none; empty when the
+    /// series has no resolution.
+    resolution: &'a [Option<f64>],
+}
+
+/// How many times its resolution (a histogram quantile's bucket width) a
+/// sample must deviate from its neighbourhood to be a point outlier. A
+/// quantile whose true value sits near a bucket edge alternates between the
+/// two buckets, and one estimated from a modest sample count wanders a bucket
+/// or two further; three is beyond both.
+const QUANTIZATION_MIN_STEPS: f64 = 3.0;
+
 /// Combine analyses to identify high-confidence anomalies
 fn identify_anomalies(
     timestamps: &[f64],
-    series: (&[f64], &[f64]),
+    series: Samples<'_>,
     mad: &MadAnalysis,
     cusum: &CusumAnalysis,
     allan: &AllanAnalysis,
     hadamard: &HadamardAnalysis,
     modified: &ModifiedAllanAnalysis,
 ) -> Vec<Anomaly> {
-    let (values, raw_values) = series;
+    let Samples {
+        analysed: values,
+        raw: raw_values,
+        resolution,
+    } = series;
+    // A deviation within rounding of the series' magnitude is no deviation
+    // (as in `cusum::difference_noise`): a constant plateau's trimmed mean
+    // can differ from its samples in the last bit.
+    let rounding = 1e-9 * raw_values.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
     for &idx in &mad.outliers {
@@ -1072,19 +1128,6 @@ fn identify_anomalies(
 
             let value = values[idx];
 
-            let anomaly_type = if mad.outliers.contains(&idx) && cusum.change_points.contains(&idx)
-            {
-                AnomalyType::Combined
-            } else if mad.outliers.contains(&idx) {
-                AnomalyType::PointOutlier
-            } else if cusum.positive_shifts.contains(&idx) || cusum.negative_shifts.contains(&idx) {
-                AnomalyType::LevelShift
-            } else {
-                // Noise transitions, cliffs and their neighbours are evidence,
-                // but cannot become TrendChange without a sustained robust shift.
-                continue;
-            };
-
             // The step excess within M of a TrendChange is that change's step
             // (the segment fits leave a minority of the step's samples out),
             // which the TrendChange already reports.
@@ -1098,10 +1141,32 @@ fn identify_anomalies(
             // `AnomalySeverity::from_score`), on the raw samples, not the
             // smoothed ones the detection ran on. Near a TrendChange a
             // sample is measured against its own side of the step only.
-            let point_score = cusum::noise_units(
-                cusum::local_deviation(raw_values, idx, near_trend_change),
-                cusum.point_noise_std_dev,
-            );
+            let deviation = cusum::local_deviation(raw_values, idx, near_trend_change);
+            // A MAD outlier is a point outlier only when the raw sample
+            // stands out from its neighbourhood: by more than rounding (a
+            // plateau sample after a step, measured against the plateau, does
+            // not), and by at least QUANTIZATION_MIN_STEPS of the series'
+            // resolution there (a histogram quantile that moved a bucket or
+            // two moved between adjacent values it can take). One that does
+            // not is left to the shift checks below.
+            let stands_out = deviation > rounding
+                && cusum::local_resolution(resolution, idx, near_trend_change)
+                    .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width);
+            let point_outlier = stands_out && mad.outliers.contains(&idx);
+
+            let anomaly_type = if point_outlier && cusum.change_points.contains(&idx) {
+                AnomalyType::Combined
+            } else if point_outlier {
+                AnomalyType::PointOutlier
+            } else if cusum.positive_shifts.contains(&idx) || cusum.negative_shifts.contains(&idx) {
+                AnomalyType::LevelShift
+            } else {
+                // Noise transitions, cliffs and their neighbours are evidence,
+                // but cannot become TrendChange without a sustained robust shift.
+                continue;
+            };
+
+            let point_score = cusum::noise_units(deviation, cusum.point_noise_std_dev);
             // A PointOutlier does not use it, and it costs four robust fits.
             let shift_score =
                 || cusum::noise_units(cusum::step_excess(raw_values, idx), cusum.noise_std_dev);
@@ -1664,7 +1729,7 @@ mod tests {
 
     fn analyze_samples(values: Vec<f64>) -> AnomalyDetectionResult {
         let timestamps = (0..values.len()).map(|i| i as f64).collect();
-        analyze("test", timestamps, values, 1.0).unwrap()
+        analyze("test", timestamps, values, Vec::new(), 1.0).unwrap()
     }
 
     fn trend_indices(result: &AnomalyDetectionResult) -> Vec<usize> {
@@ -1765,7 +1830,11 @@ mod tests {
         }];
         let anomalies = identify_anomalies(
             &result.timestamps,
-            (&result.values, &result.values),
+            Samples {
+                analysed: &result.values,
+                raw: &result.values,
+                resolution: &[],
+            },
             &result.mad_analysis,
             &result.cusum_analysis,
             &result.allan_analysis,
@@ -2240,7 +2309,7 @@ mod tests {
     #[test]
     fn non_finite_values_are_left_out_of_the_analysis_and_counted() {
         let (timestamps, values) = series_with_infinities();
-        let result = analyze("q", timestamps, values, 1.0).unwrap();
+        let result = analyze("q", timestamps, values, Vec::new(), 1.0).unwrap();
         assert!(result.cusum_analysis.mean.is_finite(), "CUSUM mean");
         assert!(result.cusum_analysis.std_dev.is_finite(), "CUSUM std dev");
         if let Some(smoothed) = &result.smoothed_values {
@@ -2259,10 +2328,251 @@ mod tests {
 
     #[test]
     fn a_series_with_no_finite_value_is_refused() {
-        let err = analyze("q", vec![1.0, 2.0], vec![f64::INFINITY, f64::NAN], 1.0)
-            .err()
-            .unwrap()
-            .to_string();
+        let err = analyze(
+            "q",
+            vec![1.0, 2.0],
+            vec![f64::INFINITY, f64::NAN],
+            Vec::new(),
+            1.0,
+        )
+        .err()
+        .unwrap()
+        .to_string();
         assert!(err.contains("no finite value"), "{err}");
+    }
+
+    /// The upper edge and width of the H2 bucket holding `value`, for a
+    /// histogram of grouping power 2 (four buckets per power of two), as a
+    /// `histogram_quantile` reports them.
+    fn h2_bucket(value: f64) -> (f64, f64) {
+        let power = value.log2().floor();
+        let width = 2_f64.powf(power - 2.0);
+        let end = ((value / width).floor() + 1.0) * width - 1.0;
+        (end, width - 1.0)
+    }
+
+    /// A p99 that sits near a bucket edge: the true value wanders by a
+    /// fraction of a bucket, and the quantile hops between two or three
+    /// adjacent buckets for runs of samples. `spike` puts one sample far
+    /// above the rest.
+    fn hopping_quantile(spike: Option<usize>) -> (Vec<f64>, Vec<Option<f64>>) {
+        let noise = seeded_noise(0x86);
+        (0..300)
+            .map(|i| {
+                // Runs of a few samples a bucket below the usual level.
+                let wander = if (i / 7) % 3 == 0 { -0.08 } else { 0.0 };
+                let truth = if Some(i) == spike {
+                    3_000_000.0
+                } else {
+                    110_000.0 * (1.0 + wander + 0.02 * noise[i])
+                };
+                let (end, width) = h2_bucket(truth);
+                (end, Some(width))
+            })
+            .unzip()
+    }
+
+    fn analyze_with_resolution(
+        values: Vec<f64>,
+        resolution: Vec<Option<f64>>,
+    ) -> AnomalyDetectionResult {
+        let timestamps = (0..values.len()).map(|i| i as f64).collect();
+        analyze("test", timestamps, values, resolution, 1.0).unwrap()
+    }
+
+    fn point_outliers(result: &AnomalyDetectionResult) -> Vec<&Anomaly> {
+        result
+            .anomalies
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.anomaly_type,
+                    AnomalyType::PointOutlier | AnomalyType::Combined
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bucket_hops_of_a_histogram_quantile_are_not_point_outliers() {
+        let (values, resolution) = hopping_quantile(None);
+        let mut distinct = values.clone();
+        distinct.sort_by(f64::total_cmp);
+        distinct.dedup();
+        assert!(distinct.len() <= 3, "{distinct:?}");
+        // Without the buckets the hops are point outliers.
+        let without = analyze_samples(values.clone());
+        assert!(!point_outliers(&without).is_empty());
+        let with = analyze_with_resolution(values, resolution);
+        assert!(
+            point_outliers(&with).is_empty(),
+            "{:?}",
+            point_outliers(&with)
+        );
+    }
+
+    #[test]
+    fn a_spike_on_a_histogram_quantile_is_reported() {
+        let (values, resolution) = hopping_quantile(Some(150));
+        let result = analyze_with_resolution(values, resolution);
+        let spike = point_outliers(&result)
+            .into_iter()
+            .find(|a| a.index == 150)
+            .unwrap_or_else(|| panic!("{:?}", result.anomalies));
+        assert!(spike.severity_score >= 10.0, "{spike:?}");
+        assert!(
+            point_outliers(&result).iter().all(|a| a.index == 150),
+            "{:?}",
+            result.anomalies
+        );
+    }
+
+    #[test]
+    fn local_resolution_is_the_coarser_of_the_sample_and_its_neighbours() {
+        let mut resolution = vec![Some(1.0); 100];
+        resolution[50] = Some(8.0);
+        // A sample in a wide bucket is held to its own width.
+        assert_eq!(cusum::local_resolution(&resolution, 50, None), Some(8.0));
+        // A sample in a narrow bucket among wide ones is held to theirs.
+        let mut wide = vec![Some(8.0); 100];
+        wide[50] = Some(1.0);
+        assert_eq!(cusum::local_resolution(&wide, 50, None), Some(8.0));
+        // The median, not the widest: one wide neighbour does not set it.
+        assert_eq!(cusum::local_resolution(&resolution, 49, None), Some(1.0));
+        // Only the sample's own side of a split counts.
+        let mut halves = vec![Some(1.0); 50];
+        halves.extend(vec![Some(8.0); 50]);
+        assert_eq!(cusum::local_resolution(&halves, 49, Some(50)), Some(1.0));
+        assert_eq!(cusum::local_resolution(&halves, 49, None), Some(8.0));
+        // No resolution for the sample, or none at all, is no floor.
+        assert_eq!(cusum::local_resolution(&[], 5, None), None);
+        resolution[10] = None;
+        assert_eq!(cusum::local_resolution(&resolution, 10, None), None);
+    }
+
+    #[test]
+    fn a_constant_plateau_after_a_step_is_not_listed_as_point_outliers() {
+        // Measured against the plateau, its samples do not deviate at all,
+        // and they scored 0.
+        let mut values = vec![0.0; 300];
+        for index in [30, 90, 150, 200] {
+            values[index] = 1.0;
+        }
+        for value in &mut values[250..] {
+            *value = 1000.0;
+        }
+        let result = analyze_samples(values);
+        assert!(
+            result.anomalies.iter().all(|a| a.severity_score > 0.0),
+            "{:?}",
+            result.anomalies
+        );
+        assert!(
+            point_outliers(&result).iter().all(|a| a.index <= 250),
+            "{:?}",
+            result.anomalies
+        );
+    }
+
+    #[test]
+    fn a_plateau_off_by_rounding_is_not_listed_as_point_outliers() {
+        // The trimmed mean of a plateau of 0.3 differs from 0.3 in the last
+        // bits; that residue is not a deviation.
+        let mut values = vec![0.0; 300];
+        for index in [30, 90, 150, 200] {
+            values[index] = 0.001;
+        }
+        for value in &mut values[250..] {
+            *value = 0.3;
+        }
+        assert!(
+            (251..300).any(|i| cusum::local_deviation(&values, i, Some(250)) > 0.0),
+            "no residue to test"
+        );
+        let result = analyze_samples(values);
+        assert!(
+            point_outliers(&result).iter().all(|a| a.index <= 250),
+            "{:?}",
+            result.anomalies
+        );
+    }
+
+    /// `hopping_quantile`'s series as the bucket ends of a histogram of
+    /// grouping power 7, whose buckets are 512 wide near 110000: each of its
+    /// adjacent buckets becomes the next of these.
+    fn hopping_bucket_ends() -> Vec<u64> {
+        let (values, _) = hopping_quantile(None);
+        let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let (_, width) = h2_bucket(low);
+        values
+            .iter()
+            .map(|v| 110_591 + 512 * ((v - low) / (width + 1.0)).round() as u64)
+            .collect()
+    }
+
+    #[test]
+    fn a_histogram_quantile_query_is_held_to_its_buckets() {
+        use ::rez::fixtures::{
+            gauge, map, snap_gauge_histogram, write_dendro, Finish, Source, ANCHOR,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hops.dendro");
+        // One recording holding the same series twice: as a histogram whose
+        // p99 is each tick's one observation, and as a gauge of the bucket
+        // end that p99 reports.
+        let rows = hopping_bucket_ends()
+            .into_iter()
+            .enumerate()
+            .map(|(i, end)| {
+                let ts = ANCHOR + i as u64 * 1_000_000_000;
+                let mut snapshot = snap_gauge_histogram(ts, "lat", "a", end);
+                let metriken_exposition::Snapshot::V2(v2) = &mut snapshot else {
+                    unreachable!()
+                };
+                v2.gauges.push(gauge("lat_gauge", "a", end as i64, None));
+                (snapshot, ts)
+            })
+            .collect();
+        let source = Source {
+            labels: map(&[("source", "rezolus")]),
+            metadata: map(&[]),
+            rows,
+        };
+        write_dendro(&path, &[source], None, Finish::Finalized);
+        let readers = crate::rez_reader::RezReader::open_recordings(
+            &path,
+            metriken_storage::BufferPool::new(8 << 20),
+        )
+        .unwrap();
+        let reader = &readers[0].1;
+        let gauge = detect_anomalies(reader, "sum(lat_gauge)").unwrap();
+        let quantile = detect_anomalies(reader, "histogram_quantile(0.99, lat)").unwrap();
+        assert_eq!(gauge.values, quantile.values);
+        // The gauge has no resolution, so its hops are point outliers; the
+        // quantile's are one or two of its buckets.
+        assert!(!point_outliers(&gauge).is_empty());
+        assert!(
+            point_outliers(&quantile).is_empty(),
+            "{:?}",
+            point_outliers(&quantile)
+        );
+    }
+
+    #[test]
+    fn resolution_stays_with_its_value_when_infinities_are_left_out() {
+        // +Inf points (past the highest bucket) have no finite width; the
+        // widths of the finite points must follow them out of the series.
+        let (hops, widths) = hopping_quantile(None);
+        let mut values = vec![f64::INFINITY; 60];
+        values.extend(hops);
+        let mut resolution = vec![None; 60];
+        resolution.extend(widths);
+        let result = analyze_with_resolution(values, resolution);
+        assert_eq!(result.infinite_points, 60);
+        assert!(
+            point_outliers(&result).is_empty(),
+            "{:?}",
+            point_outliers(&result)
+        );
     }
 }
