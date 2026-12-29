@@ -483,12 +483,19 @@ pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>
     (values[index] - trimmed_mean(&neighbours)).abs()
 }
 
+/// The largest magnitude among `values[index]` and its neighbourhood
+/// (`neighbourhood`): the scale against which `local_deviation` is rounding.
+pub(super) fn local_magnitude(values: &[f64], index: usize, split: Option<usize>) -> f64 {
+    neighbourhood(values.len(), index, split)
+        .chain(std::iter::once(index))
+        .fold(0.0_f64, |max, i| max.max(values[i].abs()))
+}
+
 /// How finely `values[index]` and its neighbourhood (`neighbourhood`) are
 /// resolved, from each sample's `resolution` (the width of the band its value
 /// is known within): the larger of the sample's own and the median of its
-/// neighbours'. A deviation from the neighbourhood smaller than this is a
-/// step between adjacent resolvable values. `None` when the sample has no
-/// resolution.
+/// neighbours'. A deviation from the neighbourhood smaller than this is below
+/// what the values resolve. `None` when the sample has no resolution.
 pub(super) fn local_resolution(
     resolution: &[Option<f64>],
     index: usize,

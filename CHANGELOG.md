@@ -461,23 +461,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   sorted on the anomaly count.
   The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
   before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
-  and never LOW. `extract-features` records are schema 8. (#1743)
-- **`rezolus mcp detect-anomalies` no longer lists a histogram quantile's
-  bucket hops, or samples that do not stand out, as point anomalies.** A
-  `histogram_quantile` is the upper edge of the bucket the quantile fell in,
-  so a quantile near a bucket edge hops between adjacent buckets, and 5.x
-  and the 6.0 alphas listed every sample of such a hop as a PointOutlier or
-  Combined anomaly; they also listed the samples of a constant plateau after
-  a step with a severity of 0. A PointOutlier or Combined anomaly is now a
-  sample at least 3 bucket widths from its neighbourhood on a histogram
-  quantile (the width of the bucket the query reports for it, or the median
-  of its neighbours', whichever is larger), and more than rounding from it
-  on any series; a sample that is not, but is a CUSUM shift, is held to the
-  LevelShift floor instead. A spike of many buckets is still listed. On a
-  sweep of three recordings, PointOutliers fell from 1,851 to 1,316, 605 to
-  323 and 131 to 62, and Combined anomalies from 687 to 582, 138 to 70 and
-  25 to 12. The sweep's summary prints the anomalies' counts by kind.
-  `extract-features` lists the same anomalies as `detect-anomalies`.
+  and never LOW. (#1743)
+- **`rezolus mcp detect-anomalies` lists fewer false point anomalies.** A
+  `histogram_quantile` is the upper edge of a bucket, so a quantile near an
+  edge alternates between adjacent buckets. 5.x and the 6.0 alphas listed
+  such samples as PointOutlier or Combined, and also samples equal to their
+  neighbours. On a histogram quantile (`histogram_quantile`,
+  `histogram_quantiles` or `histogram_percentiles`), a sample must now be at
+  least 3 bucket widths from its neighbours; a bucket that holds one value
+  has no width, so this floor does not apply to exact buckets. On any series
+  it must differ from them by more than rounding. Quantiles of histograms
+  scraped from Prometheus can still be over-reported. The sweep prints
+  counts by kind. `extract-features` records are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
