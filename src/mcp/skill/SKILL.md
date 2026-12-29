@@ -38,6 +38,9 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    `{t, min, lo, median, hi, max}` over the points in it (`lo` and `hi` are
    the `band` quantiles, default `[0.25, 0.75]`), with `decimated: true`,
    `bucket_width` in seconds and `raw_points`, the series' point count.
+   A bucket covers a multiple of `bucket_width` from the Unix epoch; a point
+   less than 1e-4 bucket widths before a boundary is counted in the bucket
+   after it.
    Non-finite points are left out of the buckets and counted in
    `nonfinite_points`. To get every point, pass `points` at least
    `raw_points`; it has no upper limit. Pass `start` and `end` (from

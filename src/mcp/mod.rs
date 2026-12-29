@@ -1904,11 +1904,13 @@ pub fn command() -> Command {
                      as the MCP query tool returns it: each series over --points as at most\n\
                      that many buckets {t, min, lo, median, hi, max}, with decimated: true,\n\
                      bucket_width in seconds and raw_points, and each other series with all\n\
-                     its values. Non-finite points are left out of the buckets and counted\n\
-                     in nonfinite_points. When no series has more points than --points, only\n\
-                     the statistics are printed. --band LO,HI sets the quantiles lo and hi\n\
-                     (default 0.25,0.75, the IQR). The statistics use every point; with\n\
-                     --above no JSON is printed.\n\n\
+                     its values. A bucket covers a multiple of bucket_width from the Unix\n\
+                     epoch, and a point less than 1e-4 bucket widths before a boundary is\n\
+                     counted in the bucket after it. Non-finite points are left out of the\n\
+                     buckets and counted in nonfinite_points. When no series has more points\n\
+                     than --points, only the statistics are printed. --band LO,HI sets the\n\
+                     quantiles lo and hi (default 0.25,0.75, the IQR). The statistics use every\n\
+                     point; with --above no JSON is printed.\n\n\
                      EXAMPLES:\n    \
                      # Total cycles per second across all CPUs\n    \
                      rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'\n\n    \

@@ -1278,11 +1278,13 @@ statistics are followed by one line of JSON holding the whole result,
 as the MCP query tool returns it: each series over --points as at most
 that many buckets {t, min, lo, median, hi, max}, with decimated: true,
 bucket_width in seconds and raw_points, and each other series with all
-its values. Non-finite points are left out of the buckets and counted
-in nonfinite_points. When no series has more points than --points, only
-the statistics are printed. --band LO,HI sets the quantiles lo and hi
-(default 0.25,0.75, the IQR). The statistics use every point; with
---above no JSON is printed.
+its values. A bucket covers a multiple of bucket_width from the Unix
+epoch, and a point less than 1e-4 bucket widths before a boundary is
+counted in the bucket after it. Non-finite points are left out of the
+buckets and counted in nonfinite_points. When no series has more points
+than --points, only the statistics are printed. --band LO,HI sets the
+quantiles lo and hi (default 0.25,0.75, the IQR). The statistics use every
+point; with --above no JSON is printed.
 
 EXAMPLES:
     # Total cycles per second across all CPUs
