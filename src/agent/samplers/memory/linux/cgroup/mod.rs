@@ -153,10 +153,8 @@ impl State {
 
     /// Read every cgroup without the group's write lock, then publish under
     /// it. A frame built while the sweep reads copies the previous sweep,
-    /// which is unchanged and consistent with its window. Holding the lock
-    /// through the reads made every frame built during a sweep reuse its
-    /// cached copy, and with a sampler interval equal to the stream's that
-    /// was nearly every frame (`AcquisitionGroup::begin_staged`).
+    /// which is unchanged and consistent with its window
+    /// (`AcquisitionGroup::begin_staged`).
     fn sweep(&mut self, root: &Path) -> std::io::Result<usize> {
         let staged = CGROUP_MEMORY_ACQ.begin_staged();
         let sweep = self.stage(root)?;
@@ -658,6 +656,52 @@ mod tests {
         assert_eq!(
             memory_name(Path::new(&long)),
             format!("/{}", "x".repeat(63))
+        );
+    }
+
+    /// The sweep reads cgroupfs before it takes the group's write lock, so a
+    /// frame built while it reads can copy the group. `memory.current` is a
+    /// FIFO here: the sweep blocks reading it until the test writes, and the
+    /// test can open it for writing only once the sweep has opened it.
+    #[test]
+    fn a_sweep_reads_before_it_takes_the_groups_lock() {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        let _registry = clean_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let group = dir.path().join("group");
+        std::fs::create_dir(&group).unwrap();
+        let fifo = group.join("memory.current");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let root = dir.path().to_path_buf();
+        let sweep = std::thread::spawn(move || State::default().sweep(&root));
+        // A nonblocking open for writing fails until a reader has the FIFO
+        // open, so this returns once the sweep is reading it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut writer = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+            {
+                Ok(writer) => break writer,
+                Err(_) if Instant::now() < deadline && !sweep.is_finished() => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("the sweep never opened memory.current: {e}"),
+            }
+        };
+        let readable = CGROUP_MEMORY_ACQ.try_snapshot_read().is_some();
+        let revision = CGROUP_MEMORY_ACQ.snapshot_revision();
+        writer.write_all(b"4096").unwrap();
+        drop(writer);
+        assert_eq!(sweep.join().unwrap().unwrap(), 1);
+        assert!(readable, "the sweep held the write lock while it read");
+        assert!(
+            revision.is_some(),
+            "the sweep began a revision while it read"
         );
     }
 

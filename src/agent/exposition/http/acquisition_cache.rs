@@ -448,9 +448,10 @@ mod tests {
     /// A sweep that outlasts several stream intervals delays no frame, whether
     /// it is reading or publishing: each frame repeats the last finished
     /// sweep, and the stream sends no row for it until the sweep finishes.
-    /// The sweep thread holds its stage until the frames are built, so a frame
-    /// that waited for it would never return; the time bound only makes that
-    /// failure a message rather than a hang.
+    /// The sweep thread holds its stage until every frame has arrived, so a
+    /// frame that waited for it would never be built. The frames are built
+    /// on a thread of their own and each is awaited for at most `BOUND`, so
+    /// such a wait fails with a message rather than hanging.
     #[test]
     fn a_sweep_longer_than_the_stream_interval_does_not_delay_a_frame() {
         let _serialize = super::super::snapshot::BUILDER_TEST_LOCK
@@ -459,7 +460,10 @@ mod tests {
         const NAME: &str = "unattributed/every_pass_probe";
         const INTERVAL: Duration = Duration::from_millis(50);
         const BOUND: Duration = Duration::from_secs(5);
-        let long = |cache: &mut V3Builder| {
+        const FRAMES: usize = 4;
+        fn long(
+            cache: &mut V3Builder,
+        ) -> Option<metriken_exposition::group_builder::LongGroupSnapshot> {
             cache
                 .build_stream(vec![])
                 .into_iter()
@@ -467,7 +471,7 @@ mod tests {
                     StreamGroup::Long(g) if g.name == NAME => Some(g),
                     _ => None,
                 })
-        };
+        }
         let mut cache = V3Builder::new();
         let guard = EVERY_PASS_GROUP.acquire_blocking();
         EVERY_PASS_GAUGE.set_metadata(5, [("name".into(), "/slow".into())].into());
@@ -481,27 +485,38 @@ mod tests {
                 let staged = EVERY_PASS_GROUP.begin_staged();
                 let guard = publishing.then(|| staged.publish_blocking());
                 started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
+                // Released by the test, or by its sender dropping when the
+                // test fails; either way the guard is dropped and the lock freed.
+                if release_rx.recv().is_err() {
+                    return;
+                }
                 if let Some(guard) = guard {
                     EVERY_PASS_GAUGE.set(5, 2);
                     guard.finish();
                 }
             });
             started_rx.recv().unwrap();
-            for _ in 0..4 {
-                let start = std::time::Instant::now();
-                let frame = long(&mut cache).unwrap();
-                let built = start.elapsed();
-                assert!(
-                    built < BOUND,
-                    "publishing={publishing}: a frame took {built:?}"
-                );
+            let (frame_tx, frame_rx) = std::sync::mpsc::channel();
+            let builder = std::thread::spawn(move || {
+                for _ in 0..FRAMES {
+                    let frame = long(&mut cache).unwrap();
+                    if frame_tx.send(frame).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(INTERVAL);
+                }
+                cache
+            });
+            for i in 0..FRAMES {
+                let frame = frame_rx.recv_timeout(BOUND).unwrap_or_else(|e| {
+                    panic!("publishing={publishing}: frame {i} not built within {BOUND:?}: {e}")
+                });
                 assert_eq!(frame.window, finished.window, "publishing={publishing}");
                 assert_eq!(frame.occupants, finished.occupants);
-                std::thread::sleep(INTERVAL);
             }
             release_tx.send(()).unwrap();
             sweep.join().unwrap();
+            cache = builder.join().unwrap();
         }
         let after = long(&mut cache).unwrap();
         assert_eq!(after.occupants[0].gauges, vec![Some(2)]);

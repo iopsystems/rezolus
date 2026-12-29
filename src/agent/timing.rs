@@ -414,7 +414,7 @@ impl AcquisitionGroup {
     pub(crate) fn acquire(&self) -> AcquisitionGuard<'_> {
         assert!(
             !self.caches_snapshots(),
-            "cached groups require acquire_blocking() on a blocking worker"
+            "cached groups require begin_staged() and publish_blocking() on a blocking worker"
         );
         self.begin_guard()
     }
@@ -445,10 +445,11 @@ impl AcquisitionGroup {
         guard
     }
 
-    /// Acquire on a blocking worker. Cached groups may wait for a snapshot
-    /// copy, so this must not run on a Tokio async worker.
-    // Only called from the Linux `memory_cgroup` sampler.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Acquire on a blocking worker, publishing at once for a cached group.
+    /// Cached groups may wait for a snapshot copy, so this must not run on a
+    /// Tokio async worker. Tests only: production code stages a cached
+    /// group's reads with [`begin_staged`](Self::begin_staged).
+    #[cfg(test)]
     pub(crate) fn acquire_blocking(&self) -> AcquisitionGuard<'_> {
         if self.caches_snapshots() {
             self.begin_staged().publish_blocking()
@@ -462,17 +463,14 @@ impl AcquisitionGroup {
     /// copy can see. [`StagedAcquisition::publish_blocking`] then takes the
     /// write lock to change values, membership and labels.
     ///
-    /// A sweep that read under the lock would hold it for the whole sweep.
-    /// The stream builds its frame right after the pass dispatches the sweep,
-    /// so with a sampler interval equal to the stream interval every frame
-    /// found the lock held, reused its cached copy, and sent no row: the
-    /// copy is only refreshed by a build, and no build saw the lock free
-    /// between one sweep's end and the next one's start. Reading unlocked
-    /// leaves the previous sweep's values in place, consistent with its
-    /// window, for a frame to copy while this sweep reads.
+    /// Keep long reads here rather than under the write lock. A frame built
+    /// while the lock is held reuses its cached copy, and `/metrics/stream`
+    /// sends no row for a window that did not advance. While this stage
+    /// reads, the previous sweep's values stay in place, consistent with
+    /// its window, for a frame to copy.
     ///
-    /// Dropping it unpublished changes nothing, as `discard()` would, and
-    /// leaves the cached copy valid.
+    /// Dropping it unpublished changes nothing: the window, the revision and
+    /// the cached copy stay.
     // Only called from the Linux `memory_cgroup` sampler and tests.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn begin_staged(&self) -> StagedAcquisition<'_> {
@@ -641,6 +639,8 @@ impl<'a> StagedAcquisition<'a> {
     /// `discard()`) it. Keep the work under it free of I/O: a frame built
     /// while it is held reuses the cached copy, so a sweep that finished
     /// before it and was not yet copied is never sent.
+    // Only called from the Linux `memory_cgroup` sampler and tests.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn publish_blocking(self) -> AcquisitionGuard<'a> {
         let Self { group, mut guard } = self;
         guard.snapshot_write = Some(group.snapshot_lock.blocking_write());
@@ -720,7 +720,7 @@ mod tests {
             .copied()
             .or_else(|| error.downcast_ref::<String>().map(String::as_str))
             .unwrap();
-        assert!(message.contains("acquire_blocking()"));
+        assert!(message.contains("begin_staged()"));
         let worker = cached.clone();
         tokio::task::spawn_blocking(move || worker.acquire_blocking().finish())
             .await
