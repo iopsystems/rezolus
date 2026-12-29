@@ -2518,10 +2518,11 @@ descriptors inside the kernel. `copy_file_range` does the same between two
 files, and the filesystem may share extents or copy on the server instead.
 `splice` moves data between a pipe and another descriptor. `tee` duplicates a
 pipe's contents into a second pipe without consuming them. `vmsplice` maps
-user memory into a pipe, or fills user memory from one. `sendfile64`, a 32-bit ABI call, is in the class too, but
-neither the x86_64 nor the aarch64 syscall table has it. A server that
-switches to `sendfile` trades `read` and `write` calls for these, so they have
-a class of their own. Agents before 6.0.0-alpha.217 count them as `other`.
+user memory into a pipe, or fills user memory from one. `sendfile64`, a 32-bit
+ABI call, is in the class too, but neither the x86_64 nor the aarch64 syscall
+table has it. A server that switches to `sendfile` trades `read` and `write`
+calls for these, so they have a class of their own. Agents before
+6.0.0-alpha.217 count them as `other`.
 
 ## TCP
 
