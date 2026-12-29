@@ -120,9 +120,9 @@ mod batch_by_group_tests {
 
     /// Non-consecutive registrations naming the SAME group (by pointer)
     /// merge into one batch, preserving member order — the exact shape
-    /// `syscall_latency`'s 16 `.histogram()` calls rely on: every call
+    /// `syscall_latency`'s `.histogram()` calls rely on: every call
     /// names `&LATENCIES_ACQ`, and they must all land in one batch stamped
-    /// once, not 16.
+    /// once, not once per call.
     #[test]
     fn non_consecutive_same_group_registrations_merge_preserving_order() {
         let items = vec![
@@ -1473,7 +1473,7 @@ where
     ///
     /// Unlike `counters`/`cpu_counters`, `group` here is NOT required to be
     /// unique per call: registering several histograms against the SAME
-    /// group is how a multi-member metric family (e.g. syscall_latency's 16
+    /// group is how a multi-member metric family (e.g. syscall_latency's
     /// op-class latency histograms) shares one read section instead of
     /// getting one each — `build()` batches every `.histogram()` call that
     /// named the same group (by pointer identity) into one

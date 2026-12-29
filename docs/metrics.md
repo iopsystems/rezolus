@@ -2512,15 +2512,16 @@ calls that block until data reaches the device. They are kept apart from
 so that their latency, a device round trip, is visible on its own. The class
 table is `syscall_lut()` in `src/agent/samplers/syscall/linux/mod.rs`.
 
-The `transfer` class is the calls that have the kernel move data for the
-caller in place of a `read` and a `write`: `sendfile` and `copy_file_range`
-copy between two file descriptors inside the kernel, `splice` moves data
-between a pipe and another descriptor, `tee` duplicates a pipe's contents into
-a second pipe without consuming them, and `vmsplice` moves user memory into or
-out of a pipe. `sendfile64`, a 32-bit ABI call, is in the class too, but
+The `transfer` class is the calls that move or duplicate data without a `read`
+into a user buffer and a `write` out of it. `sendfile` copies between two file
+descriptors inside the kernel. `copy_file_range` does the same between two
+files, and the filesystem may share extents or copy on the server instead.
+`splice` moves data between a pipe and another descriptor. `tee` duplicates a
+pipe's contents into a second pipe without consuming them. `vmsplice` maps
+user memory into a pipe, or fills user memory from one. `sendfile64`, a 32-bit ABI call, is in the class too, but
 neither the x86_64 nor the aarch64 syscall table has it. A server that
 switches to `sendfile` trades `read` and `write` calls for these, so they have
-a class of their own. Agents before 6.0.0-alpha.216 count them as `other`.
+a class of their own. Agents before 6.0.0-alpha.217 count them as `other`.
 
 ## TCP
 

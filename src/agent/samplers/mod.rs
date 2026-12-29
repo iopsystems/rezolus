@@ -53,10 +53,10 @@ pub static SAMPLERS: [SamplerEntry] = [..];
 /// group — not one group per instance. `cpu_usage`'s three `cpu_counters`
 /// groups (`cpu`, `softirq`, `softirq_time`) are three separate BPF maps —
 /// three separate read sections — each internally a per-CPU sweep of LIKE
-/// entities (one group per map, not one per CPU). syscall_latency's 16
-/// syscall-class latency histograms are the inverse shape: sixteen BPF
-/// maps, but ONE read section over one conceptual family ("syscall
-/// latency", distinguished by an `op` label) — one group, not sixteen.
+/// entities (one group per map, not one per CPU). syscall_latency's
+/// syscall-class latency histograms are the inverse shape: one BPF map per
+/// class, but ONE read section over one conceptual family ("syscall
+/// latency", distinguished by an `op` label) — one group, not one per class.
 ///
 /// DIFFERENT metric families keep separate groups even when their reads
 /// happen back-to-back inside the same sampler's refresh: tcp_receive's

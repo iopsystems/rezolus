@@ -510,7 +510,7 @@ pub const OP_CLASSES: usize = 18;
 /// `counters` map, and the `case` in mod.bpf.c that picks the class's
 /// latency histogram and per-cgroup map. The tests below check each table
 /// here, and the program's switches, against it.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(test)]
 pub const OPS: [&str; OP_CLASSES] = [
     "other",
     "read",
@@ -646,16 +646,23 @@ mod op_class_tests {
 
     /// The maps each `switch (group)` in mod.bpf.c increments, by index
     /// (`default` is index 0), named by the text between `&` and the
-    /// following `,`.
+    /// following `,`. Panics if an arm runs into the next one.
     fn bpf_switch(incr: &str) -> Vec<(usize, String)> {
         let source = include_str!("mod.bpf.c");
         let mut arms = Vec::new();
         let mut index = None;
+        let mut open = false;
         for line in source.lines().map(str::trim) {
             if let Some(n) = line.strip_prefix("case ").and_then(|c| c.strip_suffix(':')) {
+                assert!(!open, "no break before case {n}");
+                open = true;
                 index = Some(n.parse::<usize>().expect("a numeric case"));
             } else if line == "default:" {
+                assert!(!open, "no break before default");
+                open = true;
                 index = Some(0);
+            } else if line == "break;" {
+                open = false;
             } else if let Some(rest) = line.strip_prefix(incr) {
                 if let Some(i) = index.take() {
                     let map = rest.split(',').next().unwrap();

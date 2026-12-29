@@ -95,14 +95,15 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // metadata calls that complete from cache.
         "fsync" | "fdatasync" | "sync" | "syncfs" | "msync" => 16,
 
-        // 17: Transfer: calls that have the kernel move data for the
-        // caller in place of a read and a write. sendfile and
-        // copy_file_range copy between two descriptors inside the kernel;
-        // splice moves data between a pipe and another descriptor; tee
-        // duplicates a pipe's contents into a second pipe without
-        // consuming them; vmsplice moves user memory into or out of a
-        // pipe. `sendfile64` is a 32-bit ABI call, in neither the x86_64
-        // nor the aarch64 table.
+        // 17: Transfer: calls that move or duplicate data without a read
+        // into a user buffer and a write out of it. sendfile copies
+        // between two descriptors inside the kernel; copy_file_range does
+        // the same between two files, and the filesystem may share extents
+        // or copy on the server instead; splice moves data between a pipe
+        // and another descriptor; tee duplicates a pipe's contents into a
+        // second pipe without consuming them; vmsplice maps user memory
+        // into a pipe, or fills user memory from one. `sendfile64` is a
+        // 32-bit ABI call, in neither the x86_64 nor the aarch64 table.
         "sendfile" | "sendfile64" | "splice" | "vmsplice" | "tee" | "copy_file_range" => 17,
 
         // no group defined for these syscalls
