@@ -51,6 +51,7 @@ use crate::analysis::record::{Context, Coverage};
 /// (Deliberately excludes the synthetic `unattributed`.)
 pub(crate) const EXPECTED_SUBSYSTEMS: &[&str] = &[
     "blockio",
+    "clock_sync",
     "cpu_bandwidth",
     "cpu_branch",
     "cpu_cores",
@@ -177,6 +178,10 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cgroup_syscall", "syscall"),
     ("cgroup_xfs_log_wait_time", "xfs_log"),
     ("cgroup_xfs_log_waits", "xfs_log"),
+    // Not prefix-recoverable: `clock_synchronized` is not `clock_sync_`.
+    ("clock_estimated_error", "clock_sync"),
+    ("clock_maximum_error", "clock_sync"),
+    ("clock_synchronized", "clock_sync"),
     ("core_c10_residency", "cpu_power"),
     ("core_c1_residency", "cpu_power"),
     ("core_c2_residency", "cpu_power"),

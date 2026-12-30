@@ -32,6 +32,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
+  `clock_maximum_error` and `clock_estimated_error`, from one read-only
+  `adjtimex` call every 10 s (`interval`), so a recording shows the state of
+  the host's system clock at each reading: whether the kernel considers it
+  synchronized, and the kernel's error bounds for it (#1058). The gauges do
+  not describe the recording's own timestamps, which are the clock's reading
+  at agent start plus monotonic time: if the clock is stepped after the agent
+  starts, `clock_synchronized` can read 1 while the timestamps keep the
+  original error until the agent restarts. The bounds are only what
+  the time daemon told the kernel: with no daemon, and after a clock step
+  until the daemon writes again, both sit at 16 s, which means unknown. On a
+  chrony host without `rtcsync`, `clock_synchronized` reads 0 while the
+  maximum error stays small. A sandbox that refuses the call reports the
+  sampler unsupported. The viewer's Rezolus section has a Clock card.
 - The agent's `systeminfo` records the host's block devices as `storage`:
   per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
   model, serial, firmware revision, namespace id, capacity, logical and
