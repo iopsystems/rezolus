@@ -11,6 +11,7 @@
 #include <bpf/bpf_tracing.h>
 
 #define CPU_USAGE_GROUP_WIDTH 8
+#define LIFECYCLE_GROUP_WIDTH 8
 #define MAX_CPUS 1024
 #define SOFTIRQ_GROUP_WIDTH 16
 
@@ -38,6 +39,17 @@ const volatile __u8 cgroup_attribution = 0;
 #define USER_OFFSET 0
 #define SYSTEM_OFFSET 1
 #define EXITED_OFFSET 2
+
+// the offsets to use in the `lifecycle` group: execs, then process exits by
+// cause (see exit_cause)
+#define EXEC_OFFSET 0
+#define EXIT_ZERO 1
+#define EXIT_NONZERO 2
+#define EXIT_SIGKILL 3
+#define EXIT_SIGSEGV 4
+#define EXIT_SIGBUS 5
+#define EXIT_SIGABRT 6
+#define EXIT_SIGNAL_OTHER 7
 
 // the offsets to use in the `softirqs` group
 #define HI 0
@@ -212,6 +224,173 @@ struct {
 } process_start_times SEC(".maps");
 
 /*
+ * process lifecycle counters
+ */
+
+// per-cpu counts of successful execs (EXEC_OFFSET) and of process exits by
+// cause (EXIT_ZERO .. EXIT_SIGNAL_OTHER), on the CPU the exec or the exit ran
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CPUS* LIFECYCLE_GROUP_WIDTH);
+} lifecycle SEC(".maps");
+
+// Whether sched_process_exit passes `group_dead` as its second argument
+// (6.16+), set from the tracepoint's arity in kernel BTF. With it 0 the
+// verifier treats the branch reading ctx[1] as dead, as scheduler's
+// sched_switch_prev_state does for its fourth argument.
+const volatile __u8 exit_group_dead_arg = 0;
+
+/*
+ * Without the group_dead argument, a group's last exit is read from
+ * signal->live, which do_exit decrements before this tracepoint: every thread
+ * that reaches the tracepoint after the last decrement reads 0, and the
+ * threads of a group killed together (a fatal signal, exit_group) reach it at
+ * about the same time. So the exit is counted once by the group's identity,
+ * its tgid and its leader's start time:
+ *
+ * - A thread that reads live as 0 while signal->nr_threads is above 1 counts
+ *   only if its insert of the identity succeeds; the insert with BPF_NOEXIST
+ *   is atomic, so of several such threads exactly one counts.
+ * - A thread that reads nr_threads as 1 is the group's only thread left:
+ *   nr_threads falls in __exit_signal, when a thread is released, a zombie
+ *   leader still counts in it, and a thread is released after it passes this
+ *   tracepoint. Any other thread that read live as 0 has therefore already
+ *   inserted, so this one counts only if the identity is absent, inserts
+ *   nothing, and removes the identity if present. A single-threaded process
+ *   never inserts.
+ *
+ * With group_dead the map is not created.
+ *
+ * A hash map, against principle 5: the key is a (tgid, start time) pair, and
+ * an array slot taken by another group would count this one twice or not at
+ * all. It is used only by threads that read signal->live as 0, one or two
+ * hash operations per such thread, never on a scheduler or per-event path.
+ *
+ * LRU, with a list per CPU (BPF_F_NO_COMMON_LRU): an entry is needed only
+ * while the group's other threads finish do_exit; the group's last thread
+ * removes it, and otherwise only later inserts on the CPU that made it evict
+ * it. Userspace sets max_entries to
+ * EXIT_DEDUP_PER_CPU per possible CPU. A group is counted twice only when
+ * that CPU inserts for about EXIT_DEDUP_PER_CPU other multithreaded process
+ * exits (eviction frees several entries at a time) before the group's last
+ * thread reaches this tracepoint. It is missed only when every insert for the
+ * group fails, because no entry can be reclaimed, and no thread arrives with
+ * nr_threads == 1 (an exited leader is in nr_threads until it is released).
+ */
+#define EXIT_DEDUP_PER_CPU 32
+
+struct exit_key {
+    u32 tgid;
+    u32 pad;
+    u64 start_time;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(map_flags, BPF_F_NO_COMMON_LRU);
+    __type(key, struct exit_key);
+    __type(value, u8);
+    __uint(max_entries, MAX_CPUS* EXIT_DEDUP_PER_CPU);
+} exit_counted SEC(".maps");
+
+// Per-cgroup lifecycle counts, one copy each: execs and exits are rare next
+// to the events the CgroupCounters maps count (principle 7). The eight maps
+// take 256 KiB with one copy (32 KiB each); with CGROUP_SHARDS copies they
+// would take 4 MiB, to spread writes that seldom contend.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exec SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_zero SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_nonzero SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_sigkill SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_sigsegv SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_sigbus SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_sigabrt SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_exit_signal_other SEC(".maps");
+
+/*
+ * The `lifecycle` offset for a task's exit_code, as do_exit stores it: a
+ * normal exit is the status in bits 8-15 with the low byte 0; a death by
+ * signal is the signal number in bits 0-6, with 0x80 set when it dumped
+ * core. The signal numbers are the same on x86_64 and arm64.
+ */
+static __always_inline u32 exit_cause(u32 exit_code) {
+    u32 signal = exit_code & 0x7f;
+
+    if (signal == 0)
+        return ((exit_code >> 8) & 0xff) ? EXIT_NONZERO : EXIT_ZERO;
+
+    switch (signal) {
+    case 9: // SIGKILL
+        return EXIT_SIGKILL;
+    case 11: // SIGSEGV
+        return EXIT_SIGSEGV;
+    case 7: // SIGBUS
+        return EXIT_SIGBUS;
+    case 6: // SIGABRT
+        return EXIT_SIGABRT;
+    default:
+        return EXIT_SIGNAL_OTHER;
+    }
+}
+
+/*
  * Per-process counts kept per CPU copy (cgroup_copy; where sysfs reports the
  * L3 topology, no copy is shared by two L3 caches unless there are more L3
  * caches than copies), for the
@@ -310,6 +489,65 @@ struct {
     __type(value, u64);
     __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_exited SEC(".maps");
+
+/*
+ * The cgroup id of `task`, or MAX_CGROUPS when it has none to count against.
+ * A cgroup seen for the first time is sent to userspace and every per-cgroup
+ * counter of its id is zeroed, whichever program sees it first.
+ */
+static __always_inline u32 resolve_cgroup(struct task_struct* task, bool btf) {
+    u32 cgroup_id = 0;
+    u64 serial_nr = 0;
+    struct task_group* tg = task_group_of(task, btf, &cgroup_id, &serial_nr);
+    if (!tg || cgroup_id >= MAX_CGROUPS)
+        return MAX_CGROUPS;
+
+    if (handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr, &cgroup_serial_numbers,
+                               &cgroup_info) == 0) {
+        cgroup_zero(&cgroup_user, cgroup_id);
+        cgroup_zero(&cgroup_system, cgroup_id);
+        cgroup_zero(&cgroup_exited, cgroup_id);
+
+        u64 zero = 0;
+        bpf_map_update_elem(&cgroup_exec, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_zero, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_nonzero, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_sigkill, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_sigsegv, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_sigbus, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_sigabrt, &cgroup_id, &zero, BPF_ANY);
+        bpf_map_update_elem(&cgroup_exit_signal_other, &cgroup_id, &zero, BPF_ANY);
+    }
+
+    return cgroup_id;
+}
+
+// Count an exit of `cause` (an offset in `lifecycle`) against `cgroup_id`.
+static __always_inline void cgroup_count_exit(u32 cgroup_id, u32 cause) {
+    switch (cause) {
+    case EXIT_ZERO:
+        array_incr(&cgroup_exit_zero, cgroup_id);
+        break;
+    case EXIT_NONZERO:
+        array_incr(&cgroup_exit_nonzero, cgroup_id);
+        break;
+    case EXIT_SIGKILL:
+        array_incr(&cgroup_exit_sigkill, cgroup_id);
+        break;
+    case EXIT_SIGSEGV:
+        array_incr(&cgroup_exit_sigsegv, cgroup_id);
+        break;
+    case EXIT_SIGBUS:
+        array_incr(&cgroup_exit_sigbus, cgroup_id);
+        break;
+    case EXIT_SIGABRT:
+        array_incr(&cgroup_exit_sigabrt, cgroup_id);
+        break;
+    default:
+        array_incr(&cgroup_exit_signal_other, cgroup_id);
+        break;
+    }
+}
 
 /*
  * task_start_times holds, per pid, the start_time of the task instance whose
@@ -754,20 +992,9 @@ static __always_inline int handle_cpuacct_account_field(struct task_struct* task
     if (!cgroup_attribution)
         return 0;
 
-    u32 cgroup_id = 0;
-    u64 serial_nr = 0;
-    struct task_group* tg = task_group_of(task, btf, &cgroup_id, &serial_nr);
-    if (!tg || cgroup_id >= MAX_CGROUPS)
+    u32 cgroup_id = resolve_cgroup(task, btf);
+    if (cgroup_id >= MAX_CGROUPS)
         return 0;
-
-    int ret = handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr, &cgroup_serial_numbers,
-                                     &cgroup_info);
-    if (ret == 0) {
-        // New cgroup detected, zero the counters
-        cgroup_zero(&cgroup_user, cgroup_id);
-        cgroup_zero(&cgroup_system, cgroup_id);
-        cgroup_zero(&cgroup_exited, cgroup_id);
-    }
 
     if (delta_utime > 0) {
         cgroup_add(&cgroup_user, cgroup_id, delta_utime);
@@ -848,9 +1075,100 @@ static __always_inline void retire_task(struct task_struct* task, bool btf, u32 
     }
 }
 
+// task->flags: a kernel thread
+#define PF_KTHREAD 0x00200000
+// signal->flags: a group exit, or (from 6.1) the group's last thread to enter
+// do_exit, has set group_exit_code. The same value from 5.8 on.
+#define SIGNAL_GROUP_EXIT 0x00000004
+
+/*
+ * Count a process exit: once per thread group, at the exit of its last
+ * thread. A thread's exit is not counted on its own; task_create in the
+ * scheduler sampler counts threads.
+ *
+ * The cause is the status the parent's wait reports, by the rule
+ * wait_task_zombie applies (the same expression from 5.8 to 6.12): the
+ * group's group_exit_code when SIGNAL_GROUP_EXIT is set, else the group
+ * leader's exit_code. SIGNAL_GROUP_EXIT is set by exit_group and by a fatal
+ * signal; from 6.1, synchronize_group_exit also sets it, with that thread's
+ * code, when the group's last thread enters do_exit, so it is always set by
+ * the time the last thread reaches this tracepoint. Before 6.1, a group that
+ * ends without a group exit is read from the leader's exit_code, which
+ * do_exit stores after decrementing signal->live: a leader that has begun
+ * exiting but not yet stored its code is read as exit_zero if another thread
+ * counts the exit in that interval.
+ *
+ * A core dump before 5.17 sets SIGNAL_GROUP_COREDUMP in place of
+ * SIGNAL_GROUP_EXIT while it runs, but the dumping thread is alive until it
+ * sets SIGNAL_GROUP_EXIT again (coredump_finish), so the group's last exit
+ * always sees the group exit. The core-dump bit, 0x80, does not change the
+ * cause.
+ *
+ * The old leader that a non-leader exec kills in de_thread exits while the
+ * exec'ing thread lives, so it is not a group's last exit, and the group's
+ * exit is counted once when it ends. Threads killed by that exec are not
+ * counted either.
+ *
+ * Kernel threads are not counted: before 5.17 kthread() passes the thread
+ * function's return value to do_exit, which is not an exit status (-EINTR
+ * would read as a signal).
+ */
+static __always_inline void count_exit(u64* ctx, struct task_struct* task, bool btf) {
+    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)
+        return;
+
+    bool group_dead;
+    if (exit_group_dead_arg)
+        group_dead = (bool)ctx[1];
+    else
+        group_dead = BPF_CORE_READ(task, signal, live.counter) == 0;
+
+    if (!group_dead)
+        return;
+
+    // See exit_counted.
+    if (!exit_group_dead_arg) {
+        struct exit_key key = {};
+        key.tgid = BTF_READ(btf, task, tgid);
+        key.start_time = BPF_CORE_READ(task, group_leader, start_time);
+        u8 one = 1;
+        if (BPF_CORE_READ(task, signal, nr_threads) == 1) {
+            // Every other thread is released, so any that read live as 0
+            // has inserted.
+            if (bpf_map_lookup_elem(&exit_counted, &key)) {
+                // Nothing needs the entry now. Left in, the lookup's
+                // reference bit would keep it over entries still needed.
+                bpf_map_delete_elem(&exit_counted, &key);
+                return;
+            }
+        } else if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0) {
+            return;
+        }
+    }
+
+    u32 signal_flags = BPF_CORE_READ(task, signal, flags);
+    u32 code = (signal_flags & SIGNAL_GROUP_EXIT)
+                   ? BPF_CORE_READ(task, signal, group_exit_code)
+                   : BPF_CORE_READ(task, group_leader, exit_code);
+    u32 cause = exit_cause(code);
+
+    u32 cpu = bpf_get_smp_processor_id();
+    if (cpu < MAX_CPUS)
+        array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + cause);
+
+    if (!cgroup_attribution)
+        return;
+
+    u32 cgroup_id = resolve_cgroup(task, btf);
+    if (cgroup_id < MAX_CGROUPS)
+        cgroup_count_exit(cgroup_id, cause);
+}
+
 static __always_inline int account__sched_process_exit(u64* ctx, bool btf) {
     /* TP_PROTO(struct task_struct *p), and from 6.16 (p, bool group_dead) */
     struct task_struct* task = (struct task_struct*)ctx[0];
+
+    count_exit(ctx, task, btf);
 
     u32 pid = BTF_READ(btf, task, pid);
     if (pid == 0 || pid >= MAX_PID)
@@ -943,6 +1261,17 @@ static __always_inline int account__sched_process_exec(u64* ctx, bool btf) {
     /* TP_PROTO(struct task_struct *p, pid_t old_pid, struct linux_binprm *bprm) */
     struct task_struct* task = (struct task_struct*)ctx[0];
     u32 old_pid = (u32)ctx[1];
+
+    // Every successful exec, before the return below for one from the leader.
+    u32 cpu = bpf_get_smp_processor_id();
+    if (cpu < MAX_CPUS)
+        array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + EXEC_OFFSET);
+
+    if (cgroup_attribution) {
+        u32 cgroup_id = resolve_cgroup(task, btf);
+        if (cgroup_id < MAX_CGROUPS)
+            array_incr(&cgroup_exec, cgroup_id);
+    }
 
     u32 pid = BTF_READ(btf, task, pid);
     if (old_pid == pid || old_pid == 0 || old_pid >= MAX_PID)
