@@ -2017,10 +2017,15 @@ host-wide counters with no labels. Linux only.
 `network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
 or later, where the tracepoint carries a drop reason; on an older kernel it
 stays at zero. The reasons are matched by name against the running kernel; one
-the kernel does not define is not counted (5.17 and 5.18 lack several, and 7.4
-removed `HDR_TRUNC`). Other reasons, such as a packet with no socket to receive
-it, TCP sequence checks and netfilter drops, are not counted. `QDISC_DROP`
-includes packets that a tc filter attached to a qdisc drops.
+the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
+`TCP_CSUM` and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and
+`IP_INNOROUTES`; 7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with
+no socket to receive it, TCP sequence checks and netfilter drops, are not
+counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
+qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
+`TC_INGRESS` and `TC_EGRESS`. On Linux 6.14 to 7.0 some qdiscs, `fq_codel` among
+them, report queue overflow and congestion drops as `QDISC_OVERLIMIT` and
+`QDISC_CONGESTED`, which are not counted.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a

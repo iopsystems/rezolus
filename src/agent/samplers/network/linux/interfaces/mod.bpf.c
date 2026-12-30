@@ -37,7 +37,7 @@ struct {
 // and 66 in v7.4), and a switch on them counts other reasons on most kernels.
 //
 // Each comparison is guarded by bpf_core_enum_value_exists: a kernel whose
-// enum lacks a value (v5.17 and v5.18 lack several; v7.4 has no HDR_TRUNC)
+// enum lacks a value (v5.17 has 3 of the 23, v5.18 has 20; v7.4 has no HDR_TRUNC)
 // leaves bpf_core_enum_value unrelocatable, libbpf poisons the instruction,
 // and the verifier rejects the program unless the guard makes it unreachable.
 // That reason is then not counted. This relies on the value load staying
