@@ -523,12 +523,9 @@ pub fn run(config: Config) {
 /// Hindsight's signal state. Separate from `crate::STATE`, which the recorder
 /// uses.
 mod signals {
-    use std::ffi::OsString;
-    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
     /// The buffer directory, for a forced exit to remove.
     static BUFFER_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -542,58 +539,7 @@ mod signals {
     /// destructors.
     pub fn remove_buffer_dir() {
         if let Some(dir) = BUFFER_DIR.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            if let Err((left, error)) = remove_dir(&dir) {
-                eprintln!(
-                    "could not remove the buffer directory {}: {error}",
-                    left.display()
-                );
-            }
-        }
-    }
-
-    /// How long [`remove_dir`] retries a removal that fails.
-    const REMOVE_FOR: Duration = Duration::from_millis(500);
-
-    /// Remove `dir` and everything in it while other threads of this process
-    /// may still be creating files in it: on a forced exit the recording loop
-    /// and a capture are still running, and SQLite opens its `-wal`, `-shm`
-    /// and journal files by path. A file created after `remove_dir_all` has
-    /// listed the directory makes its final `rmdir` fail with "directory not
-    /// empty".
-    ///
-    /// So the directory is first renamed to a sibling name: a file opened by
-    /// path in `dir` after that fails with "not found" rather than landing in
-    /// the directory being removed, or anywhere else. Files already open stay
-    /// writable until closed, on Linux and macOS alike, and their names are
-    /// removed regardless. A path resolved just before the rename can still
-    /// put one file in the renamed directory, so the removal is retried, for
-    /// at most [`REMOVE_FOR`]. If the rename fails, the directory is removed
-    /// in place, retried likewise.
-    ///
-    /// On failure, returns the path that is left behind with the error.
-    pub fn remove_dir(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
-        let doomed = match (dir.parent(), dir.file_name()) {
-            (Some(parent), Some(name)) => {
-                let mut renamed = OsString::from(".");
-                renamed.push(name);
-                renamed.push(format!(".removing-{}", std::process::id()));
-                parent.join(renamed)
-            }
-            _ => dir.to_path_buf(),
-        };
-        let target = match std::fs::rename(dir, &doomed) {
-            Ok(()) => doomed,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(_) => dir.to_path_buf(),
-        };
-        let deadline = Instant::now() + REMOVE_FOR;
-        loop {
-            match std::fs::remove_dir_all(&target) {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-                Err(e) if Instant::now() >= deadline => return Err((target, e)),
-                Err(_) => std::thread::sleep(Duration::from_millis(1)),
-            }
+            crate::common::remove_dir::remove_dir_or_report(&dir, "the buffer directory");
         }
     }
 
@@ -780,73 +726,6 @@ fn wall_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// One removal of a directory while another thread keeps creating files
-    /// in it by path, as the recording loop and a capture do when a second
-    /// stop exits. Returns whether the directory is gone, the removal's
-    /// result, and what is left in the parent.
-    fn remove_while_writing(
-        files: usize,
-    ) -> (
-        bool,
-        Result<(), (std::path::PathBuf, std::io::Error)>,
-        Vec<String>,
-    ) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-        use std::sync::Arc;
-        let parent = tempfile::tempdir().expect("a parent directory");
-        let dir = parent.path().join("buffer");
-        std::fs::create_dir(&dir).expect("the buffer directory");
-        for i in 0..files {
-            std::fs::File::create(dir.join(format!("segment-{i}"))).expect("a file");
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let created = Arc::new(AtomicUsize::new(0));
-        let writer = {
-            let (dir, stop, created) = (dir.clone(), stop.clone(), created.clone());
-            std::thread::spawn(move || {
-                let mut n = 0;
-                while !stop.load(Ordering::SeqCst) {
-                    if std::fs::File::create(dir.join(format!("new-{n}"))).is_ok() {
-                        created.fetch_add(1, Ordering::SeqCst);
-                    }
-                    n += 1;
-                }
-            })
-        };
-        while created.load(Ordering::SeqCst) == 0 {
-            std::thread::yield_now();
-        }
-        let result = signals::remove_dir(&dir);
-        stop.store(true, Ordering::SeqCst);
-        writer.join().expect("the writer thread");
-        let left = std::fs::read_dir(parent.path())
-            .expect("the parent directory")
-            .map(|e| {
-                e.expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        (!dir.exists(), result, left)
-    }
-
-    /// The buffer directory is gone after a removal while another thread
-    /// keeps creating files in it, as on a second stop, and nothing is left
-    /// in its parent: no renamed copy, and no file that was created after the
-    /// rename. A single `remove_dir_all` failed every attempt with "directory
-    /// not empty". Repeated, because the race is between two threads.
-    #[test]
-    fn the_buffer_dir_is_removed_while_files_are_created_in_it() {
-        for attempt in 0..20 {
-            let (gone, result, left) = remove_while_writing(200);
-            assert!(
-                gone && result.is_ok() && left.is_empty(),
-                "attempt {attempt}: gone {gone}, {result:?}, left in the parent {left:?}"
-            );
-        }
-    }
 
     /// A signal-triggered capture must never land on `output`: that is where
     /// an operator's deliberate `POST /dump/file` captures go, and a service

@@ -474,6 +474,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A second stop of `hindsight` removes the buffer directory.** A second
+  SIGTERM or SIGINT exits at once, while the recording loop and the capture
+  in progress are still writing, and a file they created during the removal
+  (an SQLite `-wal`, `-shm` or journal) could leave the directory behind
+  with what was not yet removed in it: up to the configured buffer size, with
+  no message. The directory is now renamed before it is removed, so no new
+  file can be created in it by path, and the removal is retried for up to
+  half a second. A removal that still fails prints the directory's path on
+  stderr, on a clean exit too. The viewer removes its live-agent archives and
+  its conversion directory for a legacy recording the same way.
 - **`network_drop` counts the drop reasons it names on every kernel that
   reports one (Linux 5.17 and later).** It compared the `kfree_skb`
   tracepoint's reason with the numbers in the kernel headers Rezolus is

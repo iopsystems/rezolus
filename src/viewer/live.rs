@@ -56,7 +56,7 @@ pub fn finish_live_sessions(within: Duration) {
 pub fn remove_live_dirs() {
     let dirs = std::mem::take(&mut *LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner()));
     for dir in dirs {
-        let _ = std::fs::remove_dir_all(dir);
+        crate::common::remove_dir::remove_dir_or_report(&dir, "the live archive directory");
     }
 }
 

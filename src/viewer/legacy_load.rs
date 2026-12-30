@@ -74,10 +74,18 @@ fn reserve_upload_output() -> Result<PathBuf, String> {
 
 /// Remove the directory converted archives were written to.
 pub fn remove() {
+    let take = |dir: &Mutex<Option<tempfile::TempDir>>| {
+        dir.lock().unwrap_or_else(|e| e.into_inner()).take()
+    };
     #[cfg(not(test))]
-    drop(DIR.lock().unwrap_or_else(|e| e.into_inner()).take());
+    let dir = take(&DIR);
     #[cfg(test)]
-    DIR.with(|dir| drop(dir.lock().unwrap_or_else(|e| e.into_inner()).take()));
+    let dir = DIR.with(take);
+    // A reader of a converted archive may still be opening SQLite sidecars
+    // in it by path; see `remove_dir`.
+    if let Some(dir) = dir {
+        crate::common::remove_dir::remove_dir_or_report(&dir.keep(), "the conversion directory");
+    }
 }
 
 /// The note logged when a file was converted to open it.
