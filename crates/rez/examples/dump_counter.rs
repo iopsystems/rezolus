@@ -7,7 +7,9 @@
 //! ```
 //!
 //! Output is tab-separated: `labels ts_ns win_begin_ns win_end_ns value`
-//! (`-` for a row with no window). Opening an archive can write to it, so
+//! (`-` for a row with no window). `labels` is the recording's labels, each
+//! prefixed `rec.` (`rec.source=rezolus`), then the series' own labels; the
+//! `key=value` matchers select on the series' labels only. Opening an archive can write to it, so
 //! give it a copy.
 
 use metriken_storage::{ArchiveReader, BufferPool, CounterValues, Labels};
