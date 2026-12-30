@@ -483,12 +483,13 @@ pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>
     (values[index] - trimmed_mean(&neighbours)).abs()
 }
 
-/// The largest magnitude among `values[index]` and its neighbourhood
+/// The largest magnitude in the neighbourhood of `values[index]`
 /// (`neighbourhood`): the scale against which `local_deviation` is rounding.
+/// The sample itself is left out: it would raise the bound only by a rounding
+/// of the amount it exceeds its neighbours by, and its deviation is at least
+/// that amount.
 pub(super) fn local_magnitude(values: &[f64], index: usize, split: Option<usize>) -> f64 {
-    neighbourhood(values.len(), index, split)
-        .chain(std::iter::once(index))
-        .fold(0.0_f64, |max, i| max.max(values[i].abs()))
+    neighbourhood(values.len(), index, split).fold(0.0_f64, |max, i| max.max(values[i].abs()))
 }
 
 /// How finely `values[index]` and its neighbourhood (`neighbourhood`) are

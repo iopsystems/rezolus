@@ -40,8 +40,9 @@
 /// scores every kind on the raw series' noise, and `MetricFeatures.anomalies`
 /// is ordered by severity score, highest first.
 /// v9: a listed PointOutlier or Combined anomaly differs from its neighbours
-/// by more than rounding and, on a histogram quantile, by at least 3 bucket
-/// widths.
+/// by more than rounding and, on a histogram quantile of one series, by at
+/// least 3 bucket widths; one flagged on the smoothed series is listed at the
+/// raw sample in its smoothing window that deviates most.
 pub const RECORD_SCHEMA_VERSION: u32 = 9;
 
 use serde::{Deserialize, Serialize};

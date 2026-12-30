@@ -467,12 +467,17 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   edge alternates between adjacent buckets. 5.x and the 6.0 alphas listed
   such samples as PointOutlier or Combined, and also samples equal to their
   neighbours. On a histogram quantile (`histogram_quantile`,
-  `histogram_quantiles` or `histogram_percentiles`), a sample must now be at
-  least 3 bucket widths from its neighbours; a bucket that holds one value
-  has no width, so this floor does not apply to exact buckets. On any series
-  it must differ from them by more than rounding. Quantiles of histograms
-  scraped from Prometheus can still be over-reported. The sweep prints
-  counts by kind. `extract-features` records are schema 9. (#1743)
+  `histogram_quantiles` or `histogram_percentiles`) that returns one series,
+  a sample must now be at least 3 bucket widths from its neighbours; a
+  bucket that holds one value has no width, so this floor does not apply to
+  exact buckets, nor to a query that returns several series (such as
+  `histogram_quantiles([0.9, 0.99], ...)`), whose series are summed. On any
+  series it must differ from them by more than rounding. Where detection
+  flags a smoothed sample whose own raw sample does not pass, the raw sample
+  in its smoothing window that deviates most is listed in its place if that
+  one passes, so a spike is listed at its own timestamp. Quantiles of
+  histograms scraped from Prometheus can still be over-reported. The sweep
+  prints counts by kind. `extract-features` records are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
