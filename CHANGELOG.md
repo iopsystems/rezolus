@@ -421,9 +421,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
   interval is no longer than the stream's.** A sweep held the group's lock
   while it read cgroupfs, and the agent builds each stream frame just after
-  it starts the sweep, so the frame found the group locked and sent no row
-  for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
-  `--interval 1s`, a 614 s recording held 2 sweep rows instead of about 614.
+  it starts the sweep, so the frame usually found the group locked and sent
+  no row for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
+  `--interval 1s`, one 614 s recording held 2 sweep rows instead of about 614.
   The default 60 s interval loses none at a stream interval well below 60 s,
   because a later frame is built before the next sweep starts. The sweep now
   reads unlocked and takes the lock only to publish what it read, so a frame
