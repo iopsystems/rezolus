@@ -460,6 +460,45 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`network_drop` counts the drop reasons it names on every kernel that
+  reports one (Linux 5.17 and later).** It compared the `kfree_skb`
+  tracepoint's reason with the numbers in the kernel headers Rezolus is
+  built against, but the kernel inserts new drop reasons in the middle of
+  the list, so the numbers differ between releases, and between updates of
+  one stable release. The counts were right on Linux 5.19 to 6.1. On 5.17,
+  5.18 and 6.2 and later `network_drop` counted some reasons it does not name
+  and missed some that it does. From 6.2 it counted packets arriving with no
+  socket to receive them, and missed drops that depend on the exact kernel: on
+  6.12.111, for example, a full CPU backlog, IP checksum errors and failed
+  neighbour resolution. Each reason is now looked up in
+  the running kernel's own list, so on those kernels `network_drop` changes:
+  it is lower where ordinary events were counted and higher where drops were
+  missed. A reason the running kernel does not define is not counted (Linux
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
+  metric's description no longer mentions policy enforcement: firewall drops
+  were never among the reasons it names.
+- **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
+  interval is no longer than the stream's.** A sweep held the group's lock
+  while it read cgroupfs, and the agent builds each stream frame just after
+  it starts the sweep, so the frame usually found the group locked and sent
+  no row for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
+  `--interval 1s`, one 614 s recording held 2 sweep rows instead of about 614.
+  The default 60 s interval loses none at a stream interval well below 60 s,
+  because a later frame is built before the next sweep starts. The sweep now
+  reads unlocked and takes the lock only to publish what it read, so a frame
+  built while it reads carries the previous sweep. A sweep is still lost
+  when the next one publishes before a frame has copied it: when a sweep
+  that was still running at its frame is followed by one that finishes
+  before its frame, or when a frame that would have copied it is built
+  during the next publish. The tagged prereleases 6.0.0-alpha.179 and
+  alpha.201 hold the lock for the whole sweep.
+- **`syscall_latency` no longer records a new task's return from the call
+  that created it.** The new task returns from `clone`, `clone3`, `fork` or
+  `vfork` without having entered it, so its latency was timed from whatever
+  entry its thread id had left unmatched, such as the `exit` of an earlier
+  thread with that id, and could be of any length. On x86_64, earlier agents
+  recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
+  `op="other"` for `clone3`. aarch64 kernels do not trace that return.
 - **`blockio_errors` counts an invalid request as `error="other"` on Linux
   6.11 and later.** The `blockio` sampler classified status 19 as a
   reservation conflict (`error="target"`), but no kernel defines a
@@ -469,12 +508,29 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   6.5) and stay under `target` on every kernel. Kernels before 6.11 are
   unaffected. `docs/metrics.md` now lists `blockio_errors` and the statuses
   in each class.
+
 - **The `tcp_mib` metrics say they cover only the agent's network
   namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
   so on Linux they leave out connections in other network namespaces, such as
   those of containers that have their own. Each description now says so, and
   `docs/metrics.md` lists which TCP samplers cover every namespace. The values
   are unchanged. (#1742)
+- **The Network page says which TCP charts cover only the agent's network
+  namespace.** On Linux the Retransmission & Loss Recovery, Delayed ACKs &
+  Autocorking, Receive Window and Receive Memory groups count only the
+  agent's network namespace, while Packet Drops and TCP Retransmits count
+  every namespace on the host; each group's description now says so. On a
+  host with containers, TCP Retransmits can be far higher than Segments
+  Retransmitted.
+- **`docs/metrics.md` describes the `network_interfaces` metrics the agent
+  produces.** It listed `network_carrier_changes`,
+  `network_receive_errors_crc` and three other metrics from
+  `/sys/class/net` that no sampler produces; it now lists `network_drop`,
+  `network_transmit_busy`, `network_transmit_complete` and
+  `network_transmit_timeout`, with the tracepoints and kprobes they come
+  from. `network_ethtool`'s section now says it sees only the interfaces in
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
@@ -1268,6 +1324,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   last focal release; `install.sh` still installs it there, with a warning.
 
 ### Changed
+
+- `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
+  `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so a rate of exec attempts or of task creation can be
+  read. `op="process"` falls by the calls that moved, and `op="other"` by
+  `clone3`, which `pthread_create()` tries first in recent glibc. To compare
+  with a recording from an earlier agent, compare the sum of `process`,
+  `exec`, `clone` and `other` (and `transfer`, for a 5.x agent or one
+  before 6.0.0-alpha.217) with its sum of `process` and `other`; for
+  `syscall_latency`, merge the histograms before taking a quantile. The
+  Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
+  what their latencies hold. (#1585)
 
 - `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
   as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`

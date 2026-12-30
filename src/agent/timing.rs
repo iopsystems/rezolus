@@ -256,6 +256,10 @@ impl AcquisitionGroup {
     /// for an in-progress snapshot copy. Scrapes only try the read lock.
     /// Every change to values, membership or metadata must be inside this
     /// group's acquire/drop bracket, including failed reads and removals.
+    /// A sweep that reads for long should read under
+    /// [`begin_staged`](Self::begin_staged) and change things only under the
+    /// guard `publish_blocking()` returns, so a frame built while it reads
+    /// copies the previous sweep instead of finding the group locked.
     /// A discarded acquisition must leave values and metadata unchanged:
     /// `/metrics/stream` skips a group whose window did not advance, so a
     /// change made under `discard()` would reach `/metrics/binary` and never a
@@ -410,7 +414,7 @@ impl AcquisitionGroup {
     pub(crate) fn acquire(&self) -> AcquisitionGuard<'_> {
         assert!(
             !self.caches_snapshots(),
-            "cached groups require acquire_blocking() on a blocking worker"
+            "cached groups require begin_staged() and publish_blocking() on a blocking worker"
         );
         self.begin_guard()
     }
@@ -441,23 +445,43 @@ impl AcquisitionGroup {
         guard
     }
 
-    /// Acquire on a blocking worker. Cached groups may wait for a snapshot
-    /// copy, so this must not run on a Tokio async worker.
-    // Only called from the Linux `memory_cgroup` sampler.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Acquire on a blocking worker, publishing at once for a cached group.
+    /// Cached groups may wait for a snapshot copy, so this must not run on a
+    /// Tokio async worker. Tests only: production code stages a cached
+    /// group's reads with [`begin_staged`](Self::begin_staged).
+    #[cfg(test)]
     pub(crate) fn acquire_blocking(&self) -> AcquisitionGuard<'_> {
-        let snapshot_write = self
-            .caches_snapshots()
-            .then(|| self.snapshot_lock.blocking_write());
-        let revision = self.caches_snapshots().then_some(&self.snapshot_revision);
-        if let Some(revision) = revision {
-            let previous = revision.fetch_add(1, Ordering::AcqRel);
-            debug_assert_eq!(previous & 1, 0, "cached acquisition group has two writers");
+        if self.caches_snapshots() {
+            self.begin_staged().publish_blocking()
+        } else {
+            self.begin_guard()
         }
-        let mut guard = self.begin_guard();
-        guard.snapshot_revision = revision;
-        guard.snapshot_write = snapshot_write;
-        guard
+    }
+
+    /// Begin a cached group's acquisition without excluding snapshot copies:
+    /// the window begins here, and the reads that follow change nothing a
+    /// copy can see. [`StagedAcquisition::publish_blocking`] then takes the
+    /// write lock to change values, membership and labels.
+    ///
+    /// Keep long reads here rather than under the write lock. A frame built
+    /// while the lock is held reuses its cached copy, and `/metrics/stream`
+    /// sends no row for a window that did not advance. While this stage
+    /// reads, the previous sweep's values stay in place, consistent with
+    /// its window, for a frame to copy.
+    ///
+    /// Dropping it unpublished changes nothing: the window, the revision and
+    /// the cached copy stay.
+    // Only called from the Linux `memory_cgroup` sampler and tests.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn begin_staged(&self) -> StagedAcquisition<'_> {
+        assert!(
+            self.caches_snapshots(),
+            "begin_staged() is for groups declared with new_cached_sparse()"
+        );
+        StagedAcquisition {
+            group: self,
+            guard: self.begin_guard(),
+        }
     }
 
     /// Read the group's current window, if it has ever been stamped. Used
@@ -599,9 +623,62 @@ impl Drop for AcquisitionGuard<'_> {
     }
 }
 
+/// A cached group's acquisition while it reads, from
+/// [`AcquisitionGroup::begin_staged`]. Its window began when it was created.
+/// Nothing a snapshot copy can see may change until
+/// [`publish_blocking`](Self::publish_blocking) returns the guard.
+pub(crate) struct StagedAcquisition<'a> {
+    group: &'a AcquisitionGroup,
+    guard: AcquisitionGuard<'a>,
+}
+
+impl<'a> StagedAcquisition<'a> {
+    /// Take the group's write lock, waiting for a snapshot copy in progress,
+    /// so must run on a blocking worker. The returned guard keeps the window's
+    /// begin; publish the staged readings under it, then `finish()` (or
+    /// `discard()`) it. Keep the work under it free of I/O: a frame built
+    /// while it is held reuses the cached copy, so a sweep that finished
+    /// before it and was not yet copied is never sent.
+    // Only called from the Linux `memory_cgroup` sampler and tests.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn publish_blocking(self) -> AcquisitionGuard<'a> {
+        let Self { group, mut guard } = self;
+        guard.snapshot_write = Some(group.snapshot_lock.blocking_write());
+        let previous = group.snapshot_revision.fetch_add(1, Ordering::AcqRel);
+        debug_assert_eq!(previous & 1, 0, "cached acquisition group has two writers");
+        guard.snapshot_revision = Some(&group.snapshot_revision);
+        guard
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_acquisition_leaves_the_group_readable_until_it_publishes() {
+        let group = AcquisitionGroup::new_cached_sparse("test", "staged");
+        group.acquire_blocking().finish();
+        // Dropped unpublished: nothing changed, so the revision stays.
+        drop(group.begin_staged());
+        assert_eq!(group.snapshot_revision(), Some(2));
+        let staged = group.begin_staged();
+        assert_eq!(group.snapshot_revision(), Some(2));
+        assert!(group.try_snapshot_read().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let guard = staged.publish_blocking();
+        assert_eq!(group.snapshot_revision(), None);
+        assert!(group.try_snapshot_read().is_none());
+        guard.finish();
+        assert_eq!(group.snapshot_revision(), Some(4));
+        // The window begins when the stage began, not at publish.
+        let staged_window = group.window().unwrap();
+        assert!(staged_window.end_ns - staged_window.begin_ns >= 1_000_000);
+        let uncached = std::panic::catch_unwind(|| {
+            drop(AcquisitionGroup::new("test", "plain").begin_staged());
+        });
+        assert!(uncached.is_err());
+    }
 
     #[test]
     fn cached_snapshot_revision_covers_success_discard_and_inflight_updates() {
@@ -643,7 +720,7 @@ mod tests {
             .copied()
             .or_else(|| error.downcast_ref::<String>().map(String::as_str))
             .unwrap();
-        assert!(message.contains("acquire_blocking()"));
+        assert!(message.contains("begin_staged()"));
         let worker = cached.clone();
         tokio::task::spawn_blocking(move || worker.acquire_blocking().finish())
             .await

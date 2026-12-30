@@ -29,6 +29,103 @@ struct {
  * rx/tx drop
  */
 
+// Compare the tracepoint's reason with the running kernel's value of each
+// counted SKB_DROP_REASON_*, relocated by CO-RE. The constants in the bundled
+// vmlinux.h are not usable here: the kernel inserts new reasons in the middle
+// of enum skb_drop_reason, so the numbers differ between releases, and within
+// a stable series too (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111
+// and 66 in v7.4), and a switch on them counts other reasons on most kernels.
+//
+// Each comparison is guarded by bpf_core_enum_value_exists: a kernel whose
+// enum lacks a value (v5.17 has 3 of the 23, v5.18 has 20; v7.4 has no HDR_TRUNC)
+// leaves bpf_core_enum_value unrelocatable, libbpf poisons the instruction,
+// and the verifier rejects the program unless the guard makes it unreachable.
+// That reason is then not counted. This relies on the value load staying
+// inside the exists branch; clang can hoist it out of a loop, so do not use
+// REASON_IS in one.
+//
+// A chain of comparisons rather than a table: a case label must be a
+// compile-time constant. A bitmap in .rodata, filled by the agent from the
+// kernel's BTF before load, would cost about 16 instructions per event instead
+// of about 100, but needs the enum read in userspace, from btf_path when that
+// is set. The chain costs four instructions per counted reason (load the
+// exists result, test it, load the value, compare).
+#define REASON_IS(reason, value)                                                                   \
+    (bpf_core_enum_value_exists(enum skb_drop_reason, value) &&                                    \
+     (reason) == bpf_core_enum_value(enum skb_drop_reason, value))
+
+static __always_inline int counted_reason(u32 reason) {
+    // From v6.4 a subsystem's reasons carry the subsystem in the upper bits
+    // (SKB_DROP_REASON_SUBSYS_MASK, 0xffff0000); every counted reason is a
+    // core reason below SKB_DROP_REASON_MAX, so a subsystem reason cannot
+    // equal one. Rejecting those up front only saves the comparisons.
+    if (reason & 0xffff0000)
+        return 0;
+
+    // The reason plain kfree_skb() passes. Not a drop this metric counts;
+    // checked first so that reason skips the chain.
+    if (REASON_IS(reason, SKB_DROP_REASON_NOT_SPECIFIED))
+        return 0;
+
+    // device/hardware issues
+    if (REASON_IS(reason, SKB_DROP_REASON_DEV_HDR))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_DEV_READY))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_FULL_RING))
+        return 1;
+
+    // memory/resource exhaustion
+    if (REASON_IS(reason, SKB_DROP_REASON_NOMEM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_SOCKET_RCVBUFF))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_PROTO_MEM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_CPU_BACKLOG))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_QDISC_DROP))
+        return 1;
+
+    // checksum/corruption errors
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_TCP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_UDP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_ICMP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_SKB_CSUM))
+        return 1;
+
+    // size/format issues
+    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_BIG))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_SMALL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_HDR_TRUNC))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_INHDR))
+        return 1;
+
+    // network infrastructure issues
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_CREATEFAIL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_FAILED))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_QUEUEFULL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_DEAD))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_OUTNOROUTES))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_INNOROUTES))
+        return 1;
+
+    return 0;
+}
+
 SEC("tracepoint/skb/kfree_skb")
 int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
     // skip accounting if the reason field doesn't exist (kernel < 5.17)
@@ -36,45 +133,12 @@ int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
         return 0;
     }
 
-    u32 reason = BPF_CORE_READ(ctx, reason);
+    // A direct, CO-RE relocated load from the tracepoint record, as
+    // net_dev_xmit reads args->rc; no bpf_probe_read_kernel call.
+    u32 reason = ctx->reason;
 
-    switch (reason) {
-    // device/hardware issues
-    case SKB_DROP_REASON_DEV_HDR:
-    case SKB_DROP_REASON_DEV_READY:
-    case SKB_DROP_REASON_FULL_RING:
-
-    // memory/resource exhaustion
-    case SKB_DROP_REASON_NOMEM:
-    case SKB_DROP_REASON_SOCKET_RCVBUFF:
-    case SKB_DROP_REASON_PROTO_MEM:
-    case SKB_DROP_REASON_CPU_BACKLOG:
-    case SKB_DROP_REASON_QDISC_DROP:
-
-    // checksum/corruption errors
-    case SKB_DROP_REASON_IP_CSUM:
-    case SKB_DROP_REASON_TCP_CSUM:
-    case SKB_DROP_REASON_UDP_CSUM:
-    case SKB_DROP_REASON_ICMP_CSUM:
-    case SKB_DROP_REASON_SKB_CSUM:
-
-    // size/format issues
-    case SKB_DROP_REASON_PKT_TOO_BIG:
-    case SKB_DROP_REASON_PKT_TOO_SMALL:
-    case SKB_DROP_REASON_HDR_TRUNC:
-    case SKB_DROP_REASON_IP_INHDR:
-
-    // network infrastructure issues
-    case SKB_DROP_REASON_NEIGH_CREATEFAIL:
-    case SKB_DROP_REASON_NEIGH_FAILED:
-    case SKB_DROP_REASON_NEIGH_QUEUEFULL:
-    case SKB_DROP_REASON_NEIGH_DEAD:
-    case SKB_DROP_REASON_IP_OUTNOROUTES:
-    case SKB_DROP_REASON_IP_INNOROUTES:
-        break;
-
-    default:
-        return 0; // skip accounting for normal operations
+    if (!counted_reason(reason)) {
+        return 0;
     }
 
     u32 idx = COUNTER_GROUP_WIDTH * bpf_get_smp_processor_id() + DROP;
