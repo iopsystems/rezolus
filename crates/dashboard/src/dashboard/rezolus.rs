@@ -53,12 +53,13 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
 
     let clock = rezolus.subgroup("Clock");
     clock.describe(
-        "Whether the system clock that stamps this recording was synchronized, and the error \
-         bounds the kernel holds for it. The kernel knows only what the time daemon tells it.",
+        "Whether the kernel considers the system clock synchronized, and the error bounds it \
+         holds. A clock step after the agent started does not correct this recording's \
+         timestamps.",
     );
     clock.plot_promql_full(
         Plot::gauge("Clock Synchronized", "clock-synchronized", Unit::Count)
-            .with_description("1 when the kernel says the clock is synchronized (adjtimex did not return TIME_ERROR and STA_UNSYNC is clear). chrony leaves STA_UNSYNC set unless rtcsync is configured, so read 0 together with Maximum Error."),
+            .with_description("1 when the kernel says the clock is synchronized (adjtimex did not return TIME_ERROR and STA_UNSYNC is clear). chrony leaves STA_UNSYNC set unless rtcsync is configured, so a 0 with a small Maximum Error can be a synchronized clock."),
         "min(clock_synchronized)".to_string(),
     );
     clock.plot_promql(
@@ -68,7 +69,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     );
     clock.plot_promql(
         Plot::gauge("Clock Estimated Error", "clock-estimated-error", Unit::Time)
-            .with_description("The time daemon's own estimate of the clock's error. The kernel only stores it; 16 s means no daemon has written one."),
+            .with_description("The time daemon's own estimate of the clock's error. 16 s means no daemon has written one since boot or since the last clock step."),
         "max(clock_estimated_error) / 1000000000".to_string(),
     );
 

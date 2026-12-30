@@ -256,13 +256,13 @@ the macOS sampler off; `latency` has no effect.
 
 ### clock_sync
 
-Linux only. Whether the system clock that stamps a recording was synchronized,
-and the error bounds the kernel holds for it, from one read-only `adjtimex`
-call (`modes = 0`) every `interval` (10 s by default; the gauges keep the last
-reading in between, dated by the group's acquisition window). The call needs
-no privilege. Where a seccomp filter or sandbox refuses it at startup
-(`EPERM`, `EACCES`, `ENOSYS`) the sampler reports itself unsupported and
-records nothing; a later failure keeps the last reading and marks the sampler
+Linux only. Whether the kernel considers the system clock synchronized, and
+the error bounds it holds, from one read-only `adjtimex` call (`modes = 0`)
+every `interval` (10 s by default; the gauges keep the last reading in
+between, dated by the group's acquisition window). The call needs no
+privilege. Where a seccomp filter or sandbox refuses it at startup (`EPERM`,
+`EACCES`, `ENOSYS`) the sampler reports itself unsupported and records
+nothing; a later failure keeps the last reading and marks the sampler
 degraded (`adjtimex_failed`) until a call succeeds.
 
 | Metric | Description | Metadata |
@@ -273,30 +273,52 @@ degraded (`adjtimex_failed`) until a call succeeds.
 
 The kernel returns `TIME_ERROR` whenever `STA_UNSYNC` or `STA_CLOCKERR` is set,
 or a requested PPS discipline has failed (`is_error_status` in
-`kernel/time/ntp.c`). During a leap second it overwrites that result with
-`TIME_OOP` or `TIME_WAIT`, which is why `STA_UNSYNC` is checked as well.
+`kernel/time/ntp.c`). Between the second boundary at which a leap second is
+due and the timer tick that applies it, the kernel can replace that result
+with `TIME_OOP` or `TIME_WAIT`, so `STA_UNSYNC` is checked as well.
 
 `maxerror` and `esterror` are microseconds in the kernel, whatever `STA_NANO`
-says, and are recorded in nanoseconds. Both are 16 s (`NTP_PHASE_LIMIT`) from
-boot until the time daemon writes them. The kernel adds 500 µs to `maxerror`
-every second; when it passes 16 s the kernel holds it there and sets
-`STA_UNSYNC`. `esterror` is only ever what the daemon last wrote.
+says, and are recorded in nanoseconds. Both are 16 s (`NTP_PHASE_LIMIT`) at
+boot. The kernel sets both back to 16 s, and sets `STA_UNSYNC`, whenever the
+clock is stepped (`settimeofday`, `clock_settime`, `ADJ_SETOFFSET`), the
+clocksource changes, or a resume from suspend takes the sleep time from the
+RTC (`timekeeping_inject_sleeptime64` in `kernel/time/timekeeping.c`). They
+stay there until the time daemon writes new values. The kernel adds 500 µs to
+`maxerror` every second; when it passes 16 s the kernel holds it there and
+sets `STA_UNSYNC`. Apart from those resets, `esterror` is what the daemon last
+wrote.
 
 What these do not cover:
 
+- The error in a recording's timestamps. The agent reads the system clock
+  once, when it starts, and stamps every row with that reading plus elapsed
+  monotonic time. If the clock is stepped after the agent starts, these
+  gauges describe the corrected clock while the recording's timestamps keep
+  the original error until the agent restarts. Each row also records the
+  system clock's reading beside its timestamp, and `rezolus recording
+  metadata` prints the latest difference between them on its `clock` line
+  (`latest offset`), where such a step shows.
 - The kernel knows only what the time daemon tells it. `maxerror` is the
   daemon's own bound plus 500 µs for each second since it last wrote one, so
   it is no better than the daemon's estimate.
 - 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
-  daemon ever ran, the clock can be off by any amount and `maxerror` still
-  reads 16 s.
+  daemon has written since boot or since the last clock step, the clock can
+  be off by any amount and `maxerror` still reads 16 s.
+- A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
+  passes 16 s, up to 8.9 hours after the daemon's last update. A
+  `clock_maximum_error` that rises steadily by 500 µs per second shows it
+  sooner.
 - chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
   (clearing it would let the kernel copy the time to the RTC), while it still
   writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
-  `clock_maximum_error` is the better guide.
+  `clock_maximum_error` is the better guide. `timedatectl` reports
+  synchronized when `maxerror` is below 16 s, so it can disagree with
+  `clock_synchronized`.
 - The clock's current offset is not recorded. The `offset` field is the phase
   adjustment the kernel's PLL has yet to apply, not the clock's distance from
   true time, and a daemon that steers by frequency leaves it at 0.
+- Which time daemon runs, whether it uses `rtcsync`, and any PPS source are
+  not recorded.
 
 ## CPU
 

@@ -2,29 +2,44 @@
 //! holds for it, from one read-only `adjtimex` call (`modes = 0`) per
 //! `interval` (10 s by default). Linux only.
 //!
-//! A recording's timestamps come from this clock. A host whose time daemon
-//! never started stamps its recordings as normally as any other, and an
-//! analysis that joins two hosts by time is then wrong without an error. These
-//! gauges record what the kernel knows about that.
+//! A host whose time daemon never started stamps its recordings as normally
+//! as any other, and an analysis that joins two hosts by time is then wrong
+//! without an error. These gauges record what the kernel knows about the
+//! clock.
+//!
+//! An agent's row timestamps are the system clock's reading when the agent
+//! started, plus monotonic time since. These gauges describe the system clock
+//! at each reading. If the clock was wrong when the agent started and is
+//! stepped later, `clock_synchronized` reads 1 afterwards while the row
+//! timestamps keep the original error until the agent restarts.
 //!
 //! # What `adjtimex` reports
 //!
-//! From `kernel/time/ntp.c` (`ntp_adjtimex`, `second_overflow`,
-//! `process_adjtimex_modes`, `__ntp_clear`) and `adjtimex(2)`:
+//! From `kernel/time/ntp.c` (`__do_adjtimex`, `second_overflow`,
+//! `process_adjtimex_modes`, `__ntp_clear`), `kernel/time/timekeeping.c`
+//! (the `TK_UPDATE_ALL` callers) and `adjtimex(2)`:
 //!
 //! - The return value is the clock state, and `TIME_ERROR` (5) whenever
 //!   `is_error_status(time_status)` holds: `STA_UNSYNC` or `STA_CLOCKERR` is
 //!   set, or a requested PPS discipline has lost its signal or exceeded its
-//!   jitter or wander limits. During a leap second the kernel then overwrites
-//!   the result with `TIME_OOP` or `TIME_WAIT`, so `TIME_ERROR` can be masked
-//!   for that second.
+//!   jitter or wander limits. Between the second boundary at which a leap
+//!   second is due and the timer tick that applies it, the kernel can replace
+//!   that result with `TIME_OOP` or `TIME_WAIT`, so `STA_UNSYNC` is checked as
+//!   well.
 //! - `status & STA_UNSYNC` is set at boot, by the kernel when `maxerror`
-//!   reaches its ceiling, and by the time daemon; only the daemon clears it.
+//!   passes 16 s, by the resets below, and by the time daemon; only the
+//!   daemon clears it.
 //! - `maxerror` and `esterror` are in microseconds whatever `STA_NANO` says.
-//!   Both start at `NTP_PHASE_LIMIT` (16 s). The daemon sets them (clamped to
-//!   `[0, 16 s]` by current kernels); the kernel adds `MAXFREQ` (500 ppm, so
-//!   500 us) to `maxerror` every second and, when it passes 16 s, holds it
-//!   there and sets `STA_UNSYNC`. `esterror` is never changed by the kernel.
+//!   Both are 16 s (`NTP_PHASE_LIMIT`) at boot. The kernel sets both back to
+//!   16 s, and sets `STA_UNSYNC`, whenever the clock is stepped
+//!   (`settimeofday`, `clock_settime`, `ADJ_SETOFFSET`), the clocksource
+//!   changes, or a resume from suspend injects the sleep time from the RTC
+//!   (`timekeeping_inject_sleeptime64`; a resume timed by the persistent clock
+//!   does not reset them). They stay there until the time daemon writes new
+//!   values, which current kernels clamp to `[0, 16 s]`. The kernel adds
+//!   `MAXFREQ` (500 ppm, so 500 us) to `maxerror` every second and, when it
+//!   passes 16 s, holds it there and sets `STA_UNSYNC`. Apart from those
+//!   resets, `esterror` is what the daemon last wrote.
 //!
 //! `clock_synchronized` is 1 only when the return value is not `TIME_ERROR`
 //! and `STA_UNSYNC` is clear. The return value is the broader test (it covers
@@ -35,13 +50,14 @@
 //!
 //! The kernel knows only what the time daemon writes. `maxerror` is the
 //! daemon's bound plus 500 us for every second since the daemon last wrote it;
-//! it is no better than the daemon's own estimate. With no daemon it is 16 s
-//! from boot, which means "unknown", not "within 16 s": a clock that was never
-//! set can be off by anything. chrony on Linux leaves `STA_UNSYNC` set unless
-//! `rtcsync` is configured (`set_sync_status` in chrony's `sys_timex.c`, so
-//! that the kernel does not copy the time to the RTC), while still writing a
-//! small `maxerror`; on such a host `clock_synchronized` reads 0 and
-//! `clock_maximum_error` is the better guide.
+//! it is no better than the daemon's own estimate. With no daemon it is 16 s,
+//! which means "unknown", not "within 16 s": a clock that was never set can be
+//! off by anything. A daemon that stops leaves `clock_synchronized` at 1 until
+//! `maxerror` passes 16 s, up to 8.9 hours later. chrony on Linux leaves
+//! `STA_UNSYNC` set unless `rtcsync` is configured (`set_sync_status` in
+//! chrony's `sys_timex.c`, so that the kernel does not copy the time to the
+//! RTC), while still writing a small `maxerror`; on such a host
+//! `clock_synchronized` reads 0 and `clock_maximum_error` is the better guide.
 //!
 //! # Not recorded
 //!
@@ -49,8 +65,7 @@
 //! to apply (`time_offset`), which a daemon sets with `ADJ_OFFSET`; it is not
 //! the clock's distance from true time, and a daemon that steers the clock by
 //! frequency leaves it at 0 whatever the clock's error. Its unit also changes
-//! with `STA_NANO`. A gauge named for it would invite exactly the misreading
-//! this sampler exists to prevent.
+//! with `STA_NANO`. A gauge of it could be mistaken for the clock's error.
 //!
 //! # Cost and failures
 //!
@@ -64,18 +79,22 @@
 //! unsupported and no gauge is ever set. A later failure leaves the gauges
 //! and the window at the last good reading and marks the sampler degraded
 //! (`adjtimex_failed`) until a call succeeds.
+//!
+//! The polling ([`Poller`]) and the interpretation ([`interpret`],
+//! [`reading_of`]) compile on every platform so they are tested off Linux;
+//! only the system call and the registration are Linux-only.
 
-#[cfg(target_os = "linux")]
 const NAME: &str = "clock_sync";
 
 mod stats;
 
-#[cfg(target_os = "linux")]
 use stats::*;
 
 #[cfg(target_os = "linux")]
 use crate::agent::*;
 
+use crate::agent::samplers::blocking::SCRAPE_TOLERANCE;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// `TIME_ERROR` from `include/uapi/linux/timex.h`.
@@ -84,18 +103,20 @@ const TIME_ERROR: i32 = 5;
 /// `STA_UNSYNC` from `include/uapi/linux/timex.h`.
 const STA_UNSYNC: i32 = 0x0040;
 
+// The two values are written out so the interpretation compiles everywhere;
+// on Linux they must be the C library's.
+#[cfg(target_os = "linux")]
+const _: () = assert!(TIME_ERROR == libc::TIME_ERROR && STA_UNSYNC == libc::STA_UNSYNC);
+
 /// Microseconds to nanoseconds.
 const NS_PER_US: i64 = 1_000;
 
 /// Built-in read cadence when `[samplers.clock_sync] interval` is unset.
-#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(10);
 
-/// How early a read may come and still count as due, so a scrape cycle that
-/// matches the interval is not skipped for timer jitter. Capped at half the
-/// interval.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const TOLERANCE: Duration = Duration::from_millis(50);
+/// The runtime condition a failing call after a good start reports.
+const FAILED_CONDITION: &str = "adjtimex_failed";
 
 /// What one successful `adjtimex` call says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,9 +142,31 @@ fn interpret(state: i32, status: i32, maxerror_us: i64, esterror_us: i64) -> Rea
     }
 }
 
+/// Interpret a filled `timex`. macOS's libc has the same fields (it has
+/// `ntp_adjtime`), which is what lets this be tested there.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn reading_of(state: i32, tx: &libc::timex) -> Reading {
+    // `maxerror` and `esterror` are C `long`, `i64` on the 64-bit targets
+    // Rezolus builds for.
+    interpret(state, tx.status, tx.maxerror, tx.esterror)
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn microseconds_to_ns(us: i64) -> Option<i64> {
     (us >= 0).then(|| us.saturating_mul(NS_PER_US))
+}
+
+/// Set the gauges from a reading. A bound the kernel reported as negative
+/// leaves its gauge at the previous value.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn record(reading: &Reading) {
+    CLOCK_SYNCHRONIZED.set(reading.synchronized as i64);
+    if let Some(ns) = reading.maximum_error_ns {
+        CLOCK_MAXIMUM_ERROR.set(ns);
+    }
+    if let Some(ns) = reading.estimated_error_ns {
+        CLOCK_ESTIMATED_ERROR.set(ns);
+    }
 }
 
 /// Whether a failed call means the platform will not answer (a seccomp filter
@@ -131,6 +174,79 @@ fn microseconds_to_ns(us: i64) -> Option<i64> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn refused(errno: i32) -> bool {
     errno == libc::EPERM || errno == libc::EACCES || errno == libc::ENOSYS
+}
+
+/// Whether a read is due at `now`, given the last one.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    let tolerance = SCRAPE_TOLERANCE.min(interval / 2);
+    last.is_none_or(|last| now.saturating_duration_since(last) + tolerance >= interval)
+}
+
+/// The sampler's state between refreshes, and what one refresh does with a
+/// call, kept apart from the call itself.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Poller {
+    interval: Duration,
+    state: Mutex<State>,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct State {
+    /// When the last call was made, successful or not.
+    last: Option<Instant>,
+    /// Whether the last call failed, so the condition is logged and cleared
+    /// once per change.
+    failing: bool,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Poller {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            state: Mutex::new(State {
+                last: None,
+                failing: false,
+            }),
+        }
+    }
+
+    /// At `now`, make the `call` if a read is due, and record what it says.
+    fn poll(&self, now: Instant, call: impl FnOnce() -> std::io::Result<Reading>) {
+        use crate::agent::sampler_status::{clear_runtime_degraded, set_runtime_degraded};
+
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !due(state.last, now, self.interval) {
+            return;
+        }
+        state.last = Some(now);
+
+        // Acquisition-group bracket (principle 18): acquire before the call,
+        // finish after every gauge is set. A failed call drops the guard
+        // unfinished, so the previous window and values stand.
+        let guard = CLOCK_SYNC_ACQ.acquire();
+        match call() {
+            Ok(reading) => {
+                record(&reading);
+                guard.finish();
+                if state.failing {
+                    state.failing = false;
+                    clear_runtime_degraded(NAME, FAILED_CONDITION);
+                    tracing::info!("{NAME}: adjtimex succeeded again");
+                }
+            }
+            Err(e) => {
+                drop(guard);
+                if !state.failing {
+                    state.failing = true;
+                    let reason = format!("adjtimex: {e}");
+                    tracing::warn!("{NAME}: {reason}; keeping the last reading");
+                    set_runtime_degraded(NAME, FAILED_CONDITION, reason);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -153,11 +269,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
     debug!("{NAME}: reading every {interval:?}");
 
     Ok(Some(Box::new(ClockSync {
-        interval,
-        state: std::sync::Mutex::new(State {
-            last: None,
-            failing: false,
-        }),
+        poller: Poller::new(interval),
     })))
 }
 
@@ -171,24 +283,7 @@ static SAMPLER_ENTRY: crate::agent::samplers::SamplerEntry = crate::agent::sampl
 
 #[cfg(target_os = "linux")]
 struct ClockSync {
-    interval: Duration,
-    state: std::sync::Mutex<State>,
-}
-
-#[cfg(target_os = "linux")]
-struct State {
-    /// When the last call was made, successful or not.
-    last: Option<Instant>,
-    /// Whether the last call failed, so the condition is logged and cleared
-    /// once per change.
-    failing: bool,
-}
-
-/// Whether a read is due at `now`, given the last one.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
-    let tolerance = TOLERANCE.min(interval / 2);
-    last.is_none_or(|last| now.saturating_duration_since(last) + tolerance >= interval)
+    poller: Poller,
 }
 
 /// One read-only call: the return value and the filled `timex`.
@@ -213,48 +308,9 @@ impl Sampler for ClockSync {
     }
 
     async fn refresh(&self) {
-        use crate::agent::sampler_status::{clear_runtime_degraded, set_runtime_degraded};
-
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if !due(state.last, now, self.interval) {
-            return;
-        }
-        state.last = Some(now);
-
-        // Acquisition-group bracket (principle 18): acquire before the call,
-        // finish after every gauge is set. A failed call drops the guard
-        // unfinished, so the previous window and values stand.
-        let guard = CLOCK_SYNC_ACQ.acquire();
-        match adjtimex() {
-            Ok((rc, tx)) => {
-                // `maxerror` and `esterror` are C `long`, `i64` on the 64-bit
-                // targets Rezolus builds for.
-                let reading = interpret(rc, tx.status, tx.maxerror, tx.esterror);
-                CLOCK_SYNCHRONIZED.set(reading.synchronized as i64);
-                if let Some(ns) = reading.maximum_error_ns {
-                    CLOCK_MAXIMUM_ERROR.set(ns);
-                }
-                if let Some(ns) = reading.estimated_error_ns {
-                    CLOCK_ESTIMATED_ERROR.set(ns);
-                }
-                guard.finish();
-                if state.failing {
-                    state.failing = false;
-                    clear_runtime_degraded(NAME, "adjtimex_failed");
-                    info!("{NAME}: adjtimex succeeded again");
-                }
-            }
-            Err(e) => {
-                drop(guard);
-                if !state.failing {
-                    state.failing = true;
-                    let reason = format!("adjtimex: {e}");
-                    warn!("{NAME}: {reason}; keeping the last reading");
-                    set_runtime_degraded(NAME, "adjtimex_failed", reason);
-                }
-            }
-        }
+        self.poller.poll(Instant::now(), || {
+            adjtimex().map(|(state, tx)| reading_of(state, &tx))
+        });
     }
 }
 
@@ -266,14 +322,19 @@ mod tests {
     /// stops `maxerror` and `esterror`.
     const CEILING_US: i64 = 16_000_000;
 
-    /// `TIME_OK` and `TIME_OOP` from `include/uapi/linux/timex.h`.
+    /// `TIME_OK`, `TIME_OOP` and `TIME_WAIT` from `include/uapi/linux/timex.h`.
     const TIME_OK: i32 = 0;
     const TIME_OOP: i32 = 3;
+    const TIME_WAIT: i32 = 4;
 
     /// `STA_PLL` and `STA_NANO`, bits a synchronized ntpd or chrony host may
     /// have set alongside a clear `STA_UNSYNC`.
     const STA_PLL: i32 = 0x0001;
     const STA_NANO: i32 = 0x2000;
+
+    /// The tests that touch the gauges, the acquisition group and the
+    /// sampler's runtime conditions, all process-wide, take this first.
+    static GLOBALS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_synchronized_clock() {
@@ -291,8 +352,9 @@ mod tests {
 
     #[test]
     fn sta_unsync_is_not_synchronized_even_when_the_return_value_hides_it() {
-        // The kernel returns TIME_ERROR whenever STA_UNSYNC is set, except
-        // during a leap second, when TIME_OOP or TIME_WAIT overwrite it.
+        // The kernel returns TIME_ERROR whenever STA_UNSYNC is set, but between
+        // the second boundary at which a leap second is due and the tick that
+        // applies it, it can return TIME_OOP or TIME_WAIT instead.
         assert!(!interpret(TIME_OOP, STA_UNSYNC, 1_500, 20).synchronized);
         assert!(interpret(TIME_OOP, 0, 1_500, 20).synchronized);
     }
@@ -307,9 +369,23 @@ mod tests {
     }
 
     #[test]
+    fn the_flag_values_are_the_kernels() {
+        // Written as literals from include/uapi/linux/timex.h, so a wrong
+        // constant fails here as well as in the Linux build's assertion.
+        assert!(!interpret(5, 0, 0, 0).synchronized, "TIME_ERROR is 5");
+        assert!(interpret(TIME_WAIT, 0, 0, 0).synchronized, "TIME_WAIT is 4");
+        assert!(
+            !interpret(TIME_OK, 0x0040, 0, 0).synchronized,
+            "STA_UNSYNC is 0x0040"
+        );
+        // Every other status bit leaves a TIME_OK clock synchronized.
+        assert!(interpret(TIME_OK, 0xffff & !0x0040, 0, 0).synchronized);
+    }
+
+    #[test]
     fn maxerror_at_the_kernels_ceiling() {
-        // No daemon has ever written: the boot state, and the state the
-        // kernel reaches on its own once maxerror grows to 16 s.
+        // The boot state, the state after a clock step, and the state the
+        // kernel reaches on its own once maxerror passes 16 s.
         let r = interpret(TIME_ERROR, STA_UNSYNC, CEILING_US, CEILING_US);
         assert_eq!(
             r,
@@ -349,6 +425,32 @@ mod tests {
     }
 
     #[test]
+    fn a_timex_is_read_by_field() {
+        // SAFETY: an all-zero `timex` is valid.
+        let mut tx: libc::timex = unsafe { std::mem::zeroed() };
+        tx.status = STA_UNSYNC;
+        tx.maxerror = 1_500;
+        tx.esterror = 20;
+        assert_eq!(
+            reading_of(TIME_OK, &tx),
+            Reading {
+                synchronized: false,
+                maximum_error_ns: Some(1_500_000),
+                estimated_error_ns: Some(20_000),
+            }
+        );
+        tx.status = 0;
+        assert!(reading_of(TIME_OK, &tx).synchronized);
+        assert!(!reading_of(TIME_ERROR, &tx).synchronized);
+    }
+
+    #[test]
+    fn the_default_interval_is_ten_seconds() {
+        // config/agent.toml and docs/metrics.md state it.
+        assert_eq!(DEFAULT_INTERVAL, Duration::from_secs(10));
+    }
+
+    #[test]
     fn a_read_is_due_at_the_interval_less_the_tolerance() {
         let t0 = Instant::now();
         let ten = Duration::from_secs(10);
@@ -368,5 +470,119 @@ mod tests {
         assert!(refused(libc::ENOSYS));
         assert!(!refused(libc::EFAULT));
         assert!(!refused(libc::EINVAL));
+    }
+
+    fn gauges() -> (i64, i64, i64) {
+        (
+            CLOCK_SYNCHRONIZED.value(),
+            CLOCK_MAXIMUM_ERROR.value(),
+            CLOCK_ESTIMATED_ERROR.value(),
+        )
+    }
+
+    #[test]
+    fn a_reading_sets_each_gauge() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        record(&Reading {
+            synchronized: true,
+            maximum_error_ns: Some(1_500_000),
+            estimated_error_ns: Some(20_000),
+        });
+        assert_eq!(gauges(), (1, 1_500_000, 20_000));
+        // A bound the kernel reported as negative keeps its previous value.
+        record(&Reading {
+            synchronized: false,
+            maximum_error_ns: None,
+            estimated_error_ns: Some(30_000),
+        });
+        assert_eq!(gauges(), (0, 1_500_000, 30_000));
+        record(&Reading {
+            synchronized: false,
+            maximum_error_ns: Some(2_000_000),
+            estimated_error_ns: None,
+        });
+        assert_eq!(gauges(), (0, 2_000_000, 30_000));
+    }
+
+    #[test]
+    fn a_poll_reads_once_per_interval_and_a_failure_keeps_the_last_reading() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let condition = || crate::agent::sampler_status::runtime_condition(NAME, FAILED_CONDITION);
+        let a = Reading {
+            synchronized: true,
+            maximum_error_ns: Some(1_000_000),
+            estimated_error_ns: Some(10_000),
+        };
+        let b = Reading {
+            synchronized: false,
+            maximum_error_ns: Some(16_000_000_000),
+            estimated_error_ns: Some(16_000_000_000),
+        };
+        let p = Poller::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+
+        // The first poll reads, sets the gauges and stamps the group.
+        let before = CLOCK_SYNC_ACQ.window();
+        p.poll(t0, || {
+            calls.set(calls.get() + 1);
+            Ok(a)
+        });
+        let first = CLOCK_SYNC_ACQ.window();
+        assert!(first.is_some() && first != before, "the window is stamped");
+        assert_eq!(gauges(), (1, 1_000_000, 10_000));
+        assert_eq!(calls.get(), 1);
+
+        // Within the interval: no call.
+        p.poll(t0 + Duration::from_secs(1), || {
+            calls.set(calls.get() + 1);
+            Ok(b)
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(gauges(), (1, 1_000_000, 10_000));
+
+        // A failed call leaves the gauges and the window, and degrades.
+        p.poll(t0 + Duration::from_secs(10), || {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        });
+        assert_eq!(calls.get(), 2);
+        assert_eq!(gauges(), (1, 1_000_000, 10_000));
+        assert_eq!(CLOCK_SYNC_ACQ.window(), first);
+        assert!(condition().is_some_and(|r| r.starts_with("adjtimex: ")));
+
+        // A failure counts as a read for the interval too.
+        p.poll(t0 + Duration::from_secs(11), || {
+            calls.set(calls.get() + 1);
+            Ok(b)
+        });
+        assert_eq!(calls.get(), 2);
+
+        // The next good call records and clears the condition.
+        p.poll(t0 + Duration::from_secs(20), || {
+            calls.set(calls.get() + 1);
+            Ok(b)
+        });
+        assert_eq!(calls.get(), 3);
+        assert_eq!(gauges(), (0, 16_000_000_000, 16_000_000_000));
+        assert_ne!(CLOCK_SYNC_ACQ.window(), first);
+        assert_eq!(condition(), None);
+    }
+
+    /// The real call: it succeeds without privilege, or a sandbox refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adjtimex_answers_or_is_refused() {
+        match adjtimex() {
+            Ok((state, tx)) => {
+                assert!((0..=TIME_ERROR).contains(&state), "state {state}");
+                let r = reading_of(state, &tx);
+                assert!(r.maximum_error_ns.is_some_and(|ns| ns <= 16_000_000_000));
+            }
+            Err(e) => assert!(
+                e.raw_os_error().is_some_and(refused),
+                "adjtimex failed with {e}"
+            ),
+        }
     }
 }
