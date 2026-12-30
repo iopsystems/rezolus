@@ -43,7 +43,7 @@ pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
 #[metric(
     name = "network_drop",
-    description = "Packets dropped anywhere in the network stack due to errors, resource exhaustion, or policy enforcement.",
+    description = "Packets freed with one of 23 drop reasons: device errors (DEV_HDR, DEV_READY, FULL_RING), resource exhaustion (NOMEM, SOCKET_RCVBUFF, PROTO_MEM, CPU_BACKLOG, QDISC_DROP), checksum errors (IP_CSUM, TCP_CSUM, UDP_CSUM, ICMP_CSUM, SKB_CSUM), malformed packets (PKT_TOO_BIG, PKT_TOO_SMALL, HDR_TRUNC, IP_INHDR), and neighbour or route failures (NEIGH_CREATEFAIL, NEIGH_FAILED, NEIGH_QUEUEFULL, NEIGH_DEAD, IP_OUTNOROUTES, IP_INNOROUTES). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
     metadata = { unit = "packets", acq_group = "network_interfaces_counters" }
 )]
 pub static NETWORK_DROP: LazyCounter = LazyCounter::new(Counter::default);
