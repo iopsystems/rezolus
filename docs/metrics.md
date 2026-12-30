@@ -2545,13 +2545,13 @@ containers often do):
   example, `tcp_established_connections` is the number of established
   connections in the agent's namespace, which can be fewer than on the whole
   host.
-- **Every network namespace on the host**: the BPF samplers `tcp_connect_latency`,
-  `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit` and `tcp_traffic`.
-  Their programs attach to kernel functions and tracepoints that sockets in
-  every network namespace share (`tcp_v4_connect`, `tcp_v6_connect`, `inet_sock_set_state`,
-  `tcp_destroy_sock`, `tcp_probe`, `tcp_rcv_space_adjust`,
-  `tcp_rcv_established`, `tcp_retransmit_skb`, `tcp_sendmsg`,
-  `tcp_cleanup_rbuf`) and do not filter by namespace.
+- **Every network namespace on the host**: the BPF samplers
+  `tcp_connect_latency`, `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit`
+  and `tcp_traffic`. Their programs attach to kernel functions and tracepoints
+  that sockets in every network namespace share (`tcp_v4_connect`,
+  `tcp_v6_connect`, `inet_sock_set_state`, `tcp_destroy_sock`, `tcp_probe`,
+  `tcp_rcv_space_adjust`, `tcp_rcv_established`, `tcp_retransmit_skb`,
+  `tcp_sendmsg`, `tcp_cleanup_rbuf`) and do not filter by namespace.
 
 On a host with containers that have their own namespaces, `tcp_retransmit`
 (every namespace) can therefore be far higher than
