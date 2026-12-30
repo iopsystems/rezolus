@@ -458,8 +458,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `network_transmit_busy`, `network_transmit_complete` and
   `network_transmit_timeout`, with the tracepoints and kprobes they come
   from. `network_ethtool`'s section now says it sees only the interfaces in
-  the agent's network namespace, and `network_efa`'s which EFA devices it
-  sees.
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU

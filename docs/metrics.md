@@ -1912,12 +1912,14 @@ under `/sys/class/infiniband` (named `rdmap*`) with `efa` as its driver; other
 RDMA drivers are not read. On a host with no EFA device the sampler reports as
 unsupported and produces nothing.
 
-In the RDMA subsystem's default `shared` network namespace mode (`rdma system`
-shows it), every RDMA device is listed under `/sys/class/infiniband` in every
-network namespace, so an agent in a container without host networking still
-sees the host's EFA devices, as long as its `/sys` is a sysfs. In `exclusive`
-mode a device is listed only in the namespace it was assigned to. The counters
-are the device's own and cover all its traffic.
+The port counters can be read only through a `/sys` mounted in the host's
+network namespace. In another namespace an EFA device is either listed under
+`/sys/class/infiniband` without `ports/<n>/hw_counters/` (the RDMA subsystem's
+default `shared` network namespace mode, which `rdma system` shows) or not
+listed (`exclusive` mode). An agent in a container without host networking
+therefore reports the sampler as unsupported, unless the host's `/sys` is
+mounted at `/sys` in the container. The counters are the device's own and
+cover all its traffic.
 
 Port counters come from `ports/<n>/hw_counters/` and carry `device` (the
 device name, e.g. `rdmap0s27`) and `port` labels. `id` numbers the ports from
@@ -2006,14 +2008,16 @@ host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, the `NEIGH_*` reasons, `IP_OUTNOROUTES` and `IP_INNOROUTES`. Other drop reasons are not counted | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, the `NEIGH_*` reasons, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for the kernels this list holds on | |
 | `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
 | `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
 | `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
 
 `network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
 or later, where the tracepoint carries a drop reason; on an older kernel it
-stays at zero. `network_transmit_complete` and `network_transmit_busy` come
+stays at zero. The program compares the reason with the numbers Linux 5.19 to
+6.1 use. Other kernels number the reasons differently, so there `network_drop`
+misses some of the listed reasons and counts some that are not listed. `network_transmit_complete` and `network_transmit_busy` come
 from the `net:net_dev_xmit` tracepoint, on its return code. A packet sent
 through a veth and a bridge to a NIC is counted at each device.
 
@@ -2023,11 +2027,12 @@ of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
 (`mlx4_en_tx_timeout`), `mlx5_core` (`mlx5e_tx_timeout`), `e1000e`
 (`e1000_tx_timeout`), `igb` (`igb_tx_timeout`), `ixgbe` (`ixgbe_tx_timeout`),
 `i40e` (`i40e_tx_timeout`), `ice` (`ice_tx_timeout`), `bnxt_en`
-(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches when its
-driver is in the running kernel, built in or loaded as a module; the
-sampler's status expects it to attach only when the driver is bound to a
-present device. Timeouts on other drivers are
-not counted.
+(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches if the
+handler is in the running kernel, built in or in a loaded module, when the
+agent starts. `virtio_net` has one from Linux 5.16. The sampler's status
+reports a missing probe as a problem only when the driver is bound to a
+present device. Timeouts on other drivers are not counted, except those of
+`e1000`, whose handler has the same name as `e1000e`'s.
 
 The tracepoints and kprobes do not filter by network namespace, so every
 counter covers every network namespace on the host.
