@@ -1952,6 +1952,15 @@ allowance-exceeded counters that indicate instance-level rate limiting. On
 hosts with no ENA interface the sampler reports as unsupported and produces
 nothing.
 
+On Linux the sampler lists interfaces from `/sys/class/net` and queries each
+by name with an ioctl on a socket the agent opened, so it sees only the
+interfaces in the agent's network namespace. An agent in a container without
+host networking sees the container's interfaces (typically a veth), not the
+host's ENA interfaces, and reports as unsupported unless an ENA interface was
+moved into the container's namespace. The counters are the device's own, so
+they cover all the traffic through an interface it does see, whichever
+namespace sent it.
+
 Every metric is **per interface**: each carries an `id` (the interface's slot)
 and an `interface` label (its name, e.g. `eth0`). A host with several ENIs
 reports each separately — which ENI is being throttled is the question these
@@ -1981,6 +1990,15 @@ AWS Elastic Fabric Adapter (EFA) counters from sysfs. An EFA device is listed
 under `/sys/class/infiniband` (named `rdmap*`) with `efa` as its driver; other
 RDMA drivers are not read. On a host with no EFA device the sampler reports as
 unsupported and produces nothing.
+
+The port counters can be read only through a `/sys` mounted in the host's
+network namespace. In another namespace an EFA device is either listed under
+`/sys/class/infiniband` without `ports/<n>/hw_counters/` (the RDMA subsystem's
+default `shared` network namespace mode, which `rdma system` shows) or not
+listed (`exclusive` mode). An agent in a container without host networking
+therefore reports the sampler as unsupported, unless the host's `/sys` is
+mounted at `/sys` in the container. The counters are the device's own and
+cover all its traffic.
 
 Port counters come from `ports/<n>/hw_counters/` and carry `device` (the
 device name, e.g. `rdmap0s27`) and `port` labels. `id` numbers the ports from
@@ -2064,16 +2082,48 @@ counters with admin commands too.
 
 ### network_interfaces
 
-Produces network interface statistics from /sys/class/net for TX/RX errors.
-These metrics can help monitor network interface health.
+Counts packet drops, device transmits and transmit timeouts with BPF, as four
+host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_carrier_changes` | The number of times the link has changes between the UP and DOWN states | |
-| `network_receive_errors_crc` | The number of packets received which had CRC errors | |
-| `network_receive_dropped` | The number of packets received but not processed. Usually due to lack of resources or unsupported protocol. Does not include hardware interface buffer exhaustion. | |
-| `network_receive_errors_missed` | The number of packets missed due to buffer exhaustion | |
-| `network_transmit_dropped` | The number of packets dropped on the transmit path. Usually due to lack of resources. | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
+| `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
+| `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
+| `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
+
+`network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
+or later, where the tracepoint carries a drop reason; on an older kernel it
+stays at zero. The reasons are matched by name against the running kernel; one
+the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
+`TCP_CSUM` and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and
+`IP_INNOROUTES`; 7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with
+no socket to receive it, TCP sequence checks and netfilter drops, are not
+counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
+qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
+`TC_INGRESS` and `TC_EGRESS`. On Linux 6.14 to 7.0 some qdiscs, `fq_codel` among
+them, report queue overflow and congestion drops as `QDISC_OVERLIMIT` and
+`QDISC_CONGESTED`, which are not counted.
+
+`network_transmit_complete` and `network_transmit_busy` come from the
+`net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
+veth and a bridge to a NIC is counted at each device.
+
+`network_transmit_timeout` comes from a kprobe on the timeout handler of each
+of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
+(`ena_tx_timeout`), `gve` (`gve_tx_timeout`), `mlx4_en`
+(`mlx4_en_tx_timeout`), `mlx5_core` (`mlx5e_tx_timeout`), `e1000e`
+(`e1000_tx_timeout`), `igb` (`igb_tx_timeout`), `ixgbe` (`ixgbe_tx_timeout`),
+`i40e` (`i40e_tx_timeout`), `ice` (`ice_tx_timeout`), `bnxt_en`
+(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches if the
+handler is in the running kernel, built in or in a loaded module, when the
+agent starts. `virtio_net` has one from Linux 5.16. The sampler's status
+reports a missing probe as a problem only when the driver is bound to a
+present device. Timeouts on other drivers are not counted, except those of
+`e1000`, whose handler has the same name as `e1000e`'s.
+
+The tracepoints and kprobes do not filter by network namespace, so every
+counter covers every network namespace on the host.
 
 ### network_traffic
 
@@ -2574,8 +2624,8 @@ system call usage.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `id`: the CPU the syscall entered on |
-| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `name`: the name of the cgroup | |
+| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `id`: the CPU the syscall entered on |
+| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `name`: the name of the cgroup | |
 
 The latency distributions track how long system calls take to complete,
 which can reveal performance issues in the kernel or resource contention.
@@ -2583,7 +2633,7 @@ High system call latencies may indicate system-level bottlenecks.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}` |
+| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}` |
 
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
@@ -2603,6 +2653,70 @@ table has it. A server that switches to `sendfile` trades `read` and `write`
 calls for these, so they have a class of their own. Agents before
 6.0.0-alpha.217 count them as `other`.
 
+The `exec` class is `execve` and `execveat`, and the `clone` class is the
+calls that create a task: `clone`, `clone3`, `fork` and `vfork`. aarch64 has
+only `clone` and `clone3`, and glibc's `fork()` and `pthread_create()` call
+`clone` or `clone3` on both architectures, so `clone` counts threads as well
+as processes. A call is counted when it enters, so both counters count every
+attempt that seccomp lets through, failed or not; a call seccomp rejects is
+not counted. This holds for 64-bit programs. A 32-bit program's calls carry
+32-bit syscall numbers and are classed by what those numbers mean in the
+64-bit table: on aarch64 its `fcntl64` and `socket` count as `exec` and its
+`madvise` as `clone`; on x86_64 its `timerfd_create` and `oldolduname` count
+as `exec`, its `setpgid` as `clone`, and its `execve` as `memory`. A call
+counted as `clone` that returns 0 has no latency recorded. `process` keeps the rest of process control: `exit`,
+`exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
+the process-group and priority calls, and the scheduler-policy calls.
+
+A latency is the time from a thread's entry into a call to its return from it,
+matched by thread id. For `exec` that is:
+
+- a failed exec: the time until the error is returned;
+- a successful exec: the time to replace the program, until the thread returns
+  into the new one. On an aarch64 kernel without the change that keeps the
+  syscall number across exec (in mainline from 6.0, and in the stable
+  releases 5.4.211, 5.10.137, 5.15.61, 5.18.18 and 5.19.2 and later in each
+  series), that return carries no syscall number and is not recorded;
+- a successful exec, on x86_64, of a 32-bit program by a 64-bit process:
+  counted as `exec`, but the kernel reports its return with the 32-bit
+  `execve` number, which is `munmap` in the 64-bit table, so the latency is
+  recorded under `memory`. An x32 program's is recorded under `other`;
+- an exec from a thread other than the process's first: not recorded, as a
+  rule. The thread takes the first thread's id, and its return finds no entry
+  under that id. If the first thread had called `exit` (not `exit_group`)
+  before, its entry is still there, and the exec is recorded with a latency
+  timed from that `exit`, which can be of any length;
+- on x86_64, a program the kernel starts itself (a usermode helper, such as
+  `modprobe` or a core dump pipe): the new task returns from its exec without
+  having entered one, and is recorded under `exec` when its thread id holds an
+  entry an earlier thread with that id left unmatched, with a latency of any
+  length. aarch64 kernels do not trace that return.
+
+So the `exec` latencies can hold rare values of any length.
+
+For `clone` the latency is the caller's: the time to create the task, which
+for a `fork` includes copying the page tables. A `vfork`, or a `clone` or
+`clone3` with `CLONE_VFORK` as `posix_spawn()` makes, returns only when the
+child has called exec or exited, so its latency includes the child's run until
+then. The new task also returns from the call, with 0, but it never entered
+it. That return is not recorded: on x86_64 the agent leaves it out, and
+aarch64 kernels do not trace it.
+
+Agents before 6.0.0-alpha.224 count `execve`, `execveat`, `clone`, `fork` and
+`vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
+lower than in a recording from an earlier agent. To compare the counts with
+such a recording, compare the sum of `process`, `exec`, `clone` and `other`
+with its sum of `process` and `other` (and `transfer` with its `other`, for a
+5.x agent or one before 6.0.0-alpha.217); `clone3` cannot be told apart from
+the other task-creation calls. For `syscall_latency`, merge the histograms the
+same way before taking a quantile, since quantiles do not add. On x86_64,
+earlier agents also recorded the new task's return from a task-creation call,
+under `process` for `clone`, `fork` and `vfork` and under `other` for
+`clone3`, timed from whatever entry its thread id last left unmatched (often
+the `exit` of the previous thread with that id), so their `process` and
+`other` latencies can hold values of any length that this agent does not
+record. aarch64 kernels do not trace that return.
+
 ## TCP
 
 Metrics related to TCP connections and performance.
@@ -2618,11 +2732,11 @@ containers often do):
   the counters of the network namespace of the process reading them. An agent
   in the host's namespace does not count the connections, retransmissions,
   losses or drops of a container that has its own namespace. An agent in a
-  container counts those of the container's namespace: the host's namespace if
-  the container uses host networking, and the whole pod's in Kubernetes. For
-  example, `tcp_established_connections` is the number of established
-  connections in the agent's namespace, which can be fewer than on the whole
-  host.
+  container counts those of the container's namespace. With host networking
+  (`hostNetwork: true` in Kubernetes) that is the host's namespace; otherwise,
+  in Kubernetes, it is the one that all the pod's containers share. For
+  example, `tcp_established_connections` counts only connections in the
+  agent's namespace, which can be fewer than on the whole host.
 - **Every network namespace on the host**: the BPF samplers
   `tcp_connect_latency`, `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit`
   and `tcp_traffic`. Their programs attach to kernel functions and tracepoints
