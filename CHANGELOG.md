@@ -460,6 +460,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
+  interval is no longer than the stream's.** A sweep held the group's lock
+  while it read cgroupfs, and the agent builds each stream frame just after
+  it starts the sweep, so the frame usually found the group locked and sent
+  no row for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
+  `--interval 1s`, one 614 s recording held 2 sweep rows instead of about 614.
+  The default 60 s interval loses none at a stream interval well below 60 s,
+  because a later frame is built before the next sweep starts. The sweep now
+  reads unlocked and takes the lock only to publish what it read, so a frame
+  built while it reads carries the previous sweep. A sweep is still lost
+  when the next one publishes before a frame has copied it: when a sweep
+  that was still running at its frame is followed by one that finishes
+  before its frame, or when a frame that would have copied it is built
+  during the next publish. The tagged prereleases 6.0.0-alpha.179 and
+  alpha.201 hold the lock for the whole sweep.
 - **`syscall_latency` no longer records a new task's return from the call
   that created it.** The new task returns from `clone`, `clone3`, `fork` or
   `vfork` without having entered it, so its latency was timed from whatever
