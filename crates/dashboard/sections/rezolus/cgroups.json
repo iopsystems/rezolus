@@ -61,6 +61,29 @@
             },
             {
               "kind": "counter",
+              "title": "Execs",
+              "id": "aggregate-process-exec",
+              "unit": "rate",
+              "query": "sum(irate(cgroup_process_exec{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "kind": "counter",
+              "title": "Process Exits",
+              "id": "aggregate-process-exit",
+              "unit": "rate",
+              "query": "sum(irate(cgroup_process_exit{name!~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Processes that ended in the cgroup, counted once per process when its last thread exits."
+            },
+            {
+              "kind": "counter",
+              "title": "Process Exits Not Zero",
+              "id": "aggregate-process-exit-failed",
+              "unit": "rate",
+              "query": "sum(irate(cgroup_process_exit{cause!=\"exit_zero\",name!~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Processes that ended with a nonzero exit status or were killed by a signal. The Scheduler page breaks the host's exits down by cause."
+            },
+            {
+              "kind": "counter",
               "title": "CPU Throttled Time",
               "id": "aggregate-cpu-throttled-time",
               "unit": "time",
@@ -529,6 +552,32 @@
               "style": "multi",
               "unit": "rate",
               "query": "sum by (name) (irate(cgroup_cpu_migrations{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "kind": "counter",
+              "title": "Execs",
+              "id": "individual-process-exec",
+              "style": "multi",
+              "unit": "rate",
+              "query": "sum by (name) (irate(cgroup_process_exec{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "kind": "counter",
+              "title": "Process Exits",
+              "id": "individual-process-exit",
+              "style": "multi",
+              "unit": "rate",
+              "query": "sum by (name) (irate(cgroup_process_exit{name=~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Processes that ended in the cgroup, counted once per process when its last thread exits."
+            },
+            {
+              "kind": "counter",
+              "title": "Process Exits Not Zero",
+              "id": "individual-process-exit-failed",
+              "style": "multi",
+              "unit": "rate",
+              "query": "sum by (name) (irate(cgroup_process_exit{cause!=\"exit_zero\",name=~\"__SELECTED_CGROUPS__\"}[5m]))",
+              "description": "Processes that ended with a nonzero exit status or were killed by a signal. The Scheduler page breaks the host's exits down by cause."
             },
             {
               "kind": "counter",
