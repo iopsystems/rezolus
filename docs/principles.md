@@ -283,7 +283,8 @@ process counter
 - Choose `PackedCounters` for per-task keyed counters and
   `CgroupCounters` (`cgroup_add()`/`cgroup_incr()` in `bpf/cgroup.h`) for
   per-cgroup ones. Per-cgroup gauges set by `array_set_if_larger` and
-  rarely written counts keep one `PackedCounters` copy (`cpu_bandwidth`).
+  rarely written counts keep one `PackedCounters` copy (`cpu_bandwidth`;
+  `cpu_usage`'s `cgroup_exec` and `cgroup_exit_*`).
 - Group widths (`COUNTER_GROUP_WIDTH` etc.) are sized to a whole number of
   cachelines (each cacheline is 8 × `u64` = 64 bytes); typical values are
   8 or 16.
@@ -651,7 +652,10 @@ enforces, and that reviewers must protect:
   distinguished by a label within one metric family (syscall classes,
   block-op types, per-CPU banks, drives) share their sweep's single group;
   different metric families keep their own groups even when read
-  back-to-back. `cpu_usage` is three counter families = three groups;
+  back-to-back. `cpu_usage` reads four per-CPU counter maps = four groups;
+  two of them hold two families each (`cpu_usage` with
+  `cpu_usage_exited_tasks`, `process_exec` with `process_exit`) because each
+  pair is one map, read in one sweep, so it is one read section;
   `syscall_latency` is one family with an instance per syscall class = one
   group.
 - **Device-visit sweeps** (`gpu_amd_smi`, `gpu_nvidia`): a loop that visits

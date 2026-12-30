@@ -18,7 +18,7 @@ host-level series are unchanged.
 
 | Sampler | `cgroup_attribution` default | Series it controls |
 |---|---|---|
-| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks` |
+| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks`, `cgroup_process_exec`, `cgroup_process_exit` |
 | `cpu_perf` | on | `cgroup_cpu_cycles`, `cgroup_cpu_instructions` (off also drops the `sched_switch` program) |
 | `cpu_tlb_flush` | on | `cgroup_cpu_tlb_flush` |
 | `scheduler` | on | `cgroup_scheduler_runqueue_wait`, `cgroup_scheduler_offcpu`, `cgroup_scheduler_uninterruptible_wait`, `cgroup_scheduler_context_switch`, `cgroup_cpu_migrations` |
@@ -647,6 +647,67 @@ optimizing workloads.
 | `cgroup_cpu_usage_exited_tasks` | CPU time of a cgroup's tasks that have exited | `name` |
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
+| `process_exec` | Successful execs, counted per exec (a process that execs twice counts twice), on the CPU that ran the exec | `id`: the CPU |
+| `process_exit` | Processes (thread groups) that ended, counted once per process at the exit of its last thread, by how it ended as the parent's `wait` reports it, on the CPU that ran that exit. Threads that exit before the last are not counted, nor are kernel threads | `cause={exit_zero,exit_nonzero,sigkill,sigsegv,sigbus,sigabrt,signal_other}`, `id`: the CPU |
+| `cgroup_process_exec` | Successful execs, by the cgroup of the task that exec'd | `name`: the name of the cgroup |
+| `cgroup_process_exit` | Processes that ended, by the cgroup of the process's last thread, counted as for `process_exit` | `cause` as for `process_exit`, `name`: the name of the cgroup |
+
+`process_exec` and `process_exit` come from the `sched_process_exec` and
+`sched_process_exit` programs this sampler already runs for CPU attribution,
+so with `cpu_usage` disabled they are absent; `task_create`, the count of new
+threads and processes, is the [scheduler](#scheduler-1) sampler's.
+`sched_process_exec` fires only for an exec that succeeded.
+
+`cause` is the status the parent's `wait` reports, read as the kernel's
+`wait` reads it: `exit_zero` and `exit_nonzero` for an exit status, `sigkill`,
+`sigsegv`, `sigbus` and `sigabrt` for death by those signals, and
+`signal_other` for any other signal. A core dump does not change the cause.
+When the process ends by `exit_group` or by a fatal signal, the cause is that
+group exit's code. Otherwise, on kernels 6.1 and later, it is the code of the
+last thread to start exiting, and on older kernels the group leader's code.
+On those older kernels one window is left: a leader that has begun exiting
+but not yet stored its exit code is read as `exit_zero` if another thread
+counts the exit in that interval.
+
+A process whose thread execs from outside the group leader keeps its process:
+the old leader exits while the exec'ing thread lives on, and neither that exit
+nor the exits of the other threads the exec ends are counted. The process is
+counted once, when it ends.
+
+Kernel threads are not counted: before kernel 5.17 a kernel thread's exit code
+is its thread function's return value, not an exit status. `task_create`
+counts them, so the two do not pair up for kernel threads either.
+
+Every thread that exits after the process's last live thread has gone reads
+the process as ended. On kernels whose BTF shows `sched_process_exit` with a
+`group_dead` argument (mainline 6.16 and later), the kernel names the one
+exit that ended the process. Elsewhere, including any kernel without BTF, a
+thread that reads the process as ended while other threads of it remain
+inserts the process into a table, and only the insert that succeeds counts
+it; a thread that reads it as ended and is its last thread counts it only if
+it is not in the table, inserts nothing, and removes the process from the
+table if it is there, so a single-threaded process never inserts into the
+table. The table keeps 32 entries per CPU and evicts the oldest of the CPU
+that added them, several at a time, so a process is counted twice only if
+that CPU inserts about 28 further multithreaded processes' exits before the
+process's last thread finishes exiting. It is missed only if every insert
+for the process fails, because no entry can be reclaimed, and no thread
+reaches the tracepoint as the only one left (an exited leader still counts
+as one until it is released). The table costs one or two hash operations for
+each thread that reads the process as ended.
+
+On kernel 7.0 and later, `process_exit` and `cgroup_process_exit` can miss
+exits when many threads exit at once. This was measured on 7.0 only, in a
+4-vCPU guest under software emulation: 256 processes of six threads each
+were killed together, three times per run, and over three runs the counters
+missed 0, 62 and 24 of 768 exits. In the same test, single exits,
+multithreaded exits and a burst ended by `pthread_exit` counted exactly, as
+did every burst on kernel 6.12. The likely cause, not confirmed, is that
+from 7.0 a tracepoint's BPF program can be preempted, and until it resumes
+the kernel skips that program for other exits on the same CPU.
+`process_exec` is counted from a program that can be preempted in the same
+way; no missed exec was seen in the test. `task_create` is not affected: its
+tracepoint runs with interrupts off.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
@@ -2322,6 +2383,14 @@ kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
 | `scheduler_uninterruptible_wait` | Time tasks spent in uninterruptible sleep, added in full when a task next runs, on the CPU it runs on. Over windows much longer than the sleeps, the rate summed across CPUs is the mean number of tasks in D state; a long sleep shows as a spike when it ends | `id`: the CPU |
 | `scheduler_context_switch` | The number of involuntary context switches, where a runnable task was preempted; switches away from the idle task are excluded | `kind=involuntary`, `id`: the CPU |
 | `scheduler_context_switch` | The number of voluntary context switches, where a task left the CPU because it blocked | `kind=voluntary`, `id`: the CPU |
+| `task_create` | The number of tasks created by fork, vfork and clone: threads and processes together, user and kernel, on the CPU that created them. Counted with either part on | `id`: the CPU |
+
+`task_create` is counted from `sched_wakeup_new`, which the sampler loads
+whatever its parts. A new thread and a new process count the same, so it is
+not a count of process starts to set against `process_exit`, which counts
+each process once and leaves kernel threads out. Execs
+(`process_exec`) and process exits (`process_exit`) are counted by
+[cpu_usage](#cpu_usage), and are absent when that sampler is disabled.
 
 The migrations part tracks when tasks move from one CPU to another, per CPU
 and per cgroup, to show which containers might be experiencing high rates of

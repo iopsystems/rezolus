@@ -136,6 +136,27 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         );
     }
 
+    let lifecycle = scheduler.subgroup("Process Lifecycle");
+    lifecycle.describe(
+        "New tasks (threads and processes together), successful execs, and processes that \
+         ended, by how they ended. A process's exit is counted once, when its last thread \
+         exits; a signal is named for SIGKILL, SIGSEGV, SIGBUS and SIGABRT. Execs and exits \
+         come from the cpu_usage sampler, new tasks from the scheduler sampler; kernel \
+         threads are counted as new tasks but not as exits.",
+    );
+    lifecycle.plot_promql(
+        Plot::counter("Tasks Created", "task-create", Unit::Rate),
+        "sum(irate(task_create[5m]))".to_string(),
+    );
+    lifecycle.plot_promql(
+        Plot::counter("Execs", "process-exec", Unit::Rate),
+        "sum(irate(process_exec[5m]))".to_string(),
+    );
+    lifecycle.plot_promql_full(
+        Plot::counter("Process Exits", "process-exit", Unit::Rate),
+        "sum by (cause) (irate(process_exit[5m]))".to_string(),
+    );
+
     if data.has_counter("scheduler_discarded_samples") {
         let discarded = scheduler.subgroup("Discarded Timing Samples");
         discarded.describe(
@@ -184,5 +205,14 @@ mod tests {
         assert!(json.contains("scheduler_runqueue_latency"));
         assert!(json.contains("scheduler_offcpu"));
         assert!(json.contains("scheduler_running"));
+    }
+
+    #[test]
+    fn process_lifecycle_is_plotted() {
+        let view = generate(&MemoryStore::builder().build(), vec![]);
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(json.contains("sum(irate(task_create[5m]))"));
+        assert!(json.contains("sum(irate(process_exec[5m]))"));
+        assert!(json.contains("sum by (cause) (irate(process_exit[5m]))"));
     }
 }
