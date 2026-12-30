@@ -706,7 +706,8 @@ fn run_limited_returns_the_result_and_clears_busy() {
 }
 
 /// Work that does not finish in time yields no result, and while it is still
-/// stuck a second call starts nothing; once it returns, calls run again.
+/// stuck a second call waits out its own limit and starts nothing; once the
+/// work returns, calls run again.
 #[test]
 fn run_limited_times_out_and_starts_no_second_run_while_stuck() {
     let busy = new_flag();
@@ -721,11 +722,17 @@ fn run_limited_times_out_and_starts_no_second_run_while_stuck() {
 
     let ran = std::sync::Arc::new(AtomicBool::new(false));
     let ran2 = ran.clone();
-    let second = run_limited(busy, Duration::from_secs(10), move || {
+    let waited = std::time::Instant::now();
+    let second = run_limited(busy, Duration::from_millis(50), move || {
         ran2.store(true, Ordering::Release);
         2
     });
     assert_eq!(second, Err(Limited::Busy));
+    let waited = waited.elapsed();
+    assert!(
+        waited >= Duration::from_millis(50) && waited < Duration::from_secs(5),
+        "a busy call waits for its limit, then gives up: {waited:?}"
+    );
     assert!(!ran.load(Ordering::Acquire), "a busy call starts no work");
 
     release.send(()).unwrap();
@@ -744,4 +751,26 @@ fn run_limited_clears_busy_when_the_work_panics() {
     let r: Result<u8, _> = run_limited(busy, Duration::from_secs(10), || panic!("stuck read"));
     assert_eq!(r, Err(Limited::Panicked));
     assert!(!busy.load(Ordering::Acquire));
+}
+
+/// Two calls that overlap, as a recorder and hindsight asking for
+/// `/systeminfo` together do, both get a result: the second waits for the
+/// first's work to end instead of answering without one.
+#[test]
+fn run_limited_overlapping_calls_both_return_the_result() {
+    let busy = new_flag();
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let first = std::thread::spawn(move || {
+        run_limited(busy, Duration::from_secs(10), move || {
+            let _ = entered_tx.send(());
+            std::thread::sleep(Duration::from_millis(20));
+            1
+        })
+    });
+    // The first call's work is running, so `busy` is set.
+    entered.recv().unwrap();
+    assert!(busy.load(Ordering::Acquire));
+    let second = run_limited(busy, Duration::from_secs(10), || 2);
+    assert_eq!(second, Ok(2));
+    assert_eq!(first.join().unwrap(), Ok(1));
 }

@@ -341,7 +341,7 @@ The value is validated as JSON before being written.
 
 **`storage`** (Linux agents from 6.0.0-alpha.219) lists the host's block
 devices, read from `/sys/class/block` with no ioctl and no capability: what
-`nvme list` shows, and the disks, partitions and mounts `lsblk` shows. One
+`nvme list` shows except namespace usage, and the disks, partitions and mounts `lsblk` shows. One
 entry per whole device (a disk, an NVMe namespace, a device-mapper or md
 device), sorted by name. Loop, RAM disk (`ram*`) and zram devices are left
 out. Hidden devices (`hidden` reads 1: the per-path disks
@@ -376,9 +376,11 @@ another root, every mount is. At most 16 are kept per device or partition,
 The agent reads `storage` last, on a thread of its own, and waits at most one
 second for it: reading sysfs can wait on a stuck device (a virtio disk's
 `serial` sends the device a request with no timeout). When the read takes
-longer, or an earlier read is still stuck, the summary is sent without
-`storage` and the agent logs a warning, so a summary with no `storage` from a
-Linux agent does not by itself mean a host without disks.
+longer (a request that arrives while another request's read is running waits
+for it within the same second), the summary is sent without `storage` and the
+agent logs a warning, so a summary with no `storage` from a Linux agent does
+not by itself mean a host without disks. A thread stuck this way cannot be
+killed, so the agent process may not exit until the device answers.
 
 A field that cannot be read is left out, never zero or an empty string.
 `storage` puts drive serial numbers, mount paths and device-mapper names in

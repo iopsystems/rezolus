@@ -1,5 +1,5 @@
-//! Block device inventory read from sysfs: what `nvme list` shows, and the
-//! disks, partitions and mounts `lsblk` shows.
+//! Block device inventory read from sysfs: what `nvme list` shows except
+//! namespace usage, and the disks, partitions and mounts `lsblk` shows.
 //!
 //! Everything here is read from files under a sysfs root passed in by the
 //! caller (`/sys` on a host, a fixture directory in tests), and from the text
@@ -18,7 +18,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -503,7 +503,8 @@ pub enum Limited {
     /// The work did not finish within the limit. It goes on running on its
     /// own thread, and `busy` stays set until it returns.
     TimedOut,
-    /// An earlier call's work is still running, so this call started none.
+    /// An earlier call's work was still running when the limit ran out, so
+    /// this call started none.
     Busy,
     /// No thread could be started.
     NoThread,
@@ -516,17 +517,24 @@ pub enum Limited {
 /// Reading sysfs can wait on a stuck device (a virtio disk's `serial` sends
 /// the device a request that has no timeout), and a thread blocked in the
 /// kernel cannot be cancelled. So the work is left running past the limit,
-/// and `busy` keeps a second call from starting another: while it is set,
-/// the call returns [`Limited::Busy`] at once, and at most one thread per
-/// `busy` flag is ever stuck. `busy` is cleared when `work` returns or
+/// and `busy` keeps a second call from starting another: while it is set, a
+/// call waits for it within the same `limit`, then returns
+/// [`Limited::Busy`], and at most one thread per `busy` flag is ever stuck.
+/// The whole call takes at most about `limit`. `busy` is cleared when `work` returns or
 /// panics.
 pub fn run_limited<T, F>(busy: &'static AtomicBool, limit: Duration, work: F) -> Result<T, Limited>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    if busy.swap(true, Ordering::AcqRel) {
-        return Err(Limited::Busy);
+    // A read already running is usually another request's and ends in
+    // milliseconds, so wait for it rather than answer without a result.
+    let deadline = Instant::now() + limit;
+    while busy.swap(true, Ordering::AcqRel) {
+        if Instant::now() >= deadline {
+            return Err(Limited::Busy);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 
     /// Clears the flag when the work returns or unwinds.
@@ -552,10 +560,11 @@ where
         busy.store(false, Ordering::Release);
         return Err(Limited::NoThread);
     }
-    rx.recv_timeout(limit).map_err(|e| match e {
-        mpsc::RecvTimeoutError::Timeout => Limited::TimedOut,
-        mpsc::RecvTimeoutError::Disconnected => Limited::Panicked,
-    })
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => Limited::TimedOut,
+            mpsc::RecvTimeoutError::Disconnected => Limited::Panicked,
+        })
 }
 
 /// How long [`collect_limited`] waits for the block device inventory.
@@ -563,8 +572,8 @@ pub const COLLECT_LIMIT: Duration = Duration::from_secs(1);
 
 /// The host's block device inventory ([`collect`] over `/sys` and
 /// `/proc/self/mountinfo`), or none when it took longer than
-/// [`COLLECT_LIMIT`] or an earlier read is still running; either is logged
-/// as a warning, so a missing inventory is not read as a host without disks.
+/// [`COLLECT_LIMIT`] (an earlier read still running counts against it);
+/// that is logged as a warning, so a missing inventory is not read as a host without disks.
 /// The rest of the system summary does not wait on a stuck device.
 pub fn collect_limited() -> Vec<BlockDeviceSummary> {
     static BUSY: AtomicBool = AtomicBool::new(false);
@@ -587,8 +596,8 @@ pub fn collect_limited() -> Vec<BlockDeviceSummary> {
         }
         Err(Limited::Busy) => {
             warn!(
-                "an earlier block device inventory is still running; \
-                 the system summary leaves out storage"
+                "an earlier block device inventory was still running after \
+                 {COLLECT_LIMIT:?}; the system summary leaves out storage"
             );
             Vec::new()
         }

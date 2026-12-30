@@ -632,8 +632,8 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
 }
 
 /// The block devices a recording's `systeminfo` lists, one line per device
-/// and an indented line per partition: what `nvme list` shows, and the disks,
-/// partitions and mounts `lsblk` shows.
+/// and an indented line per partition: what `nvme list` shows except namespace
+/// usage, and the disks, partitions and mounts `lsblk` shows.
 ///
 /// `None` when `systeminfo` has no `storage` (written before it was
 /// recorded, on macOS, or by an agent whose storage read took longer than a
@@ -3347,7 +3347,8 @@ pub(crate) mod tests {
     }
 
     /// `describe_recording` lists the recorded block devices, with what
-    /// `nvme list` shows, and leaves out a field the agent could not read.
+    /// `nvme list` shows except namespace usage, and leaves out a field the
+    /// agent could not read.
     #[test]
     fn storage_is_listed_from_systeminfo() {
         let store = metriken_query::MemoryStore::builder()
