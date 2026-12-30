@@ -141,7 +141,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         "New tasks (threads and processes together), successful execs, and processes that \
          ended, by how they ended. A process's exit is counted once, when its last thread \
          exits; a signal is named for SIGKILL, SIGSEGV, SIGBUS and SIGABRT. Execs and exits \
-         come from the cpu_usage sampler, new tasks from this one.",
+         come from the cpu_usage sampler, new tasks from the scheduler sampler; kernel \
+         threads are counted as new tasks but not as exits.",
     );
     lifecycle.plot_promql(
         Plot::counter("Tasks Created", "task-create", Unit::Rate),

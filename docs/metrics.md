@@ -566,7 +566,7 @@ optimizing workloads.
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
 | `process_exec` | Successful execs, counted per exec (a process that execs twice counts twice), on the CPU that ran the exec | `id`: the CPU |
-| `process_exit` | Processes (thread groups) that ended, counted once per process at the exit of its last thread, by how it ended, on the CPU that ran that exit. Threads that exit before the last are not counted; kernel threads, each a process of one thread, are | `cause={exit_zero,exit_nonzero,sigkill,sigsegv,sigbus,sigabrt,signal_other}`, `id`: the CPU |
+| `process_exit` | Processes (thread groups) that ended, counted once per process at the exit of its last thread, by how it ended as the parent's `wait` reports it, on the CPU that ran that exit. Threads that exit before the last are not counted, nor are kernel threads | `cause={exit_zero,exit_nonzero,sigkill,sigsegv,sigbus,sigabrt,signal_other}`, `id`: the CPU |
 | `cgroup_process_exec` | Successful execs, by the cgroup of the task that exec'd | `name`: the name of the cgroup |
 | `cgroup_process_exit` | Processes that ended, by the cgroup of the process's last thread, counted as for `process_exit` | `cause` as for `process_exit`, `name`: the name of the cgroup |
 
@@ -576,30 +576,37 @@ so with `cpu_usage` disabled they are absent; `task_create`, the count of new
 threads and processes, is the [scheduler](#scheduler-1) sampler's.
 `sched_process_exec` fires only for an exec that succeeded.
 
-`cause` is read from the exit code of the process's last thread: `exit_zero`
-and `exit_nonzero` for an exit status, `sigkill`, `sigsegv`, `sigbus` and
-`sigabrt` for death by those signals, and `signal_other` for any other signal.
-A core dump does not change the cause. When a process ends by `exit_group` or
-by a fatal signal, every thread gets the process's exit code, so the cause is
-what the parent's `wait` sees. When each thread exits on its own instead, the
-parent sees the group leader's code: a leader that called `pthread_exit`
-followed by a last thread that called the `exit` syscall with a nonzero status
-is counted as `exit_nonzero` where the parent sees 0.
+`cause` is the status the parent's `wait` reports, read as the kernel's
+`wait` reads it: `exit_zero` and `exit_nonzero` for an exit status, `sigkill`,
+`sigsegv`, `sigbus` and `sigabrt` for death by those signals, and
+`signal_other` for any other signal. A core dump does not change the cause.
+When the process ends by `exit_group` or by a fatal signal, the cause is that
+group exit's code. Otherwise, on kernels 6.1 and later, it is the code of the
+last thread to start exiting, and on older kernels the group leader's code.
+On those older kernels one window is left: a leader that has begun exiting
+but not yet stored its exit code, when another thread's exit ends the process,
+is read as `exit_zero`.
 
 A process whose thread execs from outside the group leader keeps its process:
 the old leader exits while the exec'ing thread lives on, and neither that exit
 nor the exits of the other threads the exec ends are counted. The process is
 counted once, when it ends.
 
-On kernels whose BTF shows `sched_process_exit` with a `group_dead` argument
-(mainline 6.16 and later, built with BTF), the last exit comes from that
-argument and each process is counted once. On older kernels it is read from
-the process's count of live threads, which every thread exiting after the
-last one has left reads as 0. The threads of a process killed together exit at
-about the same time, so the sampler keeps a 1,024-entry table of the
-processes it has counted, keyed by process id. Two threads of one process
-checking the table at the same moment, or two dying processes whose ids share
-an entry exiting in turns, count a process twice.
+Kernel threads are not counted: before kernel 5.17 a kernel thread's exit code
+is its thread function's return value, not an exit status. `task_create`
+counts them, so the two do not pair up for kernel threads either.
+
+Every thread that exits after the process's last live thread has gone reads
+the process as ended. On kernels whose BTF shows `sched_process_exit` with a
+`group_dead` argument (mainline 6.16 and later), the kernel names the one
+exit that ended the process. Elsewhere, including any kernel without BTF, the
+threads that read the process as ended each insert it into a table, and only
+the insert that succeeds counts it. The table keeps 32 entries per CPU and
+evicts the oldest of the CPU that added them, so a process is counted twice
+only if that CPU sees 32 further processes end before the process's other
+threads finish exiting, and not at all if the kernel cannot allocate the
+entry. Both paths give the same counts; the table costs a hash insert per
+process exit.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
@@ -2214,12 +2221,12 @@ kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
 | `scheduler_uninterruptible_wait` | Time tasks spent in uninterruptible sleep, added in full when a task next runs, on the CPU it runs on. Over windows much longer than the sleeps, the rate summed across CPUs is the mean number of tasks in D state; a long sleep shows as a spike when it ends | `id`: the CPU |
 | `scheduler_context_switch` | The number of involuntary context switches, where a runnable task was preempted; switches away from the idle task are excluded | `kind=involuntary`, `id`: the CPU |
 | `scheduler_context_switch` | The number of voluntary context switches, where a task left the CPU because it blocked | `kind=voluntary`, `id`: the CPU |
-
 | `task_create` | The number of tasks created by fork, vfork and clone: threads and processes together, user and kernel, on the CPU that created them. Counted with either part on | `id`: the CPU |
 
 `task_create` is counted from `sched_wakeup_new`, which the sampler loads
 whatever its parts. A new thread and a new process count the same, so it is
-not a count of process starts to set against `process_exit`. Execs
+not a count of process starts to set against `process_exit`, which counts
+each process once and leaves kernel threads out. Execs
 (`process_exec`) and process exits (`process_exit`) are counted by
 [cpu_usage](#cpu_usage), and are absent when that sampler is disabled.
 

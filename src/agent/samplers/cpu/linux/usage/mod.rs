@@ -493,17 +493,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
     let cpu_usage = vec![&CPU_USAGE_USER, &CPU_USAGE_SYSTEM, &CPU_USAGE_EXITED];
 
     // order must match EXEC_OFFSET and EXIT_ZERO .. EXIT_SIGNAL_OTHER in
-    // mod.bpf.c
-    let lifecycle = vec![
-        &PROCESS_EXEC,
-        &PROCESS_EXIT_ZERO,
-        &PROCESS_EXIT_NONZERO,
-        &PROCESS_EXIT_SIGKILL,
-        &PROCESS_EXIT_SIGSEGV,
-        &PROCESS_EXIT_SIGBUS,
-        &PROCESS_EXIT_SIGABRT,
-        &PROCESS_EXIT_SIGNAL_OTHER,
-    ];
+    // mod.bpf.c (tested in stats.rs)
+    let lifecycle = LIFECYCLE.to_vec();
 
     let softirq = vec![
         &SOFTIRQ_HI,
@@ -549,9 +540,10 @@ fn init(config: Arc<Config>) -> SamplerResult {
     let btf = kernel_has_btf();
 
     // 6.16 added `group_dead` as sched_process_exit's second argument; see
-    // `exit_group_dead_arg` in mod.bpf.c. Without it a process exit is found
-    // from signal->live, which can count a group whose threads exit together
-    // twice.
+    // `exit_group_dead_arg` in mod.bpf.c. Without it a process's last exit is
+    // found from signal->live, and the threads that read it as 0 insert the
+    // group into `exit_counted` so only one counts it: the same counts, for a
+    // hash insert per process exit.
     let exit_group_dead_arg = kernel_btf_tracepoint_arg_count("sched_process_exit") == Some(2);
     debug!(
         "{NAME}: a process's last exit from {}",
@@ -642,6 +634,13 @@ fn init(config: Arc<Config>) -> SamplerResult {
             if let Err(e) = open.maps.exit_counted.set_autocreate(false) {
                 debug!("{NAME}: could not leave a map out of the object: {e}");
             }
+        } else if let Err(e) = open
+            .maps
+            .exit_counted
+            .set_max_entries((crate::agent::bpf::possible_cpus() * EXIT_DEDUP_PER_CPU) as u32)
+        {
+            // Left at its declared size, for MAX_CPUS.
+            debug!("{NAME}: could not size exit_counted: {e}");
         }
         if !cgroup_attribution {
             let maps = &mut open.maps;
@@ -703,42 +702,10 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &CGROUP_IDENTITY,
             )
             .packed_counters("cgroup_exec", &CGROUP_PROCESS_EXEC, &CGROUP_EXEC_ACQ)
-            .packed_counters(
-                "cgroup_exit_zero",
-                &CGROUP_PROCESS_EXIT_ZERO,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_nonzero",
-                &CGROUP_PROCESS_EXIT_NONZERO,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_sigkill",
-                &CGROUP_PROCESS_EXIT_SIGKILL,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_sigsegv",
-                &CGROUP_PROCESS_EXIT_SIGSEGV,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_sigbus",
-                &CGROUP_PROCESS_EXIT_SIGBUS,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_sigabrt",
-                &CGROUP_PROCESS_EXIT_SIGABRT,
-                &CGROUP_EXIT_ACQ,
-            )
-            .packed_counters(
-                "cgroup_exit_signal_other",
-                &CGROUP_PROCESS_EXIT_SIGNAL_OTHER,
-                &CGROUP_EXIT_ACQ,
-            )
             .ringbuf_handler("cgroup_info", handle_cgroup_info);
+        for (map, counters) in CGROUP_EXIT_MAPS {
+            builder = builder.packed_counters(map, counters, &CGROUP_EXIT_ACQ);
+        }
     }
 
     // Ringbufs are drained, and sweeps run, in registration order:

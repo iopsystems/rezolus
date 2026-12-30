@@ -127,13 +127,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - **Process lifecycle counters on Linux, from probes the samplers already
   attach.** `cpu_usage` counts successful execs as `process_exec` and ended
   processes as `process_exit{cause}`, once per process at its last thread's
-  exit, with `cause` one of `exit_zero`, `exit_nonzero`, `sigkill`,
-  `sigsegv`, `sigbus`, `sigabrt` or `signal_other`; both per CPU, and per
-  cgroup as `cgroup_process_exec` and `cgroup_process_exit` unless
-  `cgroup_attribution = false`. `scheduler` counts new tasks, threads and
-  processes together, as `task_create`. With `cpu_usage` disabled the exec
-  and exit counts are absent. Before kernel 6.16 a process whose threads exit
-  at the same moment can be counted twice (see `docs/metrics.md`). The
+  exit, with `cause` the status the parent's `wait` reports: one of
+  `exit_zero`, `exit_nonzero`, `sigkill`, `sigsegv`, `sigbus`, `sigabrt` or
+  `signal_other`. Both are per CPU, and per cgroup as `cgroup_process_exec`
+  and `cgroup_process_exit` unless `cgroup_attribution = false`. Kernel
+  threads are not counted as exits. `scheduler` counts new tasks, threads and
+  processes together, kernel threads included, as `task_create`. With
+  `cpu_usage` disabled the exec and exit counts are absent. The
   Scheduler section plots the three, and the Cgroups section plots Execs,
   Process Exits and Process Exits Not Zero.
 

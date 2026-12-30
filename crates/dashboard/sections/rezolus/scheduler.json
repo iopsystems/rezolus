@@ -175,7 +175,7 @@
         },
         {
           "name": "Process Lifecycle",
-          "description": "New tasks (threads and processes together), successful execs, and processes that ended, by how they ended. A process's exit is counted once, when its last thread exits; a signal is named for SIGKILL, SIGSEGV, SIGBUS and SIGABRT. Execs and exits come from the cpu_usage sampler, new tasks from this one.",
+          "description": "New tasks (threads and processes together), successful execs, and processes that ended, by how they ended. A process's exit is counted once, when its last thread exits; a signal is named for SIGKILL, SIGSEGV, SIGBUS and SIGABRT. Execs and exits come from the cpu_usage sampler, new tasks from the scheduler sampler; kernel threads are counted as new tasks but not as exits.",
           "plots": [
             {
               "kind": "counter",

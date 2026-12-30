@@ -248,25 +248,44 @@ const volatile __u8 exit_group_dead_arg = 0;
  * signal->live, which do_exit decrements before this tracepoint: every thread
  * that reaches the tracepoint after the last decrement reads 0, and the
  * threads of a group killed together (a fatal signal, exit_group) reach it at
- * about the same time. So the exit is counted only by the first of them to
- * write the group's start time into its bucket here. Two of them reading the
- * bucket before either writes it, or two dying groups in one bucket taking
- * turns, count a group twice. The buckets are not cleared: a new group has a
- * different start time.
+ * about the same time. So the exit is counted only by the thread whose
+ * insert of the group's identity, its tgid and its leader's start time,
+ * succeeds; the insert with BPF_NOEXIST is atomic, so of several threads
+ * exactly one counts. With group_dead the map is not created.
+ *
+ * A hash map, against principle 5: the key is a (tgid, start time) pair, and
+ * an array slot taken by another group would count this one twice or not at
+ * all. It is written only by a thread that reads signal->live as 0, a few
+ * times per process exit, never on a scheduler or per-event path.
+ *
+ * LRU, with a list per CPU (BPF_F_NO_COMMON_LRU): an entry is needed only
+ * while the group's other threads finish do_exit, and is evicted only by
+ * later inserts on the CPU that made it. Userspace sets max_entries to
+ * EXIT_DEDUP_PER_CPU per possible CPU. A group is counted twice only when
+ * that CPU counts EXIT_DEDUP_PER_CPU other process exits before the group's
+ * other threads reach this tracepoint; it is not counted when the insert
+ * fails for want of memory.
  */
-#define EXIT_DEDUP_BITS 10
-#define EXIT_DEDUP_SLOTS (1 << EXIT_DEDUP_BITS)
+#define EXIT_DEDUP_PER_CPU 32
+
+struct exit_key {
+    u32 tgid;
+    u32 pad;
+    u64 start_time;
+};
 
 struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __type(key, u32);
-    __type(value, u64);
-    __uint(max_entries, EXIT_DEDUP_SLOTS);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(map_flags, BPF_F_NO_COMMON_LRU);
+    __type(key, struct exit_key);
+    __type(value, u8);
+    __uint(max_entries, MAX_CPUS* EXIT_DEDUP_PER_CPU);
 } exit_counted SEC(".maps");
 
 // Per-cgroup lifecycle counts, one copy each: execs and exits are rare next
-// to the events the CgroupCounters maps count (principle 7), so the copies
-// would cost 16 times the memory for no measurable contention.
+// to the events the CgroupCounters maps count (principle 7). The eight maps
+// take 256 KiB with one copy (32 KiB each); with CGROUP_SHARDS copies they
+// would take 4 MiB, to spread writes that seldom contend.
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(map_flags, BPF_F_MMAPABLE);
@@ -1042,26 +1061,47 @@ static __always_inline void retire_task(struct task_struct* task, bool btf, u32 
     }
 }
 
+// task->flags: a kernel thread
+#define PF_KTHREAD 0x00200000
+// signal->flags: a group exit, or (from 6.1) the group's last thread to enter
+// do_exit, has set group_exit_code. The same value from 5.8 on.
+#define SIGNAL_GROUP_EXIT 0x00000004
+
 /*
  * Count a process exit: once per thread group, at the exit of its last
- * thread, by the cause in that thread's exit_code. A thread's exit is not
- * counted on its own; task_create in the scheduler sampler counts threads.
+ * thread. A thread's exit is not counted on its own; task_create in the
+ * scheduler sampler counts threads.
  *
- * In a group exit (exit_group, or a fatal signal, with or without a core
- * dump) do_group_exit gives every thread the group's exit code, so whichever
- * thread exits last carries the code the parent's wait sees. Without a group
- * exit the parent sees the leader's code, and the last thread may not be the
- * leader: a leader that called pthread_exit and a last thread that called
- * the exit syscall itself with a nonzero status are counted as that status.
+ * The cause is the status the parent's wait reports, by the rule
+ * wait_task_zombie applies (the same expression from 5.8 to 6.12): the
+ * group's group_exit_code when SIGNAL_GROUP_EXIT is set, else the group
+ * leader's exit_code. SIGNAL_GROUP_EXIT is set by exit_group and by a fatal
+ * signal; from 6.1, synchronize_group_exit also sets it, with that thread's
+ * code, when the group's last thread enters do_exit, so it is always set by
+ * the time the last thread reaches this tracepoint. Before 6.1, a group that
+ * ends without a group exit is read from the leader's exit_code, which
+ * do_exit stores after decrementing signal->live: a leader still between the
+ * two when another thread's exit ends the group reads as exit_zero.
+ *
+ * A core dump before 5.17 sets SIGNAL_GROUP_COREDUMP in place of
+ * SIGNAL_GROUP_EXIT while it runs, but the dumping thread is alive until it
+ * sets SIGNAL_GROUP_EXIT again (coredump_finish), so the group's last exit
+ * always sees the group exit. The core-dump bit, 0x80, does not change the
+ * cause.
  *
  * The old leader that a non-leader exec kills in de_thread exits while the
  * exec'ing thread lives, so it is not a group's last exit, and the group's
  * exit is counted once when it ends. Threads killed by that exec are not
  * counted either.
  *
- * Kernel threads are thread groups of one, and are counted.
+ * Kernel threads are not counted: before 5.17 kthread() passes the thread
+ * function's return value to do_exit, which is not an exit status (-EINTR
+ * would read as a signal).
  */
 static __always_inline void count_exit(u64* ctx, struct task_struct* task, bool btf) {
+    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)
+        return;
+
     bool group_dead;
     if (exit_group_dead_arg)
         group_dead = (bool)ctx[1];
@@ -1073,18 +1113,19 @@ static __always_inline void count_exit(u64* ctx, struct task_struct* task, bool 
 
     // See exit_counted.
     if (!exit_group_dead_arg) {
-        u32 tgid = BTF_READ(btf, task, tgid);
-        u64 start_time = BPF_CORE_READ(task, group_leader, start_time);
-        u32 bucket = (tgid * 0x9E3779B1U) >> (32 - EXIT_DEDUP_BITS);
-        u64* counted = bpf_map_lookup_elem(&exit_counted, &bucket);
-        if (!counted)
+        struct exit_key key = {};
+        key.tgid = BTF_READ(btf, task, tgid);
+        key.start_time = BPF_CORE_READ(task, group_leader, start_time);
+        u8 one = 1;
+        if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0)
             return;
-        if (*counted == start_time)
-            return;
-        *counted = start_time;
     }
 
-    u32 cause = exit_cause(BTF_READ(btf, task, exit_code));
+    u32 signal_flags = BPF_CORE_READ(task, signal, flags);
+    u32 code = (signal_flags & SIGNAL_GROUP_EXIT)
+                   ? BPF_CORE_READ(task, signal, group_exit_code)
+                   : BPF_CORE_READ(task, group_leader, exit_code);
+    u32 cause = exit_cause(code);
 
     u32 cpu = bpf_get_smp_processor_id();
     if (cpu < MAX_CPUS)

@@ -206,49 +206,49 @@ pub static PROCESS_EXEC: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "exit_zero", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_ZERO: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "exit_nonzero", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_NONZERO: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "sigkill", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_SIGKILL: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "sigsegv", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_SIGSEGV: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "sigbus", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_SIGBUS: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "sigabrt", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_SIGABRT: CounterGroup = CounterGroup::new(MAX_CPUS);
 
 #[metric(
     name = "process_exit",
-    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted; kernel threads are",
+    description = "The number of processes (thread groups) that exited, counted once per process at the exit of its last thread, by how it ended as the parent's wait reports it: exit_zero and exit_nonzero for an exit status, sigkill, sigsegv, sigbus and sigabrt for death by those signals (with or without a core dump), signal_other for any other signal. Threads that exit before the last are not counted, nor are kernel threads",
     metadata = { cause = "signal_other", unit = "processes", acq_group = "cpu_usage_lifecycle" }
 )]
 pub static PROCESS_EXIT_SIGNAL_OTHER: CounterGroup = CounterGroup::new(MAX_CPUS);
@@ -457,6 +457,41 @@ pub static SOFTIRQ_TIME_HRTIMER: CounterGroup = CounterGroup::new(MAX_CPUS);
 )]
 pub static SOFTIRQ_TIME_RCU: CounterGroup = CounterGroup::new(MAX_CPUS);
 
+/// `lifecycle`'s counters, in the map's offset order: EXEC_OFFSET, then
+/// EXIT_ZERO .. EXIT_SIGNAL_OTHER in mod.bpf.c.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static LIFECYCLE: [&CounterGroup; 8] = [
+    &PROCESS_EXEC,
+    &PROCESS_EXIT_ZERO,
+    &PROCESS_EXIT_NONZERO,
+    &PROCESS_EXIT_SIGKILL,
+    &PROCESS_EXIT_SIGSEGV,
+    &PROCESS_EXIT_SIGBUS,
+    &PROCESS_EXIT_SIGABRT,
+    &PROCESS_EXIT_SIGNAL_OTHER,
+];
+
+/// The per-cgroup exit maps and the counters each is read into, in the
+/// order of EXIT_ZERO .. EXIT_SIGNAL_OTHER in mod.bpf.c.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static CGROUP_EXIT_MAPS: [(&str, &CounterGroup); 7] = [
+    ("cgroup_exit_zero", &CGROUP_PROCESS_EXIT_ZERO),
+    ("cgroup_exit_nonzero", &CGROUP_PROCESS_EXIT_NONZERO),
+    ("cgroup_exit_sigkill", &CGROUP_PROCESS_EXIT_SIGKILL),
+    ("cgroup_exit_sigsegv", &CGROUP_PROCESS_EXIT_SIGSEGV),
+    ("cgroup_exit_sigbus", &CGROUP_PROCESS_EXIT_SIGBUS),
+    ("cgroup_exit_sigabrt", &CGROUP_PROCESS_EXIT_SIGABRT),
+    (
+        "cgroup_exit_signal_other",
+        &CGROUP_PROCESS_EXIT_SIGNAL_OTHER,
+    ),
+];
+
+/// `exit_counted` holds this many entries per possible CPU (its LRU list per
+/// CPU). Must match EXIT_DEDUP_PER_CPU in mod.bpf.c.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const EXIT_DEDUP_PER_CPU: usize = 32;
+
 /// The `cause` label of `process_exit` for a task's `exit_code`, as
 /// `exit_cause()` in mod.bpf.c maps it, which is what counts it. This is a
 /// copy for the tests, which pin it to the BPF source.
@@ -554,32 +589,95 @@ mod lifecycle_tests {
         }
     }
 
-    /// The registered metrics' `cause` labels, in `lifecycle` offset order,
-    /// are the names the mapping returns.
+    fn cause_of(counter: &CounterGroup) -> Option<String> {
+        let metrics = metriken::metrics();
+        let metric = metrics
+            .static_metrics()
+            .iter()
+            .find(|m| {
+                m.as_any()
+                    .and_then(|a| a.downcast_ref::<CounterGroup>())
+                    .is_some_and(|g| std::ptr::eq(g, counter))
+            })
+            .expect("registered");
+        metric.metadata().get("cause").map(str::to_string)
+    }
+
+    /// One exit_code per cause, in EXIT_ZERO .. EXIT_SIGNAL_OTHER order.
+    fn codes() -> [u32; 7] {
+        [exited(0), exited(1), 9, 11, 7, 6, 15]
+    }
+
+    /// The `lifecycle` list mod.rs registers is in offset order: the exec
+    /// counter at EXEC_OFFSET, then each cause at the offset the mapping
+    /// returns for it.
     #[test]
     fn cause_labels_follow_the_offsets() {
-        let per_cpu = [
-            &PROCESS_EXIT_ZERO,
-            &PROCESS_EXIT_NONZERO,
-            &PROCESS_EXIT_SIGKILL,
-            &PROCESS_EXIT_SIGSEGV,
-            &PROCESS_EXIT_SIGBUS,
-            &PROCESS_EXIT_SIGABRT,
-            &PROCESS_EXIT_SIGNAL_OTHER,
-        ];
-        let codes = [exited(0), exited(1), 9, 11, 7, 6, 15];
-        let metrics = metriken::metrics();
-        for (counter, code) in per_cpu.iter().zip(codes) {
-            let metric = metrics
-                .static_metrics()
-                .iter()
-                .find(|m| {
-                    m.as_any()
-                        .and_then(|a| a.downcast_ref::<CounterGroup>())
-                        .is_some_and(|g| std::ptr::eq(g, *counter))
-                })
-                .expect("registered");
-            assert_eq!(metric.metadata().get("cause"), Some(exit_cause(code)));
+        assert!(std::ptr::eq(LIFECYCLE[0], &PROCESS_EXEC));
+        assert_eq!(cause_of(LIFECYCLE[0]), None);
+        for (counter, code) in LIFECYCLE[1..].iter().zip(codes()) {
+            assert_eq!(cause_of(counter).as_deref(), Some(exit_cause(code)));
         }
+    }
+
+    /// Each per-cgroup exit map is read into the counter of its own cause.
+    #[test]
+    fn cgroup_cause_labels_follow_the_maps() {
+        for ((map, counter), code) in CGROUP_EXIT_MAPS.iter().zip(codes()) {
+            let cause = exit_cause(code);
+            let suffix = cause.strip_prefix("exit_").unwrap_or(cause);
+            assert_eq!(*map, format!("cgroup_exit_{suffix}"));
+            assert_eq!(cause_of(counter).as_deref(), Some(cause));
+        }
+    }
+
+    /// The BPF side adds each cause to the per-cgroup map of that name, and
+    /// zeroes every one for a new cgroup.
+    #[test]
+    fn bpf_source_counts_each_cause_in_its_map() {
+        let source = include_str!("mod.bpf.c");
+        let offsets = [
+            "EXIT_ZERO",
+            "EXIT_NONZERO",
+            "EXIT_SIGKILL",
+            "EXIT_SIGSEGV",
+            "EXIT_SIGBUS",
+            "EXIT_SIGABRT",
+        ];
+        for (offset, (map, _)) in offsets.iter().zip(CGROUP_EXIT_MAPS.iter()) {
+            let pair = format!("    case {offset}:\n        array_incr(&{map}, cgroup_id);\n");
+            assert!(source.contains(&pair), "mod.bpf.c lacks {pair:?}");
+        }
+        let (other, _) = CGROUP_EXIT_MAPS[6];
+        let default = format!("    default:\n        array_incr(&{other}, cgroup_id);\n");
+        assert!(source.contains(&default), "mod.bpf.c lacks {default:?}");
+        for (map, _) in CGROUP_EXIT_MAPS {
+            let zero = format!("bpf_map_update_elem(&{map}, &cgroup_id, &zero, BPF_ANY);");
+            assert!(source.contains(&zero), "mod.bpf.c lacks {zero:?}");
+        }
+    }
+
+    /// The checks around the mapping that decide what is counted: kernel
+    /// threads are skipped, only a group's last exit counts, once, and the
+    /// code is the one wait_task_zombie reports.
+    #[test]
+    fn bpf_source_counts_a_process_once_by_its_wait_status() {
+        let source = include_str!("mod.bpf.c");
+        for text in [
+            "#define PF_KTHREAD 0x00200000\n",
+            "#define SIGNAL_GROUP_EXIT 0x00000004\n",
+            "    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)\n        return;\n",
+            "    if (!group_dead)\n        return;\n",
+            "        if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0)\n            return;\n",
+            "    u32 code = (signal_flags & SIGNAL_GROUP_EXIT)\n                   ? BPF_CORE_READ(task, signal, group_exit_code)\n                   : BPF_CORE_READ(task, group_leader, exit_code);\n",
+            "    u32 cause = exit_cause(code);\n",
+            "array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + cause);",
+            "cgroup_count_exit(cgroup_id, cause);",
+            "array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + EXEC_OFFSET);",
+        ] {
+            assert!(source.contains(text), "mod.bpf.c lacks {text:?}");
+        }
+        let define = format!("#define EXIT_DEDUP_PER_CPU {EXIT_DEDUP_PER_CPU}\n");
+        assert!(source.contains(&define), "mod.bpf.c lacks {define:?}");
     }
 }
