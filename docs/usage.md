@@ -136,6 +136,36 @@ outlives it, recording stops and the command — along with any worker processes
 it spawned — is terminated. The positional `<URL> <OUTPUT>` form still works but
 is deprecated in favor of `--url`/`-o`.
 
+### Running the recorder in its own cgroup
+
+`record` runs in the cgroup of whatever started it. Started from a shell or a
+script that shares a cgroup with the agent or the workload, its CPU and memory
+are counted there, and the Cgroups page cannot tell the recorder's cost from
+theirs. On a host with systemd, start it as a transient scope unit with
+`systemd-run --scope`, which gives it a cgroup of its own:
+
+```bash
+sudo systemd-run --scope --unit=rezolus-record.scope \
+  --property=MemoryAccounting=yes \
+  rezolus record --url http://localhost:4241 --interval 100ms --duration 15m -o run.dendro
+```
+
+The command runs in the foreground with your environment and working
+directory, so a relative `-o` is written where you ran it (owned by root,
+because of `sudo`), and ctrl-c stops and finalizes the recording as usual. The
+scope is placed in `system.slice`, so its cgroup is
+`/system.slice/rezolus-record.scope`, and that is the `name` the agent's
+per-cgroup metrics (`cgroup_cpu_usage`, `cgroup_memory_usage`, ...) carry for
+the recorder, on the Cgroups page beside `/system.slice/rezolus.service`, the
+packaged agent's. `MemoryAccounting=yes` makes sure the scope gets memory
+accounting, which `cgroup_memory_*` reads; CPU usage is measured per cgroup
+either way. The unit name must be free: give concurrent recordings different
+names (`--unit=rezolus-record-web-01.scope`).
+
+Record for a `--duration` (or until ctrl-c) rather than wrapping a command
+with `-- <command>`: the wrapped command is the recorder's child, so it runs in
+the same scope and its cost is counted with the recorder's.
+
 ### Output format
 
 `record` writes a `.dendro` archive: separate acquisition groups with their

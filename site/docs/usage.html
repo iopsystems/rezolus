@@ -201,6 +201,20 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 </div>
 </div>
 
+<!-- Recorder in its own cgroup -->
+<div id="record-own-cgroup">
+<h3 class="text-base font-bold mb-3">Keep the recorder's cost separate</h3>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3"><code>rezolus record</code> runs in the cgroup of whatever started it, so from a shell that shares a cgroup with the agent or the workload its CPU and memory are counted there. On a host with systemd, start it as a transient scope: it runs in the foreground in your working directory, and ctrl-c stops and finalizes it as usual. Its cgroup is <code>/system.slice/rezolus-record.scope</code>, the <code>name</code> it carries on the viewer's Cgroups page, beside the agent's <code>/system.slice/rezolus.service</code>. Use <code>--duration</code> rather than <code>-- &lt;command&gt;</code>: a wrapped command would run in the same scope.</p>
+<div class="bg-slate-900 text-slate-300 rounded-xl overflow-hidden">
+<div class="p-5 font-mono text-base leading-8">
+<div class="text-slate-500 text-sm"># Record 15m in a cgroup of its own; give concurrent runs different unit names</div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">$</span><code class="text-green-400">sudo systemd-run --scope --unit=rezolus-record.scope \</code></div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">&nbsp;</span><code class="text-green-400">    --property=MemoryAccounting=yes \</code></div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">&nbsp;</span><code class="text-green-400">    rezolus record --interval 100ms --duration 15m -o run.dendro</code></div>
+</div>
+</div>
+</div>
+
 <!-- A/B compare -->
 <div>
 <h3 class="text-base font-bold mb-3">A/B comparison</h3>
