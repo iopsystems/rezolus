@@ -2530,7 +2530,12 @@ only `clone` and `clone3`, and glibc's `fork()` and `pthread_create()` call
 `clone` or `clone3` on both architectures, so `clone` counts threads as well
 as processes. A call is counted when it enters, so both counters count every
 attempt that seccomp lets through, failed or not; a call seccomp rejects is
-not counted. `process` keeps the rest of process control: `exit`,
+not counted. This holds for 64-bit programs. A 32-bit program's calls carry
+32-bit syscall numbers and are classed by what those numbers mean in the
+64-bit table: on aarch64 its `fcntl64` and `socket` count as `exec` and its
+`madvise` as `clone`; on x86_64 its `timerfd_create` and `oldolduname` count
+as `exec`, its `setpgid` as `clone`, and its `execve` as `memory`. A call
+counted as `clone` that returns 0 has no latency recorded. `process` keeps the rest of process control: `exit`,
 `exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
 the process-group and priority calls, and the scheduler-policy calls.
 

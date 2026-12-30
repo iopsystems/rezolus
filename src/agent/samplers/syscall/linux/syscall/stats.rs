@@ -802,6 +802,41 @@ mod op_class_tests {
         assert_eq!(zeroed, expect);
     }
 
+    /// `CGROUP_IDENTITY_GROUPS` in mod.rs lists every `CGROUP_COUNTERS`
+    /// group, and nothing else. A group left out still counts, but its series
+    /// carry no cgroup labels, and only a run on Linux would show it.
+    #[test]
+    fn cgroup_identity_lists_every_cgroup_counter() {
+        let source = include_str!("mod.rs");
+        let block = source
+            .split_once("static CGROUP_IDENTITY_GROUPS:")
+            .expect("mod.rs defines CGROUP_IDENTITY_GROUPS")
+            .1
+            .split_once("]];")
+            .expect("CGROUP_IDENTITY_GROUPS ends with ]];")
+            .0;
+        let mut listed: Vec<&str> = block
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
+            .collect();
+        listed.sort_unstable();
+
+        // The statics CGROUP_COUNTERS names, from its definition in this file.
+        let mut expect: Vec<&str> = include_str!("stats.rs")
+            .split_once("pub static CGROUP_COUNTERS:")
+            .expect("stats.rs defines CGROUP_COUNTERS")
+            .1
+            .split_once("];")
+            .expect("CGROUP_COUNTERS ends with ];")
+            .0
+            .lines()
+            .filter_map(|l| l.trim().split_once(", &")?.1.strip_suffix("),"))
+            .collect();
+        assert_eq!(expect.len(), CGROUP_COUNTERS.len());
+        expect.sort_unstable();
+        assert_eq!(listed, expect);
+    }
+
     /// The `SkelExt::map` arms in mod.rs, as (name, field) pairs.
     fn skel_map_arms() -> Vec<(String, String)> {
         include_str!("mod.rs")
