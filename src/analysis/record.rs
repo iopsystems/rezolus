@@ -489,7 +489,7 @@ mod tests {
     fn record_wire_shape_is_pinned() {
         let v = serde_json::to_value(sample_record()).unwrap();
         let expected = serde_json::json!({
-            "schema_version": 9,
+            "schema_version": 10,
             "context": {
                 "source": "rezolus",
                 "agent_version": "1.2.3",
