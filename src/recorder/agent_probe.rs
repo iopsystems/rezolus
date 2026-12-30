@@ -406,7 +406,7 @@ mod tests {
     /// sampler enabled serves: the BPF samplers with as many programs as
     /// their `mod.bpf.c` has `SEC(...)` entries, all attached, except
     /// `network_interfaces`, 12 of whose 14 are driver probes for drivers
-    /// the host does not have (`not_applicable`), and 38 samplers without
+    /// the host does not have (`not_applicable`), and 23 samplers without
     /// programs. A generated estimate, not a capture from a host.
     fn every_sampler_healthy() -> serde_json::Value {
         const BPF: &[(&str, usize)] = &[
@@ -457,7 +457,7 @@ mod tests {
                 })
             })
             .collect();
-        for i in 0..38 {
+        for i in 0..23 {
             samplers.push(serde_json::json!({
                 "name": format!("counter_sampler_{i}"), "state": "active", "health": "healthy",
             }));
@@ -480,7 +480,7 @@ mod tests {
             reduced.len()
         );
         let samplers: Vec<serde_json::Value> = serde_json::from_str(&reduced).unwrap();
-        assert_eq!(samplers.len(), 58);
+        assert_eq!(samplers.len(), 43);
         assert!(
             samplers.iter().all(|s| s.get("programs").is_none()),
             "{reduced}"

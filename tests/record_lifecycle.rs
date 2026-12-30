@@ -169,7 +169,8 @@ struct Fixture {
     /// Served at `/status`: the body before the agent restarts, and after.
     /// Each is either a whole body (starting with `{`), served as is, or the
     /// `samplers` array of an agent status carrying the epoch and version of
-    /// [`BEFORE_RESTART`] or [`AFTER_RESTART`]. A 404 when `None`.
+    /// [`BEFORE_RESTART`] or [`AFTER_RESTART`], or [`STATUS_503`] for a 503.
+    /// A 404 when `None`.
     status: Option<(&'static str, &'static str)>,
 }
 
@@ -249,6 +250,13 @@ fn serve_agent(
                     } else {
                         (before, BEFORE_RESTART)
                     };
+                    if samplers == STATUS_503 {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\
+                              Connection: close\r\n\r\n",
+                        );
+                        return;
+                    }
                     let body = if samplers.starts_with('{') {
                         samplers.to_string()
                     } else {
@@ -3091,6 +3099,9 @@ const MIXED_SAMPLERS: &str = r#"[
     {"name":"syscall","state":"failed","error":"failed to load BPF program"}
 ]"#;
 
+/// A [`Fixture::status`] body that is served as a 503 with no body.
+const STATUS_503: &str = "503";
+
 /// [`MIXED_SAMPLERS`] after the agent restarted: `syscall` came up.
 const MIXED_SAMPLERS_RESTARTED: &str = r#"[
     {"name":"blockio","state":"active","health":"degraded","programs":[
@@ -3328,6 +3339,7 @@ fn an_agent_whose_status_has_no_samplers_or_does_not_parse_is_recorded() {
             "6.0.0-status",
         ),
         ("garbage", "{not json", "6.0.0"),
+        ("unavailable", STATUS_503, "6.0.0"),
     ] {
         let agent = spawn_fixture(
             Streams::Always,
@@ -3363,7 +3375,11 @@ fn a_restart_without_a_sampler_status_clears_the_old_one() {
         r#"{"version":"6.0.1","producer_epoch":"fake-epoch-2","#,
         r#""uptime_seconds":1,"ttl_seconds":1}"#
     );
-    for (name, after) in [("no-samplers", no_samplers), ("garbage", "{not json")] {
+    for (name, after) in [
+        ("no-samplers", no_samplers),
+        ("garbage", "{not json"),
+        ("unavailable", STATUS_503),
+    ] {
         let agent = spawn_fixture(
             Streams::Restarts(5),
             Some(BEFORE_RESTART.1),

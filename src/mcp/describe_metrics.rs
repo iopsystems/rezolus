@@ -36,13 +36,13 @@ pub fn format_metrics_description(
         for rec in health {
             if let Some(mark) = rec.marks.get(name) {
                 let at = if combined {
-                    format!(" [{}]", super::render_labels(&rec.labels))
+                    format!(" [{}]", rec.name)
                 } else {
                     String::new()
                 };
                 output.push_str(&format!(
                     "  Sampler health{at}: {mark} when the recorder connected; \
-                     a zero may be unmeasured\n"
+                     its values may be unmeasured or stale\n"
                 ));
             }
         }

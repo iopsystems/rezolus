@@ -336,7 +336,7 @@ pub(crate) fn open_source_with_pool_labeled(
         let errata = errata_of(&labels, &reader, rezolus_native)
             .into_iter()
             .collect();
-        let health = sampler_health::health_of(&labels, &reader)
+        let health = sampler_health::health_of(0, &labels, &reader)
             .into_iter()
             .collect();
         return Ok(Opened {
@@ -367,9 +367,16 @@ pub(crate) fn open_source_with_pool_labeled(
             .iter()
             .filter_map(|(l, r)| errata_of(l, r, is_rezolus_recording(r)))
             .collect();
-        let health = recordings
+        // The recordings read together, matched by position: two can carry
+        // identical labels.
+        let health = candidate_idx
             .iter()
-            .filter_map(|(l, r)| sampler_health::health_of(l, r))
+            .filter_map(|&i| {
+                let (l, r) = &recordings[i];
+                let mut health = sampler_health::health_of(i, l, r)?;
+                health.name = sampler_health::recording_name(l, i, &candidates);
+                Some(health)
+            })
             .collect();
         let (reader, _) = crate::rez_reader::RezReader::combine(recordings, filename);
         return Ok(Opened {
@@ -508,7 +515,7 @@ pub(crate) fn open_source_with_pool_labeled(
     let errata = errata_of(&labels, &reader, rezolus_native)
         .into_iter()
         .collect();
-    let health = sampler_health::health_of(&labels, &reader)
+    let health = sampler_health::health_of(chosen, &labels, &reader)
         .into_iter()
         .collect();
     Ok(Opened {
@@ -928,7 +935,10 @@ pub(crate) fn describe_recording_output(
             syntax,
             Some("Run any tool with one of the selectors above to read that recording alone."),
         ) + &format_errata(&opened.errata, true)
-            + &sampler_health::format_health(&opened.health, Some(&opened.combined))),
+            + &sampler_health::format_health(
+                &opened.health,
+                Some((&opened.combined, &opened.combined_positions)),
+            )),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
             // would otherwise print arm 0's metadata as though the file held

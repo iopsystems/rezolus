@@ -24,11 +24,12 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    recorded wrongly or without what is needed to read them; do not draw
    conclusions from those metrics without accounting for the erratum.
    A Sampler Health section, when the recording has one, lists the samplers
-   that were failed, degraded, PMU-limited or unsupported when the recorder
-   connected: a counter of such a sampler can read zero because it was never
-   measured, so do not read its zeros as idle. Disabled samplers are listed
-   apart; that is configuration, not a fault. No section means the recording
-   does not say, not that every sampler was healthy. An archive listed for
+   that were failed, degraded, PMU-limited, PMU-starved or unsupported when
+   the recorder connected: the values of such a sampler may be unmeasured or
+   stale, so do not read its zeros as idle or its flat lines as steady.
+   Disabled samplers are listed apart; that is configuration, not a fault.
+   No section means the recording does not say, not that every sampler was
+   healthy. An archive listed for
    selection shows none; describe each recording with a selector.
    `describe_metrics` puts a `Sampler health` line under each metric of such
    a sampler.

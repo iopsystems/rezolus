@@ -84,7 +84,7 @@ fn a_metric_of_an_unhealthy_sampler_is_marked_and_another_is_not() {
         assert!(
             block(&m, name).contains(
                 "  Sampler health: cpu_usage pmu_limited (degraded) when the recorder \
-                 connected; a zero may be unmeasured"
+                 connected; its values may be unmeasured or stale"
             ),
             "{m}"
         );
@@ -167,4 +167,55 @@ fn a_combined_read_names_each_recordings_health() {
         "{cpu}"
     );
     assert!(!cpu.contains("host=h2"), "{cpu}");
+}
+
+/// A histogram of an unhealthy sampler is marked as a counter is.
+#[test]
+fn a_histogram_of_an_unhealthy_sampler_is_marked() {
+    use rez::fixtures::{map, snap_histogram, write_dendro, Finish, Source, ANCHOR};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hist.dendro");
+    let rows = (0..3u64)
+        .map(|i| {
+            let ts = ANCHOR + i * 1_000_000_000;
+            (snap_histogram(ts, "syscall_latency", "syscall", 100), ts)
+        })
+        .collect();
+    let source = Source {
+        labels: map(&[("source", "rezolus")]),
+        metadata: map(&[("source", "rezolus"), ("sampler_status", STATUS)]),
+        rows,
+    };
+    write_dendro(&path, &[source], None, Finish::Finalized);
+    let m = metrics(&path);
+    assert!(
+        block(&m, "syscall_latency").contains("  Sampler health: syscall failed when the recorder"),
+        "{m}"
+    );
+}
+
+/// Two recordings with identical labels, one with a sampler status and one
+/// without, are told apart by their positions in the archive.
+#[test]
+fn recordings_with_identical_labels_are_named_by_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = archive(
+        dir.path(),
+        &[
+            host("h1", &[("source", "rezolus"), ("sampler_status", STATUS)]),
+            host("h1", &[("source", "rezolus")]),
+        ],
+    );
+    let out = describe(&path);
+    assert!(
+        out.contains("- [host=h1, source=rezolus (position 0)] cpu_usage: pmu_limited"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "- no sampler status in these recordings, so nothing is said of their health: \
+             [host=h1, source=rezolus (position 1)]"
+        ),
+        "{out}"
+    );
 }

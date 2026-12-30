@@ -110,7 +110,7 @@ fn read_tools() -> Vec<Value> {
     json!([
         {
             "name": "describe_recording",
-            "description": "Describe a Rezolus performance recording with version and duration information, the recorded block devices (model, serial, firmware, namespace, capacity, LBA size, partitions and mounts) when systeminfo has them, the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it, and, when the recording carries the agent's sampler status, every sampler that was not active and healthy when the recorder connected (a counter of such a sampler may read zero because it was never measured)",
+            "description": "Describe a Rezolus performance recording with version and duration information, the recorded block devices (model, serial, firmware, namespace, capacity, LBA size, partitions and mounts) when systeminfo has them, the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it, and, when the recording carries the agent's sampler status, every sampler that was not active and healthy when the recorder connected (the values of such a sampler may be unmeasured or stale)",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1825,6 +1825,43 @@ mod tests {
             let out = server.describe_metrics(&args).await.unwrap();
             assert!(
                 out.contains("  Erratum: misleading (recorded by an agent before 5.20.1-alpha.3)"),
+                "{out}"
+            );
+        }
+        assert_eq!(server.reader_cache.read().unwrap().len(), 1);
+    }
+
+    /// `describe_metrics` marks a metric of a sampler that was not active and
+    /// healthy, from the cached open as well as a new one.
+    #[tokio::test]
+    async fn describe_metrics_marks_an_unhealthy_samplers_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("health.dendro");
+        rez::fixtures::one_run(
+            &path,
+            &[rez::fixtures::Recording {
+                labels: &[("source", "rezolus")],
+                metadata: &[
+                    ("source", "rezolus"),
+                    (
+                        "sampler_status",
+                        r#"[{"name":"cpu_usage","state":"failed","error":"no PMU"}]"#,
+                    ),
+                ],
+                cpus: 1,
+                busy_ns: 1,
+                counter: None,
+            }],
+        );
+        let args = json!({ "parquet_file": path.to_str().unwrap() });
+        let server = Server::new();
+        for _ in 0..2 {
+            let out = server.describe_metrics(&args).await.unwrap();
+            assert!(
+                out.contains(
+                    "  Sampler health: cpu_usage failed when the recorder \
+                     connected; its values may be unmeasured or stale"
+                ),
                 "{out}"
             );
         }

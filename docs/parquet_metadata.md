@@ -418,9 +418,10 @@ only the BPF programs whose `verdict` is neither `ok` nor `not_applicable`,
 and is left out when none remain: a healthy program's entry says only that it
 attached, and a `not_applicable` one that it was not expected to (a probe for
 a network driver the host does not have). Estimated from a generated fixture
-in the shape of a Linux host with every sampler enabled and healthy (58
-samplers, 176 programs, 12 of them `not_applicable`), the array is about
-3.7 KB this way, against about 31 KB for `/status`'s whole `samplers` array.
+with the 43 samplers a Linux build registers, all healthy, and every BPF
+program in their sources (176, 12 of them `not_applicable`; a host loads
+fewer), the array is about 2.7 KB this way, against about 30 KB for
+`/status`'s whole `samplers` array.
 
 **Set at record time** by `record`, `hindsight` and the live viewer, from the
 agent's `/status`, when the recorder connects and again after the agent
@@ -428,31 +429,40 @@ restarts: each restart's recorder-layer entry carries the new process's
 array, and the recording's value is the newest. A restarted agent whose
 `/status` has no `samplers`, or does not parse, gets the key with an empty
 value, which removes it, so the old process's status is not shown as the new
-one's. Not user-editable.
+one's. `record --metadata sampler_status=…` overrides it.
 
 Its limits:
 
 - **It is a snapshot taken at connect.** A sampler that degrades, fails or
   recovers while the same agent process keeps running is not reflected.
-- After a restart, the recorder writes the restart's entry without the hook's
-  reply when `/status` does not answer within its attempts; the previous
-  process's `sampler_status` then still stands.
+- A condition the agent finds only by reading its counters, such as a perf
+  event that is never scheduled, can be missing when the recorder connects
+  to an agent that has not sampled yet.
+- After a restart, when the hook gives no usable reply within its attempts
+  (neither `/status` nor `/` answers, or the reply takes longer than the
+  scrape timeout), the recorder writes the restart's entry without it, and
+  the previous process's `sampler_status` still stands. When `/` answers and
+  `/status` does not, the key is cleared and `/status` is not asked again,
+  at a restart or at the first connect.
 
 `mcp describe-recording` prints it as a `Sampler Health` section: every
 sampler that is not active and healthy, with its state and reason, and the
 samplers disabled by configuration on a line of their own, since turning a
 sampler off is not a fault. In a combined read each line names its
 recording, and the recordings without the key are named on a line of their
-own. `mcp describe-metrics` prints a `Sampler health` line under each metric
-of such a sampler, found through the tables that hold the metric (a table
+own; a recording whose labels another recording also has is named with its
+position in the archive. `mcp describe-metrics` prints a `Sampler health`
+line under each metric of such a sampler, saying its values may be
+unmeasured or stale, found through the tables that hold the metric (a table
 keyed `<sampler>/<group>`); a metric of a table the agent did not attribute
 to a sampler (`unattributed/...`) is not marked.
 
 A recording without the key (a Prometheus scrape, another producer's stream,
-an agent whose `/status` has no `samplers`, or a recording made before
-6.0.0-alpha.220, except one upgraded from a 5.x combined parquet with a single
-input of that source) gets no section and no marks: absence says nothing
-about health.
+an agent whose `/status` has no `samplers` or did not answer, or a recording
+made before
+6.0.0-alpha.221, except one upgraded from a 5.x combined parquet with a single
+input of that source), or with a value that is not a non-empty array of
+objects, gets no section and no marks: absence says nothing about health.
 
 A 5.x recorder wrote the agent's `/samplers` array, every program included,
 under `per_source_metadata.<source>.sampler_status` instead. `recording
@@ -691,9 +701,10 @@ per input.
   is written first, and the others follow in the file's column order.
 - A recording's top-level metadata is its `source`; the keys written under
   `per_source_metadata.<source>` itself (the recorder's `first_sample_ns`,
-  `last_sample_ns`, `role` and `sampler_status`, and `version`, which
-  combine builds before 5.10 wrote there; when several inputs share a
-  source, these are the first input's), then the keys of its entry;
+  `last_sample_ns` and `role`, and `version`, which combine builds before
+  5.10 wrote there; when several inputs share a source, these are the first
+  input's; and the recorder's `sampler_status`, only when one input has
+  that source), then the keys of its entry;
   its source's `descriptions`, else the file's; a top-level
   `service_queries` whose `service_name` is its source; and the file's other
   top-level keys (`sampling_interval_ms`, `events` and the rest).
