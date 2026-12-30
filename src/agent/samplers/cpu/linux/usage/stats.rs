@@ -34,7 +34,7 @@ pub static SOFTIRQ_TIME_ACQ: AcquisitionGroup = AcquisitionGroup::new(
 // label), and principle 18's like-entities rule collapses same-family
 // instances into one read section regardless of how many separate BPF maps
 // back them — the same rule that already collapses the `scheduler` sampler's
-// `cpu_counters()`-backed counters and the `syscall` sampler's 17 op-class
+// `cpu_counters()`-backed counters and the `syscall` sampler's op-class
 // latency histograms (each its own map) into one group apiece.
 // `CGROUP_CPU_USAGE_EXITED` is a distinct metric name (a subset quantity,
 // not another state of the same family — see its doc comment in this
