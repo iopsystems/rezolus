@@ -207,7 +207,7 @@
                   "log_scale": null,
                   "value_label": null
                 },
-                "description": "The time daemon's own estimate of the clock's error. 16 s means no daemon has written one since boot or since the last clock step."
+                "description": "The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized."
               },
               "promql_query": "max(clock_estimated_error) / 1000000000"
             }

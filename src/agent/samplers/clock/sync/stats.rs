@@ -26,14 +26,14 @@ pub static CLOCK_SYNCHRONIZED: LazyGauge = LazyGauge::new(Gauge::default);
 
 #[metric(
     name = "clock_maximum_error",
-    description = "The kernel's maximum error of the system clock (adjtimex maxerror). The time daemon sets it; the kernel adds 500 us every second and stops at 16 s, the ceiling, which it also holds at boot and after a clock step or resume until a daemon sets a value. It is a bound only as good as the daemon's own estimate, and says nothing when no daemon runs",
+    description = "The kernel's maximum error of the system clock (adjtimex maxerror). The time daemon sets it; the kernel adds 500 us every second and stops at 16 s, the ceiling, which it also holds at boot and after a clock step until a daemon sets a value. It is a bound only as good as the daemon's own estimate, and says nothing when no daemon runs",
     metadata = { unit = "nanoseconds", acq_group = "clock_sync_adjtimex" }
 )]
 pub static CLOCK_MAXIMUM_ERROR: LazyGauge = LazyGauge::new(Gauge::default);
 
 #[metric(
     name = "clock_estimated_error",
-    description = "The time daemon's estimated error of the system clock (adjtimex esterror). The kernel holds 16 s at boot and after a clock step or resume, until a daemon sets a value. It does not change if the daemon stops",
+    description = "The time daemon's estimated error of the system clock (adjtimex esterror). The kernel holds 16 s at boot and after a clock step, until a daemon sets a value. It does not change if the daemon stops",
     metadata = { unit = "nanoseconds", acq_group = "clock_sync_adjtimex" }
 )]
 pub static CLOCK_ESTIMATED_ERROR: LazyGauge = LazyGauge::new(Gauge::default);

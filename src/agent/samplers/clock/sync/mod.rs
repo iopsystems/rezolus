@@ -15,7 +15,8 @@
 //!
 //! # What `adjtimex` reports
 //!
-//! From `kernel/time/ntp.c` (`__do_adjtimex`, `second_overflow`,
+//! From `kernel/time/ntp.c` (`ntp_adjtimex`, named `__do_adjtimex` in older
+//! kernels, `second_overflow`,
 //! `process_adjtimex_modes`, `__ntp_clear`), `kernel/time/timekeeping.c`
 //! (the `TK_UPDATE_ALL` callers) and `adjtimex(2)`:
 //!
@@ -52,7 +53,9 @@
 //! daemon's bound plus 500 us for every second since the daemon last wrote it;
 //! it is no better than the daemon's own estimate. With no daemon it is 16 s,
 //! which means "unknown", not "within 16 s": a clock that was never set can be
-//! off by anything. A daemon that stops leaves `clock_synchronized` at 1 until
+//! off by anything. A daemon that reports itself unsynchronized writes 16 s to
+//! both fields too (chrony's `REF_SetUnsynchronised`), so 16 s in `esterror`
+//! means there is no estimate. A daemon that stops leaves `clock_synchronized` at 1 until
 //! `maxerror` passes 16 s, up to 8.9 hours later. chrony on Linux leaves
 //! `STA_UNSYNC` set unless `rtcsync` is configured (`set_sync_status` in
 //! chrony's `sys_timex.c`, so that the kernel does not copy the time to the
@@ -81,7 +84,7 @@
 //! (`adjtimex_failed`) until a call succeeds.
 //!
 //! The polling ([`Poller`]) and the interpretation ([`interpret`],
-//! [`reading_of`]) compile on every platform so they are tested off Linux;
+//! [`reading_of`]) compile on Linux and macOS so they are tested off Linux;
 //! only the system call and the registration are Linux-only.
 
 const NAME: &str = "clock_sync";
@@ -507,7 +510,9 @@ mod tests {
     #[test]
     fn a_poll_reads_once_per_interval_and_a_failure_keeps_the_last_reading() {
         let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
-        let condition = || crate::agent::sampler_status::runtime_condition(NAME, FAILED_CONDITION);
+        // The condition's name is part of the status interface; spelled out
+        // here so a rename fails.
+        let condition = || crate::agent::sampler_status::runtime_condition(NAME, "adjtimex_failed");
         let a = Reading {
             synchronized: true,
             maximum_error_ns: Some(1_000_000),
@@ -518,54 +523,66 @@ mod tests {
             maximum_error_ns: Some(16_000_000_000),
             estimated_error_ns: Some(16_000_000_000),
         };
-        let p = Poller::new(Duration::from_secs(10));
+        // Not the default, so a poller that ignored its interval fails.
+        let interval = Duration::from_secs(4);
+        assert_ne!(interval, DEFAULT_INTERVAL);
+        let p = Poller::new(interval);
         let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
         let calls = std::cell::Cell::new(0);
+        let ok = |r: Reading| {
+            calls.set(calls.get() + 1);
+            Ok(r)
+        };
+        let fail = || {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        };
 
         // The first poll reads, sets the gauges and stamps the group.
         let before = CLOCK_SYNC_ACQ.window();
-        p.poll(t0, || {
-            calls.set(calls.get() + 1);
-            Ok(a)
-        });
+        p.poll(at(0), || ok(a));
         let first = CLOCK_SYNC_ACQ.window();
         assert!(first.is_some() && first != before, "the window is stamped");
         assert_eq!(gauges(), (1, 1_000_000, 10_000));
         assert_eq!(calls.get(), 1);
+        assert_eq!(condition(), None);
 
         // Within the interval: no call.
-        p.poll(t0 + Duration::from_secs(1), || {
-            calls.set(calls.get() + 1);
-            Ok(b)
-        });
+        p.poll(at(1), || ok(b));
         assert_eq!(calls.get(), 1);
         assert_eq!(gauges(), (1, 1_000_000, 10_000));
 
         // A failed call leaves the gauges and the window, and degrades.
-        p.poll(t0 + Duration::from_secs(10), || {
-            calls.set(calls.get() + 1);
-            Err(std::io::Error::from_raw_os_error(libc::EIO))
-        });
+        p.poll(at(4), fail);
         assert_eq!(calls.get(), 2);
         assert_eq!(gauges(), (1, 1_000_000, 10_000));
         assert_eq!(CLOCK_SYNC_ACQ.window(), first);
         assert!(condition().is_some_and(|r| r.starts_with("adjtimex: ")));
 
         // A failure counts as a read for the interval too.
-        p.poll(t0 + Duration::from_secs(11), || {
-            calls.set(calls.get() + 1);
-            Ok(b)
-        });
+        p.poll(at(5), || ok(b));
         assert_eq!(calls.get(), 2);
 
         // The next good call records and clears the condition.
-        p.poll(t0 + Duration::from_secs(20), || {
-            calls.set(calls.get() + 1);
-            Ok(b)
-        });
+        p.poll(at(8), || ok(b));
         assert_eq!(calls.get(), 3);
         assert_eq!(gauges(), (0, 16_000_000_000, 16_000_000_000));
-        assert_ne!(CLOCK_SYNC_ACQ.window(), first);
+        let second = CLOCK_SYNC_ACQ.window();
+        assert_ne!(second, first);
+        assert_eq!(condition(), None);
+
+        // A second failure after the recovery degrades again.
+        p.poll(at(12), fail);
+        assert_eq!(calls.get(), 4);
+        assert_eq!(gauges(), (0, 16_000_000_000, 16_000_000_000));
+        assert_eq!(CLOCK_SYNC_ACQ.window(), second);
+        assert!(condition().is_some_and(|r| r.starts_with("adjtimex: ")));
+
+        // And the next good call clears it again.
+        p.poll(at(16), || ok(a));
+        assert_eq!(calls.get(), 5);
+        assert_eq!(gauges(), (1, 1_000_000, 10_000));
         assert_eq!(condition(), None);
     }
 

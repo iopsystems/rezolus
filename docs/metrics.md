@@ -297,17 +297,21 @@ What these do not cover:
   the original error until the agent restarts. Each row also records the
   system clock's reading beside its timestamp, and `rezolus recording
   metadata` prints the latest difference between them on its `clock` line
-  (`latest offset`), where such a step shows.
+  (`latest offset`), where such a step shows. A recording still being
+  written shows no offset until its first segment is sealed.
 - The kernel knows only what the time daemon tells it. `maxerror` is the
   daemon's own bound plus 500 µs for each second since it last wrote one, so
   it is no better than the daemon's estimate.
 - 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
   daemon has written since boot or since the last clock step, the clock can
-  be off by any amount and `maxerror` still reads 16 s.
+  be off by any amount and `maxerror` still reads 16 s. A daemon that reports
+  itself unsynchronized also writes 16 s to both fields (chrony does, in
+  `REF_SetUnsynchronised`), so 16 s in `esterror` means the daemon has no
+  estimate.
 - A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
   passes 16 s, up to 8.9 hours after the daemon's last update. A
-  `clock_maximum_error` that rises steadily by 500 µs per second shows it
-  sooner.
+  `clock_maximum_error` that keeps rising by 500 µs per second and never
+  drops back shows it sooner.
 - chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
   (clearing it would let the kernel copy the time to the RTC), while it still
   writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
