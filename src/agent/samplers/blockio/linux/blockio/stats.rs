@@ -162,7 +162,10 @@ pub static BLOCKIO_FLUSH_BYTES: LazyCounter = LazyCounter::new(Counter::default)
 /*
  * blockio_errors — terminal block IO failures bucketed by op and
  * error class. The error classes correspond to coarse blk_status_t
- * groupings (the mapping is classify_status in mod.bpf.c):
+ * groupings (the mapping is classify_error in mod.bpf.c). Before Linux
+ * 5.16 the tracepoint passes the status's errno instead, which lands in
+ * the same class; see the comments in mod.bpf.c for the one status that
+ * does not:
  *   io          — BLK_STS_IOERR, BLK_STS_MEDIUM: generic IO / medium error
  *   timeout     — BLK_STS_TIMEOUT: block layer per-request timer fired
  *   nospc       — BLK_STS_NOSPC: thin-provisioned storage out of physical
