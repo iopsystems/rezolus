@@ -204,6 +204,7 @@ capabilities the BPF samplers need, as on the host.
   - [tcp_traffic](#tcp_traffic)
 - [Rezolus](#rezolus)
   - [rezolus_rusage](#rezolus_rusage)
+  - [BPF program statistics](#bpf-program-statistics)
 
 ## Block I/O
 
@@ -3078,3 +3079,80 @@ CPU usage, memory consumption, and I/O operations.
 | `rezolus_memory_page_faults` | The number of page faults which required an I/O operation | |
 | `rezolus_blockio_operations` | The number of filesystem operations | `op={read,write}` |
 | `rezolus_context_switch` | The number of context switches | `kind={voluntary,involuntary}` |
+
+### BPF program statistics
+
+Every BPF sampler publishes these for its own programs, with its name in the
+`sampler` label. The agent reads them with one `bpf_prog_get_info_by_fd` call
+per program on each refresh.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `rezolus_bpf_run_time` | The time the sampler's BPF programs have been executing, summed over its programs | `unit=nanoseconds` |
+| `rezolus_bpf_run_count` | The number of times the sampler's BPF programs have run, summed over its programs | |
+| `rezolus_bpf_recursion_misses` | The runs of one BPF program that the kernel skipped | `program` |
+
+`rezolus_bpf_run_time` and `rezolus_bpf_run_count` are counted by the kernel
+only while BPF run-time statistics are on: with `bpf_stats = true` in
+`[general]`, or the `kernel.bpf_stats_enabled` sysctl. That costs two clock
+reads on every run of every BPF program on the host, so it is off by default.
+
+#### Recursion misses
+
+The kernel keeps a recursion guard per program and per CPU. A run of a
+program that finds the guard already held on its CPU by another run of the
+same program is not run: the kernel skips it and adds one to that program's
+`recursion_misses`. The event that triggered the run is then missing from
+every metric the program updates. The kernel counts misses whether or not
+run-time statistics are on, and only on a miss, so the series costs nothing
+per event.
+
+A run holds the guard from before the program starts until after it ends.
+Until Linux 6.19 a `tp_btf` or `raw_tp` program ran with preemption off, so
+the guard could be held twice on one CPU only by an interrupt arriving inside
+a run. That is rare, and the hooks Rezolus attaches to seldom fire from
+inside one of their own runs. Since then:
+
+- **From 7.0**, a tracepoint calls its programs with preemption on. A `tp_btf`
+  or `raw_tp` program at a hook called from preemptible code can be preempted
+  while it holds the guard, and every run of that program on that CPU is
+  skipped until the preempted task runs again, often milliseconds. On x86_64
+  and arm64, 7.0 can no longer be built or booted without kernel preemption,
+  so every such host is exposed.
+- **From 7.2**, the same holds for `sys_enter` and `sys_exit`, which until
+  7.1 disabled preemption around their programs themselves. These are the
+  `syscall` sampler's hooks, and the busiest Rezolus has.
+- **`fentry` and `fexit` programs** take the same guard with only migration
+  disabled, so on any kernel booted with preemption (`preempt=full`, `lazy`
+  or RT) they can be preempted while holding it, before 7.0 as well.
+- Hooks called with a spinlock held, interrupts off or bottom halves off
+  cannot be preempted on a non-RT kernel, so their programs do not skip this
+  way: `sched_switch`, `sched_wakeup`, `tlb_flush`, `netif_receive_skb` and
+  `net_dev_start_xmit` among them.
+- `kprobe` and classic `tracepoint` programs run with preemption off. They
+  are skipped only when another program of their kind (any `kprobe`, classic
+  `tracepoint` or perf event program, Rezolus's or not) is already running on
+  the CPU, as from an interrupt. Since 6.7 the kernel adds those skips to
+  `recursion_misses` too.
+
+**What it counts.** Skipped runs of one program, not skipped events of one
+metric. A program can update several metrics, and one metric can be updated
+by several programs (an entry hook and an exit hook, or a `tp_btf` program
+and its `raw_tp` twin, of which only one is loaded). A skipped opener or
+closer of a latency pair loses that sample. To judge how much a metric lost,
+compare a program's misses with its runs (`rezolus_bpf_run_count`, with run
+statistics on) and read the sampler's code for what the program updates.
+
+**Labels.** One series per loaded program: `program` is the program's name
+in the sampler's BPF object (for example `sys_enter_btf`), and `sampler` the
+sampler. The number of series is the number of programs Rezolus loads, about
+a hundred with every sampler on.
+
+**When it is absent.** A program that is not loaded (its twin is, or config
+turned it off) has no series. Nor does a program whose information the agent
+could not read on a refresh, for that refresh, and on kernels older than 5.12,
+whose `bpf_prog_info` has no `recursion_misses`, no program has one. None of
+these is published as zero. The value is cumulative from the program's load,
+and the agent loads each program once; if the kernel ever reported a smaller
+value for the same program, the agent would count the new value as growth
+rather than go backwards.

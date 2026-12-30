@@ -32,6 +32,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `rezolus_bpf_recursion_misses`: for each BPF program a sampler loads
+  (`program` label, beside `sampler`), the runs the kernel skipped because
+  another run of the same program held its recursion guard on that CPU. Each
+  skipped run is an event missing from the sampler's metrics. From Linux 7.0
+  a `tp_btf` or `raw_tp` program at a preemptible hook can skip events while
+  a run of it is preempted (`sys_enter` and `sys_exit` from 7.2), and
+  `fentry`/`fexit` programs can on any preemptible kernel; nothing showed it
+  until now. The kernel counts misses without `bpf_stats`, so the series is
+  there by default; it is read from the `bpf_prog_get_info_by_fd` call the
+  agent already makes, and costs nothing per event. A program that is not
+  loaded, whose information cannot be read, or on a kernel older than 5.12
+  has no series rather than a zero. The Rezolus section plots it as BPF
+  Recursion Misses. See "BPF program statistics" in `docs/metrics.md`.
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of
