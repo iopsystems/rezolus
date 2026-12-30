@@ -32,6 +32,48 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The agent's `systeminfo` records the host's block devices as `storage`:
+  per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
+  model, serial, firmware revision, namespace id, capacity, logical and
+  physical block size, rotational, I/O scheduler, `nr_requests`,
+  `max_sectors_kb`, partitions with their sizes, and mount points, read from
+  sysfs with no extra capability (Linux only); a device-mapper device's name
+  and the devices a dm or md device is built on; at most 16 mounts of a
+  filesystem's root per device or partition, with a count of the rest. Loop,
+  RAM disk and zram devices are left out. Hidden devices (the per-path disks
+  of a native NVMe multipath namespace) are left out too, as `lsblk` does. A
+  field sysfs does not give is left out. The agent waits at most one second
+  for the inventory, so a stuck disk does not hold up the rest of the system
+  summary; past that, the summary has no `storage` and the agent logs a
+  warning. `storage` puts drive serial numbers, mount paths and device-mapper
+  names in recordings and in the agent's `/systeminfo` response. Mount paths
+  and device-mapper names can contain user, container or volume names, and a
+  dm-crypt name can contain the volume's UUID. The viewer's System Info page
+  shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
+  block; a recording without the field opens as before, with neither.
+  (#1293)
+- `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
+  sampler status into each agent recording's metadata, under the new key
+  `sampler_status`: every sampler's state and health from `/status`, with only
+  the BPF programs that did not attach as expected (neither `ok` nor
+  `not_applicable`), read when the recorder connects and again after the agent
+  restarts. A restarted agent whose `/status` has no `samplers` clears the old
+  process's status rather than leaving it standing. `rezolus mcp
+  describe-recording` and the MCP `describe_recording` tool print a Sampler
+  Health section listing each sampler that was failed, degraded, PMU-limited,
+  PMU-starved or unsupported, with the reason, and the samplers disabled by
+  configuration apart; in a combined read, each line names its recording, and
+  the recordings without a status are named. `rezolus mcp describe-metrics`
+  and the `describe_metrics` tool put a `Sampler health` line under each
+  metric of such a sampler. The mark says that the values may not be
+  measurements; it does not say which counters were not measured. It is a
+  snapshot taken at connect: a sampler that degrades later in the same agent
+  process is not shown. A recording without the key (older ones, Prometheus
+  scrapes) gets no section and no marks. An agent whose `/status` has no
+  `samplers` array is now identified by `/status` too, rather than by its `/`
+  banner, and recorded without the key. `recording upgrade` of a 5.x combined
+  parquet keeps a source's sampler status only when that source had one input,
+  since 5.x combine kept one input's status for all of them.
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
@@ -426,6 +468,28 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
 
+- **The `tcp_mib` metrics say they cover only the agent's network
+  namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
+  so on Linux they leave out connections in other network namespaces, such as
+  those of containers that have their own. Each description now says so, and
+  `docs/metrics.md` lists which TCP samplers cover every namespace. The values
+  are unchanged. (#1742)
+- **The Network page says which TCP charts cover only the agent's network
+  namespace.** On Linux the Retransmission & Loss Recovery, Delayed ACKs &
+  Autocorking, Receive Window and Receive Memory groups count only the
+  agent's network namespace, while Packet Drops and TCP Retransmits count
+  every namespace on the host; each group's description now says so. On a
+  host with containers, TCP Retransmits can be far higher than Segments
+  Retransmitted.
+- **`docs/metrics.md` describes the `network_interfaces` metrics the agent
+  produces.** It listed `network_carrier_changes`,
+  `network_receive_errors_crc` and three other metrics from
+  `/sys/class/net` that no sampler produces; it now lists `network_drop`,
+  `network_transmit_busy`, `network_transmit_complete` and
+  `network_transmit_timeout`, with the tracepoints and kprobes they come
+  from. `network_ethtool`'s section now says it sees only the interfaces in
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
@@ -469,9 +533,26 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   sorted on the anomaly count.
   The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
   before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
-  and never LOW. `extract-features` records are schema 8. PointOutliers and
-  Combined anomalies on histogram-quantile series can still be
-  over-reported. (#1743)
+  and never LOW. (#1743)
+- **`rezolus mcp detect-anomalies` lists fewer false point anomalies.** A
+  `histogram_quantile` is the upper edge of a bucket, so a quantile near an
+  edge alternates between adjacent buckets. 5.x and the 6.0 alphas listed
+  such samples as PointOutlier or Combined, and also samples equal to their
+  neighbours. On a histogram quantile (`histogram_quantile`,
+  `histogram_quantiles` or `histogram_percentiles`) that returns one series,
+  a sample must now be at least 3 bucket widths from its neighbours; a
+  bucket that holds one value has no width, so this floor does not apply to
+  exact buckets, nor to a query that returns several series (such as
+  `histogram_quantiles([0.9, 0.99], ...)`), whose series are summed. On any
+  series it must differ from them by more than rounding. Where detection
+  flags a smoothed sample whose own raw sample does not pass, the raw sample
+  that deviates most among those in its smoothing window that pass is listed
+  in its place. Its printed `Value` is still the smoothed one. Another spike
+  in the same window, even one as high, can go unlisted. On series without
+  the bucket floor, the samples beside a spike can still be listed instead
+  of it. Quantiles of histograms scraped from Prometheus can still be
+  over-reported. The sweep prints counts by kind. `extract-features` records
+  are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a

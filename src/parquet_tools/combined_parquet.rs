@@ -32,8 +32,8 @@ use std::path::Path;
 
 use crate::parquet_metadata::KEY_SELECTION;
 use ::dashboard::keys::{
-    KEY_DESCRIPTIONS, KEY_PER_SOURCE_METADATA, KEY_SERVICE_QUERIES, KEY_SOURCE, KEY_SYSTEMINFO,
-    KEY_VERSION,
+    KEY_DESCRIPTIONS, KEY_PER_SOURCE_METADATA, KEY_SAMPLER_STATUS, KEY_SERVICE_QUERIES, KEY_SOURCE,
+    KEY_SYSTEMINFO, KEY_VERSION,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -190,8 +190,8 @@ fn parts(schema: &arrow::datatypes::Schema) -> Vec<Part> {
 /// - the file's top-level keys outside [`PER_INPUT_KEYS`], `events` among
 ///   them, so every recording carries the file's events;
 /// - `source`, the part's;
-/// - its source group's [`GROUP_KEYS`], then its `per_source_metadata`
-///   entry's keys;
+/// - its source group's [`GROUP_KEYS`] (less `sampler_status` when another
+///   part has its source), then its `per_source_metadata` entry's keys;
 /// - its source group's `descriptions`, else the file's;
 /// - a top-level `service_queries` whose `service_name` is its source, or,
 ///   on the primary part, one that names no part's source or has no
@@ -219,7 +219,14 @@ fn part_metadata(
         .get(KEY_PER_SOURCE_METADATA)
         .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
     let group = per_source.as_ref().and_then(|p| p.get(&part.source));
+    // A 5.x combine kept one input's `sampler_status` for the whole source
+    // group, so with two parts of the source it describes one of them, and
+    // which is not known.
+    let shared = parts.iter().filter(|p| p.source == part.source).count() > 1;
     for key in GROUP_KEYS {
+        if shared && *key == KEY_SAMPLER_STATUS {
+            continue;
+        }
         if let Some(v) = group.and_then(|g| g.get(*key)) {
             out.insert(key.to_string(), as_text(v));
         }
@@ -1097,6 +1104,46 @@ pub(crate) mod tests {
             entry: entry.map(|(k, v)| (k, v.to_string())),
             columns: Vec::new(),
         }
+    }
+
+    /// A source group's `sampler_status` goes to its part only when that
+    /// part is the group's only one: a 5.x combine kept the first input's for
+    /// the whole group, so with two parts it describes one of them, unknown
+    /// which. The other group keys still go to every part.
+    #[test]
+    fn a_group_sampler_status_shared_by_two_parts_is_not_copied() {
+        use super::part_metadata;
+
+        let per_source = serde_json::json!({
+            "rezolus": {
+                "role": "service",
+                "sampler_status": [{"name": "syscall", "state": "failed"}],
+                "web01": {"node": "web01"},
+                "web02": {"node": "web02"},
+            },
+        });
+        let top: BTreeMap<String, String> = [
+            ("source", r#"["rezolus"]"#.to_string()),
+            ("per_source_metadata", per_source.to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let two = [
+            part("rezolus", Some(("node", "web01"))),
+            part("rezolus", Some(("node", "web02"))),
+        ];
+        for (i, p) in two.iter().enumerate() {
+            let meta = part_metadata(&top, &two, p, i == 0);
+            assert!(!meta.contains_key("sampler_status"), "{meta:?}");
+            assert_eq!(meta["role"], "service", "{meta:?}");
+        }
+        let one = [part("rezolus", Some(("node", "web01")))];
+        let meta = part_metadata(&top, &one, &one[0], true);
+        assert_eq!(
+            meta["sampler_status"],
+            r#"[{"name":"syscall","state":"failed"}]"#
+        );
     }
 
     /// The source group's recorder keys go to its part, below its entry's

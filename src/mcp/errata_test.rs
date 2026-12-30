@@ -54,6 +54,7 @@ fn metrics(path: &std::path::Path) -> String {
     describe_metrics::format_metrics_description(
         opened.reader.as_ref(),
         &opened.errata,
+        &opened.health,
         !opened.combined.is_empty(),
     )
 }

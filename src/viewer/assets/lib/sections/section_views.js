@@ -138,8 +138,101 @@ const renderSingleNodeInfo = (info, CpuTopology, formatBytes) => {
                     ])),
                 )),
             ]),
+            renderStorage(info.storage),
         ]),
     ];
+};
+
+// A capacity in decimal units, as drive vendors and `nvme list` state it.
+const decimalBytes = (bytes) => {
+    if (bytes == null) return null;
+    const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1000 && unit < units.length - 1) {
+        value /= 1000;
+        unit += 1;
+    }
+    return unit === 0 ? `${bytes} B` : `${value.toFixed(2)} ${units[unit]}`;
+};
+
+// The recorded mounts, and how many the agent left out past its cap.
+const mountText = (mounts, omitted) => [
+    ...(Array.isArray(mounts) ? mounts : [])
+        .map((mt) => (mt.fstype ? `${mt.mountpoint} (${mt.fstype})` : mt.mountpoint)),
+    ...(omitted ? [`and ${omitted} more not recorded`] : []),
+].join(', ');
+
+const STORAGE_COLUMNS = [
+    'Device', 'Model', 'Serial', 'Firmware', 'NSID', 'Size', 'LBA', 'Media',
+    'Scheduler', 'Queue', 'Controller', 'Mounts',
+];
+
+// One row per block device in `systeminfo.storage` (the agent's sysfs
+// inventory: what `nvme list` shows except namespace usage, and the disks,
+// partitions and mounts `lsblk` shows) and an indented row per partition. A field the agent could
+// not read is absent from the JSON and renders as an empty cell. Returns null
+// when there is no inventory: a recording made before storage was recorded,
+// on macOS, or by an agent whose storage read took longer than a second.
+export const renderStorage = (storage) => {
+    if (!Array.isArray(storage) || storage.length === 0) return null;
+    const cell = (v) => m('td.sysinfo-value', v == null ? '' : String(v));
+    const lba = (d) => {
+        const l = d.logical_block_size;
+        const p = d.physical_block_size;
+        if (l == null && p == null) return null;
+        if (l != null && p != null && l !== p) return `${l} / ${p} B`;
+        return `${l ?? p} B`;
+    };
+    const queue = (d) => [
+        d.nr_requests != null ? `${d.nr_requests} req` : null,
+        d.max_sectors_kb != null ? `max ${d.max_sectors_kb} KB` : null,
+    ].filter(Boolean).join(', ') || null;
+    const media = (d) => (d.rotational == null ? null : (d.rotational ? 'rotational' : 'solid state'));
+    // A dm or md device has no controller: name what it is built on.
+    const controller = (d) => [
+        d.controller, d.transport, d.generic,
+        d.dm_name ? `dm ${d.dm_name}` : null,
+        Array.isArray(d.slaves) && d.slaves.length ? `on ${d.slaves.join(' ')}` : null,
+    ].filter(Boolean).join(', ') || null;
+    const mountCell = (v) => m('td.sysinfo-value.sysinfo-storage-mounts', v);
+    const model = (d) => [d.vendor, d.model].filter(Boolean).join(' ') || null;
+
+    const rows = [];
+    for (const d of storage) {
+        rows.push(m('tr.sysinfo-storage-device', [
+            m('td.sysinfo-label', d.name),
+            cell(model(d)),
+            cell(d.serial),
+            cell(d.firmware),
+            cell(d.nsid),
+            cell(decimalBytes(d.size_bytes)),
+            cell(d.metadata_bytes != null ? `${lba(d) ?? ''} +${d.metadata_bytes} B md` : lba(d)),
+            cell(media(d)),
+            cell(d.scheduler),
+            cell(queue(d)),
+            cell(controller(d)),
+            mountCell(mountText(d.mounts, d.mounts_omitted)),
+        ]));
+        for (const p of Array.isArray(d.partitions) ? d.partitions : []) {
+            rows.push(m('tr.sysinfo-storage-partition', [
+                m('td.sysinfo-label', `\u2514 ${p.name}`),
+                ...Array(4).fill(null).map(() => cell(null)),
+                cell(decimalBytes(p.size_bytes)),
+                ...Array(5).fill(null).map(() => cell(null)),
+                mountCell(mountText(p.mounts, p.mounts_omitted)),
+            ]));
+        }
+    }
+
+    return m('div.sysinfo-group.sysinfo-storage', [
+        m('h2.sysinfo-group-title', 'Storage'),
+        m('div.sysinfo-storage-scroll',
+            m('table.sysinfo-table', [
+                m('thead', m('tr', STORAGE_COLUMNS.map((c) => m('th.sysinfo-label', c)))),
+                m('tbody', rows),
+            ])),
+    ]);
 };
 
 const renderNodeInfo = (nodeName, info, CpuTopology, formatBytes) => {

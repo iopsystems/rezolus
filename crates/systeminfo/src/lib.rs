@@ -9,11 +9,13 @@ extern crate log;
 
 mod error;
 pub mod hwinfo;
+pub mod storage;
 pub mod summary;
 
 pub use crate::error::{Error, Result};
 pub use crate::summary::{
-    summary, CacheSummary, CpuTopologyEntry, GpuSummary, NicSummary, SystemSummary,
+    summary, BlockDeviceSummary, CacheSummary, CpuTopologyEntry, GpuSummary, MountSummary,
+    NicSummary, PartitionSummary, SystemSummary,
 };
 
 /// Read the [`SystemInfo`] for the current system.
