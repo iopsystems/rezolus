@@ -629,16 +629,16 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
     }
 
     // A new task's first exit is its return from the call that created it,
-    // with 0, where the caller gets the new task's id or an error. (A 32-bit
-    // program's call with one of these numbers is a different call and can
-    // return 0; its latency is left out too.) The new task never entered that
-    // call, so the stamp in its slot is not its own: it is the entry of a
-    // call that the slot's previous holder never returned from (an `exit`
-    // or `exit_group`, or the `execve` of a thread whose id the exec gave
-    // up), and would be recorded as a latency of any length. It was cleared
-    // above, so the task's next call is timed. Only x86_64 traces this
-    // return: arm64's ret_from_fork returns to user mode without the
-    // syscall exit work that fires sys_exit.
+    // with 0, where the caller gets the new task's id or an error. (Except for
+    // `clone3`, a 32-bit program's call with one of these numbers is a
+    // different call and can return 0; its latency is left out too.) The new
+    // task never entered that call, so the stamp in its slot is not its own:
+    // it is the entry of a call that the slot's previous holder never
+    // returned from (an `exit` or `exit_group`, or the `execve` of a thread
+    // whose id the exec gave up), and would be recorded as a latency of any
+    // length. It was cleared above, so the task's next call is timed. Only
+    // x86_64 traces this return: arm64's ret_from_fork returns to user mode
+    // without the syscall exit work that fires sys_exit.
     if (group == CLONE_GROUP && ret == 0) {
         return 0;
     }

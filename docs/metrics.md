@@ -2577,16 +2577,16 @@ Agents before 6.0.0-alpha.219 count `execve`, `execveat`, `clone`, `fork` and
 `vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
 lower than in a recording from an earlier agent. To compare the counts with
 such a recording, compare the sum of `process`, `exec`, `clone` and `other`
-with its sum of `process` and `other` (and `transfer` with its `other`, for an
-agent before 6.0.0-alpha.217); `clone3` cannot be told apart from the other
-task-creation calls. For `syscall_latency`, merge the histograms the same way
-before taking a quantile, since quantiles do not add. On x86_64, earlier
-agents also recorded the new task's return from a task-creation call, under
-`process` for `clone`, `fork` and `vfork` and under `other` for `clone3`,
-timed from whatever entry its thread id last left unmatched (often the `exit`
-of the previous thread with that id), so their `process` and `other`
-latencies can hold values of any length that this agent does not record.
-aarch64 kernels do not trace that return.
+with its sum of `process` and `other` (and `transfer` with its `other`, for a
+5.x agent or one before 6.0.0-alpha.217); `clone3` cannot be told apart from
+the other task-creation calls. For `syscall_latency`, merge the histograms the
+same way before taking a quantile, since quantiles do not add. On x86_64,
+earlier agents also recorded the new task's return from a task-creation call,
+under `process` for `clone`, `fork` and `vfork` and under `other` for
+`clone3`, timed from whatever entry its thread id last left unmatched (often
+the `exit` of the previous thread with that id), so their `process` and
+`other` latencies can hold values of any length that this agent does not
+record. aarch64 kernels do not trace that return.
 
 ## TCP
 

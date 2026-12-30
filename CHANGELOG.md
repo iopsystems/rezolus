@@ -1209,8 +1209,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   read. `op="process"` falls by the calls that moved, and `op="other"` by
   `clone3`, which `pthread_create()` tries first in recent glibc. To compare
   with a recording from an earlier agent, compare the sum of `process`,
-  `exec`, `clone` and `other` (and `transfer`, for an agent before
-  6.0.0-alpha.217) with its sum of `process` and `other`; for
+  `exec`, `clone` and `other` (and `transfer`, for a 5.x agent or one
+  before 6.0.0-alpha.217) with its sum of `process` and `other`; for
   `syscall_latency`, merge the histograms before taking a quantile. The
   Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
   what their latencies hold. (#1585)
