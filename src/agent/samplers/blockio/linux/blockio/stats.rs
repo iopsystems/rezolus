@@ -595,6 +595,11 @@ mod tests {
                 if in_default {
                     default = Some(class);
                 }
+            } else {
+                assert!(
+                    matches!(line, "" | "switch (error) {" | "}"),
+                    "classify_error has a line this test does not read: {line}"
+                );
             }
         }
         (classes, default)
