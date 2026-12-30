@@ -62,6 +62,11 @@ pub mod pmu;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod perf_group;
 
+// Fed by the Linux BPF builder; the accounting builds and is tested on every
+// platform, and every BPF sampler's `stats.rs` names `MAX_BPF_PROGRAMS`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod recursion_misses;
+
 #[cfg(target_os = "linux")]
 use bpf::*;
 

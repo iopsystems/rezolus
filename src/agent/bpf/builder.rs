@@ -182,6 +182,26 @@ mod batch_by_group_tests {
 pub struct BpfProgStats {
     pub run_time: &'static LazyCounter,
     pub run_count: &'static LazyCounter,
+    /// `rezolus_bpf_recursion_misses`, one slot per program. See
+    /// `agent::recursion_misses`.
+    pub recursion_misses: &'static CounterGroup,
+    /// The slotted group `recursion_misses` belongs to, stamped around the
+    /// refresh's `bpf_prog_get_info_by_fd` calls.
+    pub programs: &'static AcquisitionGroup,
+}
+
+/// The size of `bpf_prog_info` up to and including `recursion_misses`. The
+/// kernel copies at most the `bpf_prog_info` it knows and writes the length
+/// it copied back, so a shorter length means a kernel older than 5.12, which
+/// has no such field: the zero left there is not a reading.
+const RECURSION_MISSES_END: u32 = (std::mem::offset_of!(libbpf_sys::bpf_prog_info, recursion_misses)
+    + std::mem::size_of::<u64>()) as u32;
+
+/// A program's `recursion_misses` from one `bpf_prog_get_info_by_fd` call:
+/// `None` when the call failed or the kernel's `bpf_prog_info` (its length
+/// `len`) ends before the field.
+fn recursion_misses_reading(ok: bool, len: u32, recursion_misses: u64) -> Option<u64> {
+    (ok && len >= RECURSION_MISSES_END).then_some(recursion_misses)
 }
 
 /// Whether a summed BPF run statistic is a reading to publish.
@@ -1341,6 +1361,30 @@ where
                 let _ = mmap.flush();
             }
 
+            // Each program's name labels its `rezolus_bpf_recursion_misses`
+            // slot; the slot is its position in the object, which is fixed.
+            let prog_names: Vec<String> = skel
+                .object()
+                .progs()
+                .map(|prog| prog.name().to_string_lossy().into_owned())
+                .collect();
+            if prog_names.len() > self.prog_stats.recursion_misses.entries() {
+                warn!(
+                    "{}: {} BPF programs, but rezolus_bpf_recursion_misses has {} slots; \
+                     the rest are not published",
+                    self.name,
+                    prog_names.len(),
+                    self.prog_stats.recursion_misses.entries()
+                );
+            }
+            let mut recursion_misses =
+                crate::agent::recursion_misses::RecursionMisses::new(
+                    self.prog_stats.recursion_misses,
+                );
+            #[allow(clippy::type_complexity)]
+            let mut prog_infos: Vec<(Option<(u64, u64)>, Option<u64>)> =
+                Vec::with_capacity(prog_names.len());
+
             initialized.store(true, Ordering::Relaxed);
 
             loop {
@@ -1389,7 +1433,11 @@ where
                     v.refresh();
                 }
 
-                let infos = skel.object().progs().map(|prog| {
+                // One `bpf_prog_get_info_by_fd` call per program gives the
+                // run time, the run count and the recursion misses.
+                let programs = self.prog_stats.programs.acquire();
+                prog_infos.clear();
+                prog_infos.extend(skel.object().progs().map(|prog| {
                     let mut info = libbpf_sys::bpf_prog_info::default();
                     let mut len = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
 
@@ -1398,11 +1446,27 @@ where
                     let result =
                         unsafe { libbpf_sys::bpf_prog_get_info_by_fd(fd, &mut info, &mut len) };
 
-                    (result == 0).then_some((info.run_time_ns, info.run_cnt))
-                });
+                    let ok = result == 0;
+                    (
+                        ok.then_some((info.run_time_ns, info.run_cnt)),
+                        recursion_misses_reading(ok, len, info.recursion_misses),
+                    )
+                }));
+
+                recursion_misses.publish(
+                    prog_names
+                        .iter()
+                        .map(String::as_str)
+                        .zip(prog_infos.iter().map(|(_, misses)| *misses)),
+                );
+                programs.finish();
 
                 let held = super::RUN_STATS_HELD.load(std::sync::atomic::Ordering::Relaxed);
-                publish_run_stats(&self.prog_stats, held, infos);
+                publish_run_stats(
+                    &self.prog_stats,
+                    held,
+                    prog_infos.iter().map(|(run, _)| *run),
+                );
 
                 sync.notify();
             }
