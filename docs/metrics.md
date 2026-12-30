@@ -2531,31 +2531,37 @@ Metrics related to TCP connections and performance.
 
 ### Network namespace scope
 
-On Linux, TCP metrics come from two kinds of source, and they cover different
-parts of a host that runs workloads in their own network namespaces
-(containers):
+On Linux, TCP metrics come from two kinds of source, which cover different
+parts of a host whose workloads run in network namespaces of their own (as
+containers often do):
 
 - **The agent's own network namespace only**: every `tcp_mib` metric. They are
   read from `/proc/net/snmp` and `/proc/net/netstat`, and those files show
   the counters of the network namespace of the process reading them. An agent
-  in the host namespace does not see connections, retransmissions, losses or
-  drops of a container that has its own namespace, and an agent in a container sees
-  only that container's. `tcp_established_connections`, for example, counts
-  the connections of the agent's namespace, not the host's.
+  in the host's namespace does not count the connections, retransmissions,
+  losses or drops of a container that has its own namespace. An agent in a
+  container counts those of the container's namespace: the host's namespace if
+  the container uses host networking, and the whole pod's in Kubernetes. For
+  example, `tcp_established_connections` is the number of established
+  connections in the agent's namespace, which can be fewer than on the whole
+  host.
 - **Every network namespace on the host**: the BPF samplers `tcp_connect_latency`,
   `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit` and `tcp_traffic`.
-  Their programs attach to kernel functions and tracepoints that run for
-  every TCP socket (`tcp_v4_connect`, `tcp_v6_connect`, `inet_sock_set_state`,
+  Their programs attach to kernel functions and tracepoints that sockets in
+  every network namespace share (`tcp_v4_connect`, `tcp_v6_connect`, `inet_sock_set_state`,
   `tcp_destroy_sock`, `tcp_probe`, `tcp_rcv_space_adjust`,
   `tcp_rcv_established`, `tcp_retransmit_skb`, `tcp_sendmsg`,
   `tcp_cleanup_rbuf`) and do not filter by namespace.
 
-So on a host with containers, `tcp_retransmit` (every namespace) can be far
-higher than `tcp_segments_retransmitted` (the agent's namespace), and
-`tcp_bytes` includes the traffic of connections that
-`tcp_established_connections` leaves out. They also count retransmissions differently; see the note under
-[tcp_mib](#tcp_mib). On macOS, which has no network namespaces, all of them
-cover the whole host.
+On a host with containers that have their own namespaces, `tcp_retransmit`
+(every namespace) can therefore be far higher than
+`tcp_segments_retransmitted` (the agent's namespace), and `tcp_bytes` includes
+the traffic of connections that `tcp_established_connections` leaves out. The
+two retransmission counters also differ within one namespace; see the end of
+[tcp_mib](#tcp_mib).
+
+macOS has no network namespaces. The TCP samplers that run there (`tcp_mib`,
+`tcp_retransmit` and `tcp_traffic`) cover the whole host.
 
 ### tcp_connect_latency
 
@@ -2604,7 +2610,7 @@ the first segment received in `SYN_SENT`.
 |--------|-------------|----------|
 | `tcp_connect_latency` | Distribution of the time from `connect()` to the end of the handshake, in nanoseconds | `outcome`: `established`, `refused`, `timeout`, `error`, `aborted` |
 
-On Linux, covers every network namespace on the host; see
+On Linux, this sampler covers every network namespace on the host; see
 [Network namespace scope](#network-namespace-scope).
 
 ### tcp_mib
@@ -2618,10 +2624,8 @@ columns vary by kernel version and are matched by name. A column the running
 kernel does not print leaves its metric absent rather than 0. The counts include
 IPv4 and IPv6 together.
 
-**Every metric in this table covers only the agent's own network namespace**:
-the two files show the counters of the network namespace of the process that
-reads them. Connections in other namespaces, such as containers', are not
-counted. See [Network namespace scope](#network-namespace-scope).
+On Linux, every metric in this table covers only the agent's own network
+namespace; see [Network namespace scope](#network-namespace-scope).
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -2685,7 +2689,7 @@ bottlenecks.
 |--------|-------------|----------|
 | `tcp_packet_latency` | Distribution of latency from a socket becoming readable until a userspace read | |
 
-On Linux, covers every network namespace on the host; see
+On Linux, this sampler covers every network namespace on the host; see
 [Network namespace scope](#network-namespace-scope).
 
 ### tcp_receive
@@ -2701,7 +2705,7 @@ network latency conditions that affect all TCP-based communications.
 | `tcp_jitter` | Mean deviation of a TCP connection's round-trip time (mdev), sampled each time an established connection processes received data or ACKs | |
 | `tcp_srtt` | Smoothed round-trip time of a TCP connection, sampled each time an established connection processes received data or ACKs | |
 
-On Linux, covers every network namespace on the host; see
+On Linux, this sampler covers every network namespace on the host; see
 [Network namespace scope](#network-namespace-scope).
 
 ### tcp_retransmit
@@ -2714,7 +2718,7 @@ performance and efficiency.
 |--------|-------------|----------|
 | `tcp_retransmit` | The number of TCP packets that were re-transmitted | |
 
-On Linux, covers every network namespace on the host; see
+On Linux, this sampler covers every network namespace on the host; see
 [Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
@@ -2733,7 +2737,7 @@ behavior with network activity.
 | `tcp_packets` | The number of packets transferred over TCP | `direction={receive,transmit}` |
 | `tcp_size` | Distribution of the size of TCP packets | `direction={receive,transmit}` |
 
-On Linux, covers every network namespace on the host; see
+On Linux, this sampler covers every network namespace on the host; see
 [Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
