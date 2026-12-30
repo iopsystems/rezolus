@@ -193,6 +193,10 @@
                       "lower": "sync"
                     },
                     {
+                      "title": "Transfer",
+                      "lower": "transfer"
+                    },
+                    {
                       "title": "Memory",
                       "lower": "memory"
                     },
@@ -689,6 +693,10 @@
                     {
                       "title": "Sync",
                       "lower": "sync"
+                    },
+                    {
+                      "title": "Transfer",
+                      "lower": "transfer"
                     },
                     {
                       "title": "Memory",

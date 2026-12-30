@@ -34,6 +34,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         "Yield",
         "Filesystem",
         "Sync",
+        "Transfer",
         "Memory",
         "Process",
         "Query",
