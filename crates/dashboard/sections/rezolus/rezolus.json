@@ -102,7 +102,7 @@
               "id": "clock-estimated-error",
               "unit": "time",
               "query": "max(clock_estimated_error) / 1000000000",
-              "description": "The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized."
+              "description": "The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized. systemd-timesyncd always writes 0, which is not an estimate."
             }
           ]
         }

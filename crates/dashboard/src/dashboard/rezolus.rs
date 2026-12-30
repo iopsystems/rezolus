@@ -69,7 +69,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     );
     clock.plot_promql(
         Plot::gauge("Clock Estimated Error", "clock-estimated-error", Unit::Time)
-            .with_description("The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized."),
+            .with_description("The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized. systemd-timesyncd always writes 0, which is not an estimate."),
         "max(clock_estimated_error) / 1000000000".to_string(),
     );
 

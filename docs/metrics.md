@@ -311,15 +311,18 @@ What these do not cover:
   `REF_SetUnsynchronised`), so 16 s in `esterror` means the daemon has no
   estimate.
 - A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
-  passes 16 s, up to 8.9 hours after the daemon's last update. A
-  `clock_maximum_error` that rises by 500 µs per second for longer than the
-  daemon's longest poll interval, without dropping back, shows it sooner. A
-  running daemon also lets it rise between updates; systemd-timesyncd polls at
-  most every 2048 s by default, which is about 1 s of growth.
+  passes 16 s, up to 8.9 hours after the daemon's last update. Before that,
+  the only sign is a `clock_maximum_error` that keeps rising by 500 µs per
+  second without dropping back, which shows that the daemon has not updated
+  the clock, not why. A running daemon also lets it rise between updates, and
+  for longer when it cannot reach a server or ignores a reply.
+  systemd-timesyncd polls at most every 2048 s by default (about 1 s of
+  growth) and does not write the fields for a reply it rejects as a spike.
 - chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
   (clearing it would let the kernel copy the time to the RTC), while it still
   writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
-  `clock_maximum_error` is the better guide. `timedatectl` reports
+  `clock_maximum_error` is the better guide. systemd-timesyncd also leaves
+  `STA_UNSYNC` set when the RTC is kept in local time. `timedatectl` reports
   synchronized when `maxerror` is below 16 s, so it can disagree with
   `clock_synchronized`.
 - The clock's current offset is not recorded. The `offset` field is the phase

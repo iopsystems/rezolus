@@ -56,13 +56,12 @@
 //! that was never set can be off by anything. A daemon that reports itself
 //! unsynchronized writes 16 s to both fields too (chrony's
 //! `REF_SetUnsynchronised`), so 16 s in `esterror` means there is no estimate.
-//! A daemon that stops leaves
-//! `clock_synchronized` at 1 until `maxerror` passes 16 s, up to 8.9 hours
-//! later. chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is
-//! configured (`set_sync_status` in chrony's `sys_timex.c`, so that the kernel
-//! does not copy the time to the RTC), while still writing a small `maxerror`;
-//! on such a host `clock_synchronized` reads 0 and `clock_maximum_error` is the
-//! better guide.
+//! A daemon that stops leaves `clock_synchronized` at 1 until `maxerror` passes
+//! 16 s, up to 8.9 hours later. chrony on Linux leaves `STA_UNSYNC` set unless
+//! `rtcsync` is configured (`set_sync_status` in chrony's `sys_timex.c`, so
+//! that the kernel does not copy the time to the RTC), while still writing a
+//! small `maxerror`; on such a host `clock_synchronized` reads 0 and
+//! `clock_maximum_error` is the better guide.
 //!
 //! # Not recorded
 //!
