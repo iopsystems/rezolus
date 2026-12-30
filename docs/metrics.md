@@ -1874,6 +1874,15 @@ allowance-exceeded counters that indicate instance-level rate limiting. On
 hosts with no ENA interface the sampler reports as unsupported and produces
 nothing.
 
+On Linux the sampler lists interfaces from `/sys/class/net` and queries each
+by name with an ioctl on a socket the agent opened, so it sees only the
+interfaces in the agent's network namespace. An agent in a container without
+host networking sees the container's interfaces (typically a veth), not the
+host's ENA interfaces, and reports as unsupported unless an ENA interface was
+moved into the container's namespace. The counters are the device's own, so
+they cover all the traffic through an interface it does see, whichever
+namespace sent it.
+
 Every metric is **per interface**: each carries an `id` (the interface's slot)
 and an `interface` label (its name, e.g. `eth0`). A host with several ENIs
 reports each separately — which ENI is being throttled is the question these
@@ -1903,6 +1912,15 @@ AWS Elastic Fabric Adapter (EFA) counters from sysfs. An EFA device is listed
 under `/sys/class/infiniband` (named `rdmap*`) with `efa` as its driver; other
 RDMA drivers are not read. On a host with no EFA device the sampler reports as
 unsupported and produces nothing.
+
+The port counters can be read only through a `/sys` mounted in the host's
+network namespace. In another namespace an EFA device is either listed under
+`/sys/class/infiniband` without `ports/<n>/hw_counters/` (the RDMA subsystem's
+default `shared` network namespace mode, which `rdma system` shows) or not
+listed (`exclusive` mode). An agent in a container without host networking
+therefore reports the sampler as unsupported, unless the host's `/sys` is
+mounted at `/sys` in the container. The counters are the device's own and
+cover all its traffic.
 
 Port counters come from `ports/<n>/hw_counters/` and carry `device` (the
 device name, e.g. `rdmap0s27`) and `port` labels. `id` numbers the ports from
@@ -1986,33 +2004,43 @@ counters with admin commands too.
 
 ### network_interfaces
 
-Produces network interface statistics from /sys/class/net for TX/RX errors.
-These metrics can help monitor network interface health.
+Counts packet drops, device transmits and transmit timeouts with BPF, as four
+host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_carrier_changes` | The number of times the link has changes between the UP and DOWN states | |
-| `network_receive_errors_crc` | The number of packets received which had CRC errors | |
-| `network_receive_dropped` | The number of packets received but not processed. Usually due to lack of resources or unsupported protocol. Does not include hardware interface buffer exhaustion. | |
-| `network_receive_errors_missed` | The number of packets missed due to buffer exhaustion | |
-| `network_transmit_dropped` | The number of packets dropped on the transmit path. Usually due to lack of resources. | |
-| `network_drop` | Packets freed with one of 23 drop reasons, listed below (Linux 5.17 and later, BPF) | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
+| `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
+| `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
+| `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
 
-`network_drop` counts the `skb:kfree_skb` tracepoint when its reason is one of
-these 23 members of the kernel's `enum skb_drop_reason`:
+`network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
+or later, where the tracepoint carries a drop reason; on an older kernel it
+stays at zero. The reasons are matched by name against the running kernel; one
+the kernel does not define is not counted (5.17 and 5.18 lack several, and 7.4
+removed `HDR_TRUNC`). Other reasons, such as a packet with no socket to receive
+it, TCP sequence checks and netfilter drops, are not counted. `QDISC_DROP`
+includes packets that a tc filter attached to a qdisc drops.
 
-- device errors: `DEV_HDR`, `DEV_READY`, `FULL_RING`
-- resource exhaustion: `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`,
-  `QDISC_DROP`
-- checksum errors: `IP_CSUM`, `TCP_CSUM`, `UDP_CSUM`, `ICMP_CSUM`, `SKB_CSUM`
-- malformed packets: `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`
-- neighbour or route failures: `NEIGH_CREATEFAIL`, `NEIGH_FAILED`,
-  `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES`, `IP_INNOROUTES`
+`network_transmit_complete` and `network_transmit_busy` come from the
+`net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
+veth and a bridge to a NIC is counted at each device.
 
-The reasons are matched by name against the running kernel, from Linux 5.17;
-one the kernel does not define is not counted (5.17 and 5.18 lack several, and
-7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with no socket to
-receive it, TCP sequence checks and netfilter or policy drops, are not counted.
+`network_transmit_timeout` comes from a kprobe on the timeout handler of each
+of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
+(`ena_tx_timeout`), `gve` (`gve_tx_timeout`), `mlx4_en`
+(`mlx4_en_tx_timeout`), `mlx5_core` (`mlx5e_tx_timeout`), `e1000e`
+(`e1000_tx_timeout`), `igb` (`igb_tx_timeout`), `ixgbe` (`ixgbe_tx_timeout`),
+`i40e` (`i40e_tx_timeout`), `ice` (`ice_tx_timeout`), `bnxt_en`
+(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches if the
+handler is in the running kernel, built in or in a loaded module, when the
+agent starts. `virtio_net` has one from Linux 5.16. The sampler's status
+reports a missing probe as a problem only when the driver is bound to a
+present device. Timeouts on other drivers are not counted, except those of
+`e1000`, whose handler has the same name as `e1000e`'s.
+
+The tracepoints and kprobes do not filter by network namespace, so every
+counter covers every network namespace on the host.
 
 ### network_traffic
 
@@ -2557,11 +2585,11 @@ containers often do):
   the counters of the network namespace of the process reading them. An agent
   in the host's namespace does not count the connections, retransmissions,
   losses or drops of a container that has its own namespace. An agent in a
-  container counts those of the container's namespace: the host's namespace if
-  the container uses host networking, and the whole pod's in Kubernetes. For
-  example, `tcp_established_connections` is the number of established
-  connections in the agent's namespace, which can be fewer than on the whole
-  host.
+  container counts those of the container's namespace. With host networking
+  (`hostNetwork: true` in Kubernetes) that is the host's namespace; otherwise,
+  in Kubernetes, it is the one that all the pod's containers share. For
+  example, `tcp_established_connections` counts only connections in the
+  agent's namespace, which can be fewer than on the whole host.
 - **Every network namespace on the host**: the BPF samplers
   `tcp_connect_latency`, `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit`
   and `tcp_traffic`. Their programs attach to kernel functions and tracepoints
