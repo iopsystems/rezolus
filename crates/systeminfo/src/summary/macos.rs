@@ -35,6 +35,8 @@ pub fn collect() -> SystemSummary {
         caches,
         nics,
         gpus,
+        // No sysfs: the inventory is read from /sys/class/block only.
+        storage: Vec::new(),
     }
 }
 

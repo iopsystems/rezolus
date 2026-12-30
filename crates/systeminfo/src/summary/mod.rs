@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub use crate::storage::{BlockDeviceSummary, MountSummary, PartitionSummary};
+
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -54,6 +56,10 @@ pub struct SystemSummary {
 
     // GPUs
     pub gpus: Vec<GpuSummary>,
+
+    /// Block devices, from sysfs (Linux only; empty on macOS). Absent from a
+    /// summary written before storage was recorded, which reads as empty.
+    pub storage: Vec<BlockDeviceSummary>,
 }
 
 /// Placement of a single logical CPU in the physical hierarchy.
@@ -274,5 +280,37 @@ mod nic_summary_tests {
             virtual_nic.driver.is_none(),
             "a bond has no bus parent, so no driver is readable through it"
         );
+    }
+}
+
+#[cfg(test)]
+mod storage_summary_tests {
+    use super::*;
+
+    /// Every recording made before storage was recorded has no `storage`
+    /// key; it must still parse, as an empty inventory.
+    #[test]
+    fn a_summary_without_storage_still_deserializes() {
+        let s: SystemSummary =
+            serde_json::from_str(r#"{"os":"linux","kernel":"6.8.0","arch":"x86_64","cpus":4}"#)
+                .expect("a pre-storage SystemSummary must still parse");
+        assert!(s.storage.is_empty());
+    }
+
+    #[test]
+    fn storage_round_trips_with_absent_fields_left_out() {
+        let json = r#"{"os":"linux","storage":[
+            {"name":"nvme0n1","model":"Example","nsid":1,"size_bytes":4096,
+             "partitions":[{"name":"nvme0n1p1","number":1,
+                            "mounts":[{"mountpoint":"/","fstype":"ext4"}]}]},
+            {"name":"sda"}
+        ]}"#;
+        let s: SystemSummary = serde_json::from_str(json).unwrap();
+        assert_eq!(s.storage.len(), 2);
+        assert_eq!(s.storage[0].partitions[0].mounts[0].mountpoint, "/");
+        assert_eq!(s.storage[1].model, None);
+
+        let out = serde_json::to_value(&s).unwrap();
+        assert_eq!(out["storage"][1], serde_json::json!({"name": "sda"}));
     }
 }

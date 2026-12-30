@@ -15,6 +15,10 @@ pub fn collect() -> SystemSummary {
     let caches = collect_caches();
     let nics = collect_nics();
     let gpus = collect_gpus();
+    let storage = crate::storage::collect(
+        Path::new("/sys"),
+        fs::read_to_string("/proc/self/mountinfo").ok().as_deref(),
+    );
 
     SystemSummary {
         os: "linux".to_string(),
@@ -33,6 +37,7 @@ pub fn collect() -> SystemSummary {
         caches,
         nics,
         gpus,
+        storage,
     }
 }
 
