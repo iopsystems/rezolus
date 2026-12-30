@@ -460,6 +460,26 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
+  Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
+  the query engine refuses, since `cpu_usage` is a counter. They now name
+  `cpu_cores`, `memory_total` and `memory_available`, and a per-CPU example,
+  `sum by (id) (irate(cpu_usage[1m])) / 1e9`, is among the counter queries.
+  The histogram example names `tcp_size{direction="receive"}` instead of
+  `tcp_receive_size`, which no sampler produces.
+- **The docs say why a per-CPU `cpu_usage` rate can read above one core.**
+  CPU time arrives in scheduler ticks, and a tick is sometimes counted in a
+  later interval than the one it fired in, so one interval on a busy CPU can
+  read usually one tick (1/HZ s) and occasionally several above 1.0, with an
+  earlier interval low by as much. `docs/metrics.md` and the telemetry page
+  say so; average over more intervals rather than clamping. The upgrade page
+  says that a recording converted from a 5.x combined file (`parquet
+  combine`, or `record` with several endpoints) has row timestamps rounded to
+  the interval, so its rates are off by the difference between the real and
+  the stored spacing and its uncertainty bands are not bounds. The MCP skill
+  says to group a per-CPU query by the host label (`sum by (id, host)`,
+  `sum by (id, node)`), and that a parquet file upgraded to a `.dendro` has a
+  band when it has a `duration` column.
 - **The `tcp_mib` metrics say they cover only the agent's network
   namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
   so on Linux they leave out connections in other network namespaces, such as

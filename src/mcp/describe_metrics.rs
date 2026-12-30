@@ -1,6 +1,76 @@
 use metriken_query::MetricsSource;
 use metriken_storage::{is_internal_label, is_storage_key};
 
+/// The example queries `describe-metrics` prints, by heading: each is
+/// `(query, what it shows)`. Every one must run as written: a counter
+/// (`cpu_usage` among them) only under `rate()`/`irate()`, since the engine
+/// refuses a bare counter name.
+const QUERY_EXAMPLES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Counter queries (irate() is the per-second rate; rate(x[r]) averages over r):",
+        &[
+            (
+                "irate(cpu_cycles[1m])",
+                "CPU cycles per second for each core",
+            ),
+            (
+                "sum(irate(cpu_cycles[1m]))",
+                "Total CPU cycles/sec across all cores",
+            ),
+            (
+                "irate(cpu_instructions[1m])",
+                "Instructions retired per second",
+            ),
+            (
+                "sum(irate(blockio_bytes[1m]))",
+                "Total block I/O bytes per second",
+            ),
+            (
+                "irate(syscall{op=\"read\"}[1m])",
+                "Read syscalls per second (filtered by label)",
+            ),
+            (
+                "sum by (op) (irate(blockio_operations[1m]))",
+                "Block I/O ops/sec grouped by operation",
+            ),
+            (
+                "sum by (id) (irate(cpu_usage[1m])) / 1e9",
+                "Busy cores per CPU (0 to 1; one interval can read a tick above 1). \
+                 In a recording of several hosts, group by the host label too: \
+                 sum by (id, host) or sum by (id, node)",
+            ),
+            (
+                "sum(irate(cpu_usage[1m])) / 1e9",
+                "Busy cores across all CPUs",
+            ),
+        ],
+    ),
+    (
+        "Gauge queries (instant values):",
+        &[
+            ("cpu_cores", "Number of online CPUs"),
+            ("memory_total", "Total system memory in bytes"),
+            (
+                "memory_available",
+                "Memory available for new allocations in bytes",
+            ),
+        ],
+    ),
+    (
+        "Histogram queries (use histogram_quantile for percentiles):",
+        &[
+            (
+                "histogram_quantile(0.99, scheduler_runqueue_latency)",
+                "p99 runqueue latency",
+            ),
+            (
+                "histogram_quantile(0.50, tcp_size{direction=\"receive\"})",
+                "Median TCP receive size",
+            ),
+        ],
+    ),
+];
+
 /// Format metrics description for display
 /// `errata` are the known errata of the recording, or of each joined recording
 /// when `combined`; each is printed under the metrics it covers.
@@ -189,33 +259,14 @@ pub fn format_metrics_description(
         "Use the 'rezolus mcp query <file> <query>' command to execute these queries.\n\n",
     );
 
-    output.push_str(
-        "Counter queries (irate() is the per-second rate; rate(x[r]) averages over r):\n",
-    );
-    output.push_str("  irate(cpu_cycles[1m])             - CPU cycles per second for each core\n");
-    output
-        .push_str("  sum(irate(cpu_cycles[1m]))        - Total CPU cycles/sec across all cores\n");
-    output.push_str("  irate(cpu_instructions[1m])       - Instructions retired per second\n");
-    output.push_str("  sum(irate(blockio_bytes[1m]))     - Total block I/O bytes per second\n");
-    output.push_str(
-        "  irate(syscall{op=\"read\"}[1m])    - Read syscalls per second (filtered by label)\n",
-    );
-    output.push_str(
-        "  sum by (op) (irate(blockio_operations[1m])) - Block I/O ops/sec grouped by operation\n\n",
-    );
-
-    output.push_str("Gauge queries (instant values):\n");
-    output.push_str("  cpu_usage                          - Current CPU usage per core\n");
-    output.push_str("  sum(cpu_usage)                     - Total CPU usage across all cores\n");
-    output.push_str("  memory_size                        - Memory size metrics\n\n");
-
-    output.push_str("Histogram queries (use histogram_quantile for percentiles):\n");
-    output.push_str(
-        "  histogram_quantile(0.99, scheduler_runqueue_latency) - p99 runqueue latency\n",
-    );
-    output.push_str(
-        "  histogram_quantile(0.50, tcp_receive_size)           - Median TCP receive size\n\n",
-    );
+    for (heading, examples) in QUERY_EXAMPLES {
+        output.push_str(heading);
+        output.push('\n');
+        for (query, what) in *examples {
+            output.push_str(&format!("  {query:<34} - {what}\n"));
+        }
+        output.push('\n');
+    }
 
     output.push_str("Aggregation and filtering:\n");
     output.push_str("  sum(gauge_metric)                  - Sum across all series\n");
@@ -263,5 +314,55 @@ mod tests {
         assert!(text.contains("GAUGE HISTOGRAMS"), "{text}");
         assert!(text.contains("• depth"), "{text}");
         assert!(text.contains("Gauge histograms: 1"), "{text}");
+    }
+
+    /// Every example query runs as written on a recording that holds
+    /// `cpu_usage` (a counter) and `cpu_cores` (a gauge): none queries a
+    /// counter as a gauge, which the engine refuses. A query over metrics the
+    /// fixture lacks is refused as such and skipped.
+    #[test]
+    fn every_example_query_runs() {
+        use ::rez::fixtures::{one_run, Recording};
+        use metriken_query::MetricsSource;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cpu.dendro");
+        one_run(
+            &path,
+            &[Recording {
+                labels: &[("source", "rezolus")],
+                cpus: 2,
+                busy_ns: 500_000_000,
+                ..Default::default()
+            }],
+        );
+        let readers = crate::rez_reader::RezReader::open_recordings(
+            &path,
+            metriken_storage::BufferPool::new(8 << 20),
+        )
+        .unwrap();
+        let reader = &readers[0].1;
+        let (start, end) = reader.time_range().unwrap();
+        let mut ran = Vec::new();
+        for (_, examples) in super::QUERY_EXAMPLES {
+            for (query, _) in *examples {
+                match reader.query_range(query, start, end, 1.0) {
+                    Ok(_) => ran.push(*query),
+                    Err(e) if e.to_string().contains("references no metric present") => {}
+                    Err(e) => panic!("example {query:?} fails: {e}"),
+                }
+            }
+        }
+        // The examples over the fixture's metrics ran, not only skipped.
+        assert!(ran.contains(&"cpu_cores"), "{ran:?}");
+        assert!(
+            ran.iter().filter(|q| q.contains("cpu_usage")).count() >= 2,
+            "{ran:?}"
+        );
+        // The per-CPU example reads each CPU's busy fraction.
+        let text = super::format_metrics_description(reader, &[], &[], false);
+        assert!(
+            text.contains("sum by (id) (irate(cpu_usage[1m]))"),
+            "{text}"
+        );
     }
 }
