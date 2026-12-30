@@ -937,7 +937,8 @@ pub(crate) fn describe_recording_output(
         ) + &format_errata(&opened.errata, true)
             + &sampler_health::format_health(
                 &opened.health,
-                Some((&opened.combined, &opened.combined_positions)),
+                Some(&opened.combined),
+                &opened.combined_positions,
             )),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
@@ -966,7 +967,7 @@ pub(crate) fn describe_recording_output(
             Ok(
                 format_recording_info(file.to_str().unwrap_or("<unknown>"), opened.reader.as_ref())
                     + &format_errata(&opened.errata, false)
-                    + &sampler_health::format_health(&opened.health, None),
+                    + &sampler_health::format_health(&opened.health, None, &[]),
             )
         }
         // With no selector, a multi-recording archive is LISTED rather than

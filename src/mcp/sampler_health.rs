@@ -245,13 +245,14 @@ pub(crate) fn recording_name(
 }
 
 /// `describe-recording`'s sampler health section, or an empty string when no
-/// recording has `sampler_status`. `combined` is the labels and archive
-/// positions of every recording of a combined view: each entry then names
-/// its recording, and the recordings without `sampler_status` are named on a
-/// line of their own.
+/// recording has `sampler_status`. `combined` is the labels of every
+/// recording of a combined view, and `positions` their archive positions:
+/// each entry then names its recording, and the recordings without
+/// `sampler_status` are named on a line of their own.
 pub(crate) fn format_health(
     health: &[RecordingHealth],
-    combined: Option<(&[BTreeMap<String, String>], &[usize])>,
+    combined: Option<&[BTreeMap<String, String>]>,
+    positions: &[usize],
 ) -> String {
     if health.is_empty() {
         return String::new();
@@ -283,7 +284,7 @@ pub(crate) fn format_health(
             ));
         }
     }
-    let (all, positions) = combined.unwrap_or_default();
+    let all = combined.unwrap_or_default();
     let silent: Vec<String> = all
         .iter()
         .zip(positions)
@@ -366,7 +367,7 @@ mod tests {
             r#"[{"name":"a","state":"active"},{"name":"b","state":"disabled"}]"#,
         )
         .unwrap();
-        let text = format_health(&[health], None);
+        let text = format_health(&[health], None, &[]);
         assert!(
             text.contains("all 1 enabled samplers were active and healthy"),
             "{text}"
@@ -384,7 +385,7 @@ mod tests {
             None
         );
         assert_eq!(parse(&BTreeMap::new(), "not json"), None);
-        assert_eq!(format_health(&[], None), "");
+        assert_eq!(format_health(&[], None, &[]), "");
     }
 
     /// A disabled sampler's name and a short reason from the agent's text
