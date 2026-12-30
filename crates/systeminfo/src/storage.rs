@@ -1,4 +1,5 @@
-//! Block device inventory read from sysfs: what `nvme list` and `lsblk` show.
+//! Block device inventory read from sysfs: what `nvme list` shows, and the
+//! disks, partitions and mounts `lsblk` shows.
 //!
 //! Everything here is read from files under a sysfs root passed in by the
 //! caller (`/sys` on a host, a fixture directory in tests), and from the text
@@ -15,6 +16,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -159,7 +163,7 @@ pub struct MountSummary {
 /// devices and partitions to mount points; `None` records no mounts.
 /// Loop, RAM-disk and zram devices are left out ([`EXCLUDED_PREFIXES`]), and
 /// so are hidden devices (`hidden` reads 1): the per-path disks of a native
-/// NVMe multipath namespace, `nvme<S>c<C>n<N>`, which `lsblk` leaves out too;
+/// NVMe multipath namespace, `nvme<S>c<C>n<N>`, as `lsblk` does;
 /// the namespace head is recorded.
 /// Devices are sorted by name, partitions by number.
 pub fn collect(sysfs_root: &Path, mountinfo: Option<&str>) -> Vec<BlockDeviceSummary> {
@@ -491,6 +495,114 @@ fn mounts_for(dir: &Path, name: &str, mounts: &[Mount]) -> (Vec<MountSummary>, O
     let omitted = matched.len().saturating_sub(MAX_MOUNTS);
     matched.truncate(MAX_MOUNTS);
     (matched, (omitted > 0).then_some(omitted as u64))
+}
+
+/// Why [`run_limited`] returned no result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limited {
+    /// The work did not finish within the limit. It goes on running on its
+    /// own thread, and `busy` stays set until it returns.
+    TimedOut,
+    /// An earlier call's work is still running, so this call started none.
+    Busy,
+    /// No thread could be started.
+    NoThread,
+    /// The work panicked.
+    Panicked,
+}
+
+/// Run `work` on a thread of its own and wait at most `limit` for its result.
+///
+/// Reading sysfs can wait on a stuck device (a virtio disk's `serial` sends
+/// the device a request that has no timeout), and a thread blocked in the
+/// kernel cannot be cancelled. So the work is left running past the limit,
+/// and `busy` keeps a second call from starting another: while it is set,
+/// the call returns [`Limited::Busy`] at once, and at most one thread per
+/// `busy` flag is ever stuck. `busy` is cleared when `work` returns or
+/// panics.
+pub fn run_limited<T, F>(busy: &'static AtomicBool, limit: Duration, work: F) -> Result<T, Limited>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if busy.swap(true, Ordering::AcqRel) {
+        return Err(Limited::Busy);
+    }
+
+    /// Clears the flag when the work returns or unwinds.
+    struct Clear(&'static AtomicBool);
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("systeminfo-storage".into())
+        .spawn(move || {
+            let clear = Clear(busy);
+            let result = work();
+            // Cleared before the result is sent, so a caller that has the
+            // result can start the next run at once.
+            drop(clear);
+            let _ = tx.send(result);
+        });
+    if spawned.is_err() {
+        busy.store(false, Ordering::Release);
+        return Err(Limited::NoThread);
+    }
+    rx.recv_timeout(limit).map_err(|e| match e {
+        mpsc::RecvTimeoutError::Timeout => Limited::TimedOut,
+        mpsc::RecvTimeoutError::Disconnected => Limited::Panicked,
+    })
+}
+
+/// How long [`collect_limited`] waits for the block device inventory.
+pub const COLLECT_LIMIT: Duration = Duration::from_secs(1);
+
+/// The host's block device inventory ([`collect`] over `/sys` and
+/// `/proc/self/mountinfo`), or none when it took longer than
+/// [`COLLECT_LIMIT`] or an earlier read is still running; either is logged
+/// as a warning, so a missing inventory is not read as a host without disks.
+/// The rest of the system summary does not wait on a stuck device.
+pub fn collect_limited() -> Vec<BlockDeviceSummary> {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let work = || {
+        // Read as bytes: one mount path that is not UTF-8 would make
+        // `read_to_string` fail and lose every mount.
+        let mountinfo = fs::read("/proc/self/mountinfo")
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        collect(Path::new("/sys"), mountinfo.as_deref())
+    };
+    match run_limited(&BUSY, COLLECT_LIMIT, work) {
+        Ok(devices) => devices,
+        Err(Limited::TimedOut) => {
+            warn!(
+                "block device inventory took longer than {COLLECT_LIMIT:?}; \
+                 the system summary leaves out storage"
+            );
+            Vec::new()
+        }
+        Err(Limited::Busy) => {
+            warn!(
+                "an earlier block device inventory is still running; \
+                 the system summary leaves out storage"
+            );
+            Vec::new()
+        }
+        Err(Limited::NoThread) => {
+            warn!(
+                "no thread for the block device inventory; the system summary leaves out storage"
+            );
+            Vec::new()
+        }
+        Err(Limited::Panicked) => {
+            warn!("the block device inventory panicked; the system summary leaves out storage");
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -340,13 +340,13 @@ target/release/rezolus recording annotate file.parquet --systeminfo sysinfo.json
 The value is validated as JSON before being written.
 
 **`storage`** (Linux agents from 6.0.0-alpha.219) lists the host's block
-devices, read from `/sys/class/block` with no ioctl and no capability, the
-inventory `nvme list` and `lsblk` show. One entry per whole device (a disk,
-an NVMe namespace, a device-mapper or md device), sorted by name; loop, RAM
-disk (`ram*`) and zram devices are left out, and so are hidden devices
-(`hidden` reads 1): the per-path disks `nvme<S>c<C>n<N>` of a native NVMe
-multipath namespace, which `lsblk` leaves out too, so a dual-path namespace
-is one entry, its head. Each entry has `name` and, when sysfs gives them:
+devices, read from `/sys/class/block` with no ioctl and no capability: what
+`nvme list` shows, and the disks, partitions and mounts `lsblk` shows. One
+entry per whole device (a disk, an NVMe namespace, a device-mapper or md
+device), sorted by name. Loop, RAM disk (`ram*`) and zram devices are left
+out. Hidden devices (`hidden` reads 1: the per-path disks
+`nvme<S>c<C>n<N>` of a native NVMe multipath namespace) are left out too, as
+`lsblk` does, so a dual-path namespace is one entry, its head. Each entry has `name` and, when sysfs gives them:
 
 | Field | From |
 |-------|------|
@@ -373,9 +373,18 @@ a bind mount of a subdirectory is not; on btrfs, whose subvolume mounts have
 another root, every mount is. At most 16 are kept per device or partition,
 `/` first and then by mount point.
 
+The agent reads `storage` last, on a thread of its own, and waits at most one
+second for it: reading sysfs can wait on a stuck device (a virtio disk's
+`serial` sends the device a request with no timeout). When the read takes
+longer, or an earlier read is still stuck, the summary is sent without
+`storage` and the agent logs a warning, so a summary with no `storage` from a
+Linux agent does not by itself mean a host without disks.
+
 A field that cannot be read is left out, never zero or an empty string.
-Recordings, and the agent's `/systeminfo` endpoint, now include drive serial
-numbers and mount paths, which can contain user, container or volume names. A
+`storage` puts drive serial numbers, mount paths and device-mapper names in
+recordings and in the agent's `/systeminfo` response. Mount paths and
+device-mapper names can contain user, container or volume names, and a
+dm-crypt name can contain the volume's UUID. A
 recording made before `storage` existed, or on macOS (whose summary has no
 `storage` key), has none; the viewer's System Info page and
 `mcp describe-recording` then show no storage. The viewer shows one row per

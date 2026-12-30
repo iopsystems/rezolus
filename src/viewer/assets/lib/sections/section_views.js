@@ -169,10 +169,11 @@ const STORAGE_COLUMNS = [
 ];
 
 // One row per block device in `systeminfo.storage` (the agent's sysfs
-// inventory, what `nvme list` and `lsblk` show) and an indented row per
-// partition. A field the agent could not read is absent from the JSON and
-// renders as an empty cell. Returns null when there is no inventory: a
-// recording made before storage was recorded, or on macOS.
+// inventory: what `nvme list` shows, and the disks, partitions and mounts
+// `lsblk` shows) and an indented row per partition. A field the agent could
+// not read is absent from the JSON and renders as an empty cell. Returns null
+// when there is no inventory: a recording made before storage was recorded,
+// on macOS, or by an agent whose storage read took longer than a second.
 export const renderStorage = (storage) => {
     if (!Array.isArray(storage) || storage.length === 0) return null;
     const cell = (v) => m('td.sysinfo-value', v == null ? '' : String(v));

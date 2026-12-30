@@ -234,6 +234,7 @@ fn a_sata_disk_reads_scsi_identity_and_vpd_serial() {
         .file(&format!("{host}/vendor"), "ATA     ")
         .file(&format!("{host}/model"), "Example HDD 8TB ")
         .file(&format!("{host}/rev"), "A1B2")
+        .file(&format!("{host}/transport"), "sata")
         .dir(&format!("{host}/scsi_generic/sg0"));
     // Unit Serial Number VPD page: 00 80 <len> then the serial, space padded.
     let serial = b"    EXAMPLE-HDD-0001";
@@ -265,8 +266,14 @@ fn a_sata_disk_reads_scsi_identity_and_vpd_serial() {
     assert_eq!(d.serial.as_deref(), Some("EXAMPLE-HDD-0001"));
     assert_eq!(d.nsid, None);
     assert_eq!(d.size_bytes, Some(15628053168 * 512));
+    assert_eq!(
+        d.logical_block_size,
+        Some(512),
+        "a 512e disk: 512-byte logical blocks on 4096-byte physical ones"
+    );
     assert_eq!(d.physical_block_size, Some(4096));
     assert_eq!(d.rotational, Some(true));
+    assert_eq!(d.transport, None, "transport is read on NVMe only");
     assert_eq!(d.scheduler.as_deref(), Some("bfq"));
 }
 
@@ -307,7 +314,9 @@ fn a_virtio_disk_reads_its_serial_and_no_bus_ids() {
     let s = Sysfs::new();
     let virtio = "devices/pci0000:00/0000:00:04.0/virtio1";
     s.file(&format!("{virtio}/vendor"), "0x1af4")
-        .file(&format!("{virtio}/device"), "0x0002");
+        .file(&format!("{virtio}/device"), "0x0002")
+        // Not an NVMe transport; read on NVMe only.
+        .file(&format!("{virtio}/transport"), "virtio");
     let d = s.block("vda", "pci0000:00/0000:00:04.0/virtio1/block/vda");
     s.link(&rel(&d, "device"), "../../../virtio1")
         .file(&rel(&d, "serial"), "example-vol-1");
@@ -318,6 +327,7 @@ fn a_virtio_disk_reads_its_serial_and_no_bus_ids() {
     assert_eq!(d.model, None);
     assert_eq!(d.firmware, None);
     assert_eq!(d.generic, None);
+    assert_eq!(d.transport, None);
 }
 
 /// An eMMC card: the model is the card's product `name` and the firmware its
@@ -604,4 +614,134 @@ fn the_recorded_json_keys_are_stable() {
     }
     assert_eq!(p["mounts"][0]["mountpoint"], "/boot/efi");
     assert_eq!(p["mounts"][0]["fstype"], "vfat");
+}
+
+/// A `vpd_pg80` whose page code is not 0x80 (here the device identification
+/// page, 0x83) holds no unit serial number and is not read as one.
+#[test]
+fn a_vpd_page_with_another_page_code_is_not_a_serial() {
+    let s = Sysfs::new();
+    let host = "devices/virtual/host0/target0:0:0/0:0:0:0";
+    s.file(&format!("{host}/scsi_level"), "8");
+    let body = b"EXAMPLE-NOT-SERIAL";
+    let mut page = vec![0x00, 0x83, 0x00, body.len() as u8];
+    page.extend_from_slice(body);
+    s.bytes(&format!("{host}/vpd_pg80"), &page);
+    let disk = s.block("sda", "virtual/host0/target0:0:0/0:0:0:0/block/sda");
+    s.link(&rel(&disk, "device"), "../../../0:0:0:0");
+    assert_eq!(s.collect(None)[0].serial, None);
+}
+
+/// Partitions sort by number, not by name (`p10` after `p9`) nor in the
+/// order the directory lists them.
+#[test]
+fn partitions_sort_by_number() {
+    let s = Sysfs::new();
+    let disk = s.block("vda", "virtual/block/vda");
+    // Created out of order, and enough of them that a directory listed in
+    // any other order is all but certain to differ from the sorted one.
+    for n in [12, 3, 10, 1, 7, 2, 11, 9, 5, 8, 4, 6] {
+        let p = disk.join(format!("vda{n}"));
+        s.file(&rel(&p, "partition"), &n.to_string());
+    }
+    let numbers: Vec<_> = s.collect(None)[0]
+        .partitions
+        .iter()
+        .map(|p| p.number.unwrap())
+        .collect();
+    assert_eq!(numbers, (1..=12).collect::<Vec<u32>>());
+}
+
+/// One mount point mounted over twice (an overmount) is listed once.
+#[test]
+fn a_mount_point_mounted_twice_is_listed_once() {
+    let s = sata_with_partition();
+    let mountinfo = "\
+22 1 8:1 / /data rw - ext4 /dev/sda1 rw
+23 22 8:1 / /data rw - ext4 /dev/sda1 rw
+";
+    let p = partition_mounts(&s, mountinfo);
+    let points: Vec<_> = p.mounts.iter().map(|m| m.mountpoint.as_str()).collect();
+    assert_eq!(points, ["/data"]);
+}
+
+/// The keys only some devices carry: a SCSI disk's `vendor`, a namespace's
+/// `metadata_bytes`, a device-mapper device's `dm_name` and `slaves`.
+#[test]
+fn the_recorded_json_keys_of_optional_fields_are_stable() {
+    let s = Sysfs::new();
+    let host = "devices/virtual/host0/target0:0:0/0:0:0:0";
+    s.file(&format!("{host}/scsi_level"), "8")
+        .file(&format!("{host}/vendor"), "ATA");
+    let sda = s.block("sda", "virtual/host0/target0:0:0/0:0:0:0/block/sda");
+    s.link(&rel(&sda, "device"), "../../../0:0:0:0");
+    let ns = s.block("nvme0n1", "virtual/block/nvme0n1");
+    s.file(&rel(&ns, "nsid"), "1")
+        .file(&rel(&ns, "metadata_bytes"), "8");
+    let dm = s.block("dm-0", "virtual/block/dm-0");
+    s.file(&rel(&dm, "dm/name"), "vg0-data")
+        .dir(&rel(&dm, "slaves/sda"));
+
+    let json = serde_json::to_value(s.collect(None)).unwrap();
+    assert_eq!(json[0]["name"], "dm-0");
+    assert_eq!(json[0]["dm_name"], "vg0-data");
+    assert_eq!(json[0]["slaves"], serde_json::json!(["sda"]));
+    assert_eq!(json[1]["name"], "nvme0n1");
+    assert_eq!(json[1]["metadata_bytes"], 8);
+    assert_eq!(json[2]["name"], "sda");
+    assert_eq!(json[2]["vendor"], "ATA");
+}
+
+fn new_flag() -> &'static AtomicBool {
+    Box::leak(Box::new(AtomicBool::new(false)))
+}
+
+#[test]
+fn run_limited_returns_the_result_and_clears_busy() {
+    let busy = new_flag();
+    assert_eq!(run_limited(busy, Duration::from_secs(10), || 7), Ok(7));
+    assert!(!busy.load(Ordering::Acquire));
+    // And runs again.
+    assert_eq!(run_limited(busy, Duration::from_secs(10), || 8), Ok(8));
+}
+
+/// Work that does not finish in time yields no result, and while it is still
+/// stuck a second call starts nothing; once it returns, calls run again.
+#[test]
+fn run_limited_times_out_and_starts_no_second_run_while_stuck() {
+    let busy = new_flag();
+    let (release, stuck) = mpsc::channel::<()>();
+    let started = std::time::Instant::now();
+    let first = run_limited(busy, Duration::from_millis(50), move || {
+        let _ = stuck.recv();
+        1
+    });
+    assert_eq!(first, Err(Limited::TimedOut));
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let ran = std::sync::Arc::new(AtomicBool::new(false));
+    let ran2 = ran.clone();
+    let second = run_limited(busy, Duration::from_secs(10), move || {
+        ran2.store(true, Ordering::Release);
+        2
+    });
+    assert_eq!(second, Err(Limited::Busy));
+    assert!(!ran.load(Ordering::Acquire), "a busy call starts no work");
+
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while busy.load(Ordering::Acquire) {
+        assert!(std::time::Instant::now() < deadline, "busy never cleared");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(run_limited(busy, Duration::from_secs(10), || 3), Ok(3));
+}
+
+/// Work that panics clears `busy`, so storage is not lost for good.
+#[test]
+fn run_limited_clears_busy_when_the_work_panics() {
+    let busy = new_flag();
+    let r: Result<u8, _> = run_limited(busy, Duration::from_secs(10), || panic!("stuck read"));
+    assert_eq!(r, Err(Limited::Panicked));
+    assert!(!busy.load(Ordering::Acquire));
 }

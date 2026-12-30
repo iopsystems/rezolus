@@ -632,10 +632,12 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
 }
 
 /// The block devices a recording's `systeminfo` lists, one line per device
-/// and an indented line per partition: what `nvme list` and `lsblk` show.
+/// and an indented line per partition: what `nvme list` shows, and the disks,
+/// partitions and mounts `lsblk` shows.
 ///
 /// `None` when `systeminfo` has no `storage` (written before it was
-/// recorded, or on macOS) or is unparseable. A field the agent could not
+/// recorded, on macOS, or by an agent whose storage read took longer than a
+/// second) or is unparseable. A field the agent could not
 /// read is left out of its line rather than printed blank.
 fn storage_block(systeminfo_json: &str) -> Option<String> {
     let info: systeminfo::SystemSummary = serde_json::from_str(systeminfo_json).ok()?;

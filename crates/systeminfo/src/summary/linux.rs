@@ -15,15 +15,8 @@ pub fn collect() -> SystemSummary {
     let caches = collect_caches();
     let nics = collect_nics();
     let gpus = collect_gpus();
-    let storage = crate::storage::collect(
-        Path::new("/sys"),
-        // Read as bytes: one mount path that is not UTF-8 would make
-        // `read_to_string` fail and lose every mount.
-        fs::read("/proc/self/mountinfo")
-            .ok()
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .as_deref(),
-    );
+    // Last, and under a time limit: a stuck disk must not cost the rest.
+    let storage = crate::storage::collect_limited();
 
     SystemSummary {
         os: "linux".to_string(),

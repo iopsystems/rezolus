@@ -40,11 +40,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   sysfs with no extra capability (Linux only); a device-mapper device's name
   and the devices a dm or md device is built on; at most 16 mounts of a
   filesystem's root per device or partition, with a count of the rest. Loop,
-  RAM disk and zram devices, and the hidden per-path disks of a native NVMe
-  multipath namespace, are left out, and a field sysfs does not give is left
-  out. Recordings, and the agent's `/systeminfo` endpoint, now include drive
-  serial numbers and mount paths, which can contain user, container or volume
-  names. The viewer's System Info page
+  RAM disk and zram devices are left out. Hidden devices (the per-path disks
+  of a native NVMe multipath namespace) are left out too, as `lsblk` does. A
+  field sysfs does not give is left out. The agent waits at most one second
+  for the inventory, so a stuck disk does not hold up the rest of the system
+  summary; past that, the summary has no `storage` and the agent logs a
+  warning. `storage` puts drive serial numbers, mount paths and device-mapper
+  names in recordings and in the agent's `/systeminfo` response. Mount paths
+  and device-mapper names can contain user, container or volume names, and a
+  dm-crypt name can contain the volume's UUID. The viewer's System Info page
   shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
   block; a recording without the field opens as before, with neither.
   (#1293)
