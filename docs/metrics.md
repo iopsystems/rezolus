@@ -18,7 +18,7 @@ host-level series are unchanged.
 
 | Sampler | `cgroup_attribution` default | Series it controls |
 |---|---|---|
-| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks` |
+| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks`, `cgroup_process_exec`, `cgroup_process_exit` |
 | `cpu_perf` | on | `cgroup_cpu_cycles`, `cgroup_cpu_instructions` (off also drops the `sched_switch` program) |
 | `cpu_tlb_flush` | on | `cgroup_cpu_tlb_flush` |
 | `scheduler` | on | `cgroup_scheduler_runqueue_wait`, `cgroup_scheduler_offcpu`, `cgroup_scheduler_uninterruptible_wait`, `cgroup_scheduler_context_switch`, `cgroup_cpu_migrations` |
@@ -149,6 +149,8 @@ capabilities the BPF samplers need, as on the host.
   - [Kubernetes pods and containers](#kubernetes-pods-and-containers)
 - [Block I/O](#block-io)
   - [blockio](#blockio)
+- [Clock](#clock)
+  - [clock_sync](#clock_sync)
 - [CPU](#cpu)
   - [cpu_bandwidth](#cpu_bandwidth)
   - [cpu_cores](#cpu_cores)
@@ -249,6 +251,85 @@ the macOS sampler off; `latency` has no effect.
 | `blockio_retries` | Retries the storage driver performed | `op={read,write}` |
 | `blockio_service_time` | Nanoseconds the driver reports spending on IO ("Total Time") | `op={read,write}` |
 | `blockio_driver_errors` | Errors the driver reports, unclassified; `IOBlockStorageDriver.h` does not say whether a request that succeeded on retry is counted | `op={read,write}` |
+
+## Clock
+
+### clock_sync
+
+Linux only. Whether the kernel considers the system clock synchronized, and
+the error bounds it holds, from one read-only `adjtimex` call (`modes = 0`)
+every `interval` (10 s by default; the gauges keep the last reading in
+between, dated by the group's acquisition window). The call needs no
+privilege. Where a seccomp filter or sandbox refuses it at startup (`EPERM`,
+`EACCES`, `ENOSYS`) the sampler reports itself unsupported and records
+nothing; a later failure keeps the last reading and marks the sampler
+degraded (`adjtimex_failed`) until a call succeeds.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `clock_synchronized` | 1 when `adjtimex` did not return `TIME_ERROR` and `STA_UNSYNC` is clear, else 0 | |
+| `clock_maximum_error` | The kernel's maximum error (`maxerror`) | `unit=nanoseconds` |
+| `clock_estimated_error` | The time daemon's estimated error (`esterror`) | `unit=nanoseconds` |
+
+The kernel returns `TIME_ERROR` whenever `STA_UNSYNC` or `STA_CLOCKERR` is set,
+or a requested PPS discipline has failed (`is_error_status` in
+`kernel/time/ntp.c`). Between the second boundary at which a leap second is
+due and the timer tick that applies it, the kernel can replace that result
+with `TIME_OOP` or `TIME_WAIT`, so `STA_UNSYNC` is checked as well.
+
+`maxerror` and `esterror` are microseconds in the kernel, whatever `STA_NANO`
+says, and are recorded in nanoseconds. Both are 16 s (`NTP_PHASE_LIMIT`) at
+boot. The kernel sets both back to 16 s, and sets `STA_UNSYNC`, whenever the
+clock is stepped (`settimeofday`, `clock_settime`, `ADJ_SETOFFSET`), the
+clocksource changes, or a resume from suspend takes the sleep time from the
+RTC (`timekeeping_inject_sleeptime64` in `kernel/time/timekeeping.c`). They
+stay there until the time daemon writes new values. The kernel adds 500 µs to
+`maxerror` every second; when it passes 16 s the kernel holds it there and
+sets `STA_UNSYNC`. Apart from those resets, `esterror` is what the daemon last
+wrote.
+
+What these do not cover:
+
+- The error in a recording's timestamps. The agent reads the system clock
+  once, when it starts, and stamps every row with that reading plus elapsed
+  monotonic time. If the clock is stepped after the agent starts, these
+  gauges describe the corrected clock while the recording's timestamps keep
+  the original error until the agent restarts. Each row also records the
+  system clock's reading beside its timestamp, and `rezolus recording
+  metadata` prints the latest difference between them on its `clock` line
+  (`latest offset`), where such a step shows. A recording still being
+  written shows no offset until its first segment is sealed.
+- The kernel knows only what the time daemon tells it. `maxerror` is what the
+  daemon last wrote plus 500 µs for each second since, so it is no better than
+  the daemon's estimate. systemd-timesyncd writes 0 to both fields at each
+  update, so with it `clock_maximum_error` shows only the time since the last
+  update, and a `clock_estimated_error` of 0 is not an estimate.
+- 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
+  daemon has written since boot or since the last clock step, the clock can
+  be off by any amount and `maxerror` still reads 16 s. A daemon that reports
+  itself unsynchronized also writes 16 s to both fields (chrony does, in
+  `REF_SetUnsynchronised`), so 16 s in `esterror` means the daemon has no
+  estimate.
+- A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
+  passes 16 s, up to 8.9 hours after the daemon's last update. Before that,
+  the only sign is a `clock_maximum_error` that keeps rising by 500 µs per
+  second without dropping back, which shows that the daemon has not updated
+  the clock, not why. A running daemon also lets it rise between updates, and
+  for longer when it cannot reach a server or ignores a reply.
+  systemd-timesyncd polls at most every 2048 s by default (about 1 s of
+  growth) and does not write the fields for a reply it rejects as a spike.
+- chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
+  (clearing it would let the kernel copy the time to the RTC), while it still
+  writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
+  `clock_maximum_error` is the better guide. systemd-timesyncd also leaves
+  `STA_UNSYNC` set when the RTC is kept in local time. `timedatectl` reports
+  synchronized when `maxerror` is below 16 s, so it can disagree with
+  `clock_synchronized`.
+- The clock's current offset is not recorded. The `offset` field is the phase
+  adjustment the kernel's PLL has yet to apply, not the clock's distance from
+  true time, and a daemon that steers by frequency leaves it at 0.
+- Which time daemon runs, whether it uses `rtcsync`, and any PPS source are
+  not recorded.
 
 ## CPU
 
@@ -566,6 +647,67 @@ optimizing workloads.
 | `cgroup_cpu_usage_exited_tasks` | CPU time of a cgroup's tasks that have exited | `name` |
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
+| `process_exec` | Successful execs, counted per exec (a process that execs twice counts twice), on the CPU that ran the exec | `id`: the CPU |
+| `process_exit` | Processes (thread groups) that ended, counted once per process at the exit of its last thread, by how it ended as the parent's `wait` reports it, on the CPU that ran that exit. Threads that exit before the last are not counted, nor are kernel threads | `cause={exit_zero,exit_nonzero,sigkill,sigsegv,sigbus,sigabrt,signal_other}`, `id`: the CPU |
+| `cgroup_process_exec` | Successful execs, by the cgroup of the task that exec'd | `name`: the name of the cgroup |
+| `cgroup_process_exit` | Processes that ended, by the cgroup of the process's last thread, counted as for `process_exit` | `cause` as for `process_exit`, `name`: the name of the cgroup |
+
+`process_exec` and `process_exit` come from the `sched_process_exec` and
+`sched_process_exit` programs this sampler already runs for CPU attribution,
+so with `cpu_usage` disabled they are absent; `task_create`, the count of new
+threads and processes, is the [scheduler](#scheduler-1) sampler's.
+`sched_process_exec` fires only for an exec that succeeded.
+
+`cause` is the status the parent's `wait` reports, read as the kernel's
+`wait` reads it: `exit_zero` and `exit_nonzero` for an exit status, `sigkill`,
+`sigsegv`, `sigbus` and `sigabrt` for death by those signals, and
+`signal_other` for any other signal. A core dump does not change the cause.
+When the process ends by `exit_group` or by a fatal signal, the cause is that
+group exit's code. Otherwise, on kernels 6.1 and later, it is the code of the
+last thread to start exiting, and on older kernels the group leader's code.
+On those older kernels one window is left: a leader that has begun exiting
+but not yet stored its exit code is read as `exit_zero` if another thread
+counts the exit in that interval.
+
+A process whose thread execs from outside the group leader keeps its process:
+the old leader exits while the exec'ing thread lives on, and neither that exit
+nor the exits of the other threads the exec ends are counted. The process is
+counted once, when it ends.
+
+Kernel threads are not counted: before kernel 5.17 a kernel thread's exit code
+is its thread function's return value, not an exit status. `task_create`
+counts them, so the two do not pair up for kernel threads either.
+
+Every thread that exits after the process's last live thread has gone reads
+the process as ended. On kernels whose BTF shows `sched_process_exit` with a
+`group_dead` argument (mainline 6.16 and later), the kernel names the one
+exit that ended the process. Elsewhere, including any kernel without BTF, a
+thread that reads the process as ended while other threads of it remain
+inserts the process into a table, and only the insert that succeeds counts
+it; a thread that reads it as ended and is its last thread counts it only if
+it is not in the table, inserts nothing, and removes the process from the
+table if it is there, so a single-threaded process never inserts into the
+table. The table keeps 32 entries per CPU and evicts the oldest of the CPU
+that added them, several at a time, so a process is counted twice only if
+that CPU inserts about 28 further multithreaded processes' exits before the
+process's last thread finishes exiting. It is missed only if every insert
+for the process fails, because no entry can be reclaimed, and no thread
+reaches the tracepoint as the only one left (an exited leader still counts
+as one until it is released). The table costs one or two hash operations for
+each thread that reads the process as ended.
+
+On kernel 7.0 and later, `process_exit` and `cgroup_process_exit` can miss
+exits when many threads exit at once. This was measured on 7.0 only, in a
+4-vCPU guest under software emulation: 256 processes of six threads each
+were killed together, three times per run, and over three runs the counters
+missed 0, 62 and 24 of 768 exits. In the same test, single exits,
+multithreaded exits and a burst ended by `pthread_exit` counted exactly, as
+did every burst on kernel 6.12. The likely cause, not confirmed, is that
+from 7.0 a tracepoint's BPF program can be preempted, and until it resumes
+the kernel skips that program for other exits on the same CPU.
+`process_exec` is counted from a program that can be preempted in the same
+way; no missed exec was seen in the test. `task_create` is not affected: its
+tracepoint runs with interrupts off.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
@@ -2230,6 +2372,14 @@ kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
 | `scheduler_uninterruptible_wait` | Time tasks spent in uninterruptible sleep, added in full when a task next runs, on the CPU it runs on. Over windows much longer than the sleeps, the rate summed across CPUs is the mean number of tasks in D state; a long sleep shows as a spike when it ends | `id`: the CPU |
 | `scheduler_context_switch` | The number of involuntary context switches, where a runnable task was preempted; switches away from the idle task are excluded | `kind=involuntary`, `id`: the CPU |
 | `scheduler_context_switch` | The number of voluntary context switches, where a task left the CPU because it blocked | `kind=voluntary`, `id`: the CPU |
+| `task_create` | The number of tasks created by fork, vfork and clone: threads and processes together, user and kernel, on the CPU that created them. Counted with either part on | `id`: the CPU |
+
+`task_create` is counted from `sched_wakeup_new`, which the sampler loads
+whatever its parts. A new thread and a new process count the same, so it is
+not a count of process starts to set against `process_exit`, which counts
+each process once and leaves kernel threads out. Execs
+(`process_exec`) and process exits (`process_exit`) are counted by
+[cpu_usage](#cpu_usage), and are absent when that sampler is disabled.
 
 The migrations part tracks when tasks move from one CPU to another, per CPU
 and per cgroup, to show which containers might be experiencing high rates of

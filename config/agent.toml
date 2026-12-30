@@ -204,6 +204,13 @@ enabled = true
 # requests = false   # drop the operation, byte, size, error and requeue counts
 # latency = false    # drop the latency histograms
 
+# Whether the system clock is synchronized, and the kernel's maximum and
+# estimated error for it, from one read-only adjtimex call per `interval`
+# (default 10s). Needs no privilege; reports unsupported where a sandbox refuses
+# the call. Linux only. See docs/metrics.md#clock_sync.
+[samplers.clock_sync]
+# interval = "10s"
+
 # BPF sampler that collects CPU CFS bandwidth control and throttling stats,
 # and each cgroup's cpuset CPU count (`cgroup_cpuset_cpus`). The cpuset files
 # are read after an event that can change them, at most once per `interval`

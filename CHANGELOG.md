@@ -32,6 +32,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
+  `clock_maximum_error` and `clock_estimated_error`, from one read-only
+  `adjtimex` call every 10 s (`interval`), so a recording shows the state of
+  the host's system clock at each reading: whether the kernel considers it
+  synchronized, and the kernel's error bounds for it (#1058). The gauges do
+  not describe the recording's own timestamps, which are the clock's reading
+  at agent start plus monotonic time: if the clock is stepped after the agent
+  starts, `clock_synchronized` can read 1 while the timestamps keep the
+  original error until the agent restarts. The bounds are only what
+  the time daemon told the kernel: with no daemon, and after a clock step
+  until the daemon writes again, both sit at 16 s, which means unknown. On a
+  chrony host without `rtcsync`, `clock_synchronized` reads 0 while the
+  maximum error stays small. A sandbox that refuses the call reports the
+  sampler unsupported. The viewer's Rezolus section has a Clock card.
 - The agent's `systeminfo` records the host's block devices as `storage`:
   per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
   model, serial, firmware revision, namespace id, capacity, logical and
@@ -165,6 +179,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   indexes until upgraded. Upgrading in place is refused while another process
   has the archive open (a viewer, a recording); while it runs, the viewer
   cannot open the file.
+
+- **Process lifecycle counters on Linux, from probes the samplers already
+  attach.** `cpu_usage` counts successful execs as `process_exec` and ended
+  processes as `process_exit{cause}`, once per process at its last thread's
+  exit, with `cause` the status the parent's `wait` reports: one of
+  `exit_zero`, `exit_nonzero`, `sigkill`, `sigsegv`, `sigbus`, `sigabrt` or
+  `signal_other`. Both are per CPU, and per cgroup as `cgroup_process_exec`
+  and `cgroup_process_exit` unless `cgroup_attribution = false`. Kernel
+  threads are not counted as exits. On kernel 7.0 and later the exit counts
+  can miss some of a burst of exits (measured on 7.0); `docs/metrics.md`
+  gives the test and the likely cause. `scheduler` counts new tasks, threads and
+  processes together, kernel threads included, as `task_create`. With
+  `cpu_usage` disabled the exec and exit counts are absent. The
+  Scheduler section plots the three, and the Cgroups section plots Execs,
+  Process Exits and Process Exits Not Zero.
 
 - **`memory_cgroup` reads each cgroup's limits and memory events.**
   `cgroup_memory_max` and `cgroup_memory_high` are `memory.max` and
