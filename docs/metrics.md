@@ -1878,9 +1878,10 @@ On Linux the sampler lists interfaces from `/sys/class/net` and queries each
 by name with an ioctl on a socket the agent opened, so it sees only the
 interfaces in the agent's network namespace. An agent in a container without
 host networking sees the container's interfaces (typically a veth), not the
-host's ENA interfaces, and reports as unsupported. The counters are the
-device's own, so they cover all the traffic through an interface it does
-see, whichever namespace sent it.
+host's ENA interfaces, and reports as unsupported unless an ENA interface was
+moved into the container's namespace. The counters are the device's own, so
+they cover all the traffic through an interface it does see, whichever
+namespace sent it.
 
 Every metric is **per interface**: each carries an `id` (the interface's slot)
 and an `interface` label (its name, e.g. `eth0`). A host with several ENIs

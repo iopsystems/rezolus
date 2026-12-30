@@ -1049,7 +1049,7 @@ mod tests {
             .flat_map(|g| g["subgroups"].as_array().unwrap())
         {
             let description = subgroup["description"].as_str().unwrap_or("");
-            if !description.contains("network namespace") {
+            if !description.contains("the agent's network namespace") {
                 continue;
             }
             for plot in subgroup["plots"].as_array().unwrap() {
