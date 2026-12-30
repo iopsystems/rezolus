@@ -1,10 +1,11 @@
 //! Fixture sysfs trees for the storage inventory.
 //!
-//! The layouts follow `Documentation/ABI/stable/sysfs-block`,
-//! `Documentation/ABI/testing/sysfs-class-nvme` (where present), the NVMe and
-//! SCSI drivers' attribute lists, and `proc(5)` for mountinfo. They were
-//! written from that documentation, not captured from a host, and every model,
-//! serial and firmware string is made up.
+//! The layouts follow `Documentation/ABI/stable/sysfs-block`, the attribute
+//! lists in the kernel's NVMe (`drivers/nvme/host/sysfs.c`), SCSI
+//! (`drivers/scsi/scsi_sysfs.c`), MMC (`drivers/mmc/core/mmc.c`) and
+//! device-mapper sources, and `proc(5)` for mountinfo. They were written from
+//! those sources, not captured from a host, and every model, serial and
+//! firmware string is made up.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -123,7 +124,8 @@ fn nvme_with_partitions() -> Sysfs {
 const NVME_MOUNTINFO: &str = "\
 22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
 30 22 259:1 / /boot/efi rw,relatime shared:10 - vfat /dev/nvme0n1p1 rw,fmask=0077
-31 22 259:2 /srv /srv/data\\040dir rw,relatime shared:11 - ext4 /dev/nvme0n1p2 rw
+31 22 259:2 /srv /srv/bound rw,relatime shared:11 - ext4 /dev/nvme0n1p2 rw
+32 22 259:2 / /srv/data\\040dir\\134x rw,relatime shared:12 - ext4 /dev/nvme0n1p2 rw
 40 22 0:5 / /dev rw,nosuid shared:2 - devtmpfs udev rw
 ";
 
@@ -180,9 +182,10 @@ fn partitions_carry_their_sizes_and_mounts() {
     let points: Vec<_> = p2.mounts.iter().map(|m| m.mountpoint.as_str()).collect();
     assert_eq!(
         points,
-        ["/", "/srv/data dir"],
-        "a bind mount is listed too, and \\040 decodes to a space"
+        ["/", "/srv/data dir\\x"],
+        "the bind mount of /srv is left out; \\040 decodes to a space and \\134 to a backslash"
     );
+    assert_eq!(p2.mounts_omitted, None);
 }
 
 #[test]
@@ -227,7 +230,8 @@ fn a_4k_native_device_counts_size_in_512_byte_sectors() {
 fn a_sata_disk_reads_scsi_identity_and_vpd_serial() {
     let s = Sysfs::new();
     let host = "devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0";
-    s.file(&format!("{host}/vendor"), "ATA     ")
+    s.file(&format!("{host}/scsi_level"), "8")
+        .file(&format!("{host}/vendor"), "ATA     ")
         .file(&format!("{host}/model"), "Example HDD 8TB ")
         .file(&format!("{host}/rev"), "A1B2")
         .dir(&format!("{host}/scsi_generic/sg0"));
@@ -295,12 +299,81 @@ fn a_device_with_fields_missing_leaves_them_absent() {
     );
 }
 
+/// A virtio disk: the serial is on the disk, and the virtio device's
+/// `vendor` (the virtio vendor id) and `device` attributes are not a drive
+/// identity.
 #[test]
-fn a_virtio_serial_on_the_disk_is_read() {
+fn a_virtio_disk_reads_its_serial_and_no_bus_ids() {
     let s = Sysfs::new();
+    let virtio = "devices/pci0000:00/0000:00:04.0/virtio1";
+    s.file(&format!("{virtio}/vendor"), "0x1af4")
+        .file(&format!("{virtio}/device"), "0x0002");
     let d = s.block("vda", "pci0000:00/0000:00:04.0/virtio1/block/vda");
-    s.file(&rel(&d, "serial"), "example-vol-1");
-    assert_eq!(s.collect(None)[0].serial.as_deref(), Some("example-vol-1"));
+    s.link(&rel(&d, "device"), "../../../virtio1")
+        .file(&rel(&d, "serial"), "example-vol-1");
+    let d = &s.collect(None)[0];
+    assert_eq!(d.serial.as_deref(), Some("example-vol-1"));
+    assert_eq!(d.controller.as_deref(), Some("virtio1"));
+    assert_eq!(d.vendor, None, "0x1af4 is the virtio vendor id");
+    assert_eq!(d.model, None);
+    assert_eq!(d.firmware, None);
+    assert_eq!(d.generic, None);
+}
+
+/// An eMMC card: the model is the card's product `name` and the firmware its
+/// `fwrev`; `rev` is the EXT_CSD revision and is not read.
+#[test]
+fn an_emmc_card_reads_name_and_fwrev() {
+    let s = Sysfs::new();
+    let card = "devices/platform/soc/fe320000.mmc/mmc_host/mmc0/mmc0:0001";
+    s.file(&format!("{card}/type"), "MMC")
+        .file(&format!("{card}/name"), "EX32G")
+        .file(&format!("{card}/fwrev"), "0x2")
+        .file(&format!("{card}/rev"), "0x8")
+        .file(&format!("{card}/serial"), "0x00000001");
+    let d = s.block(
+        "mmcblk0",
+        "platform/soc/fe320000.mmc/mmc_host/mmc0/mmc0:0001/block/mmcblk0",
+    );
+    s.link(&rel(&d, "device"), "../../../mmc0:0001")
+        .file(&rel(&d, "size"), "61071360");
+    let d = &s.collect(None)[0];
+    assert_eq!(d.model.as_deref(), Some("EX32G"));
+    assert_eq!(d.firmware.as_deref(), Some("0x2"));
+    assert_eq!(d.serial.as_deref(), Some("0x00000001"));
+    assert_eq!(d.vendor, None);
+    assert_eq!(d.controller.as_deref(), Some("mmc0:0001"));
+}
+
+/// Native NVMe multipath: the namespace head `nvme0n1` hangs off the
+/// subsystem, and each path is a hidden disk `nvme0c<C>n1` that is listed in
+/// /sys/class/block too. Only the head is recorded.
+#[test]
+fn hidden_multipath_paths_are_left_out() {
+    let s = Sysfs::new();
+    let head = s.block("nvme0n1", "virtual/nvme-subsystem/nvme-subsys0/nvme0n1");
+    s.file(&rel(&head, "nsid"), "1")
+        .file(&rel(&head, "hidden"), "0")
+        .file(&rel(&head, "size"), "8");
+    for c in 0..2 {
+        let ctrl = format!("devices/pci0000:00/0000:00:0{c}.0/nvme/nvme{c}");
+        s.file(&format!("{ctrl}/transport"), "pcie");
+        let p = s.block(
+            &format!("nvme0c{c}n1"),
+            &format!("pci0000:00/0000:00:0{c}.0/nvme/nvme{c}/nvme0c{c}n1"),
+        );
+        s.link(&rel(&p, "device"), &format!("../../nvme{c}"))
+            .file(&rel(&p, "nsid"), "1")
+            .file(&rel(&p, "hidden"), "1")
+            .file(&rel(&p, "size"), "8");
+    }
+    let devices = s.collect(None);
+    let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["nvme0n1"]);
+    assert_eq!(
+        devices[0].transport, None,
+        "the head's transport is not taken from a path"
+    );
 }
 
 #[test]
@@ -370,4 +443,165 @@ fn nvme_generic_names_follow_the_namespace_name() {
     assert_eq!(nvme_generic_name("nvme12n3").as_deref(), Some("ng12n3"));
     assert_eq!(nvme_generic_name("nvme0c0n1"), None);
     assert_eq!(nvme_generic_name("sda"), None);
+}
+
+/// LVM and dm-crypt devices record their device-mapper name and the devices
+/// under them, and so does md, so `dm-0` can be traced to a drive.
+#[test]
+fn dm_and_md_devices_record_their_names_and_slaves() {
+    let s = Sysfs::new();
+    let dm = s.block("dm-0", "virtual/block/dm-0");
+    s.file(&rel(&dm, "dm/name"), "vg0-data")
+        .dir(&rel(&dm, "slaves/nvme0n1p3"))
+        .dir(&rel(&dm, "slaves/nvme1n1p3"));
+    let md = s.block("md0", "virtual/block/md0");
+    s.dir(&rel(&md, "slaves/sdb1"))
+        .dir(&rel(&md, "slaves/sda1"));
+    let devices = s.collect(None);
+    assert_eq!(devices[0].name, "dm-0");
+    assert_eq!(devices[0].dm_name.as_deref(), Some("vg0-data"));
+    assert_eq!(devices[0].slaves, ["nvme0n1p3", "nvme1n1p3"]);
+    assert_eq!(devices[1].name, "md0");
+    assert_eq!(devices[1].dm_name, None);
+    assert_eq!(devices[1].slaves, ["sda1", "sdb1"]);
+}
+
+/// A disk with one partition `sda1` (dev `8:1`), for the mount tests.
+fn sata_with_partition() -> Sysfs {
+    let s = Sysfs::new();
+    let disk = s.block("sda", "virtual/block/sda");
+    s.file(&rel(&disk, "dev"), "8:0");
+    let p = disk.join("sda1");
+    s.file(&rel(&p, "partition"), "1")
+        .file(&rel(&p, "dev"), "8:1")
+        .link("class/block/sda1", &format!("../../{}", p.display()));
+    s
+}
+
+fn partition_mounts(s: &Sysfs, mountinfo: &str) -> PartitionSummary {
+    s.collect(Some(mountinfo))[0].partitions[0].clone()
+}
+
+/// The root filesystem's source is often `/dev/root`, which names no device:
+/// the mount is matched by its device number.
+#[test]
+fn a_dev_root_mount_is_matched_by_number() {
+    let s = sata_with_partition();
+    let p = partition_mounts(&s, "22 1 8:1 / / rw - ext4 /dev/root rw\n");
+    assert_eq!(p.mounts.len(), 1, "{p:?}");
+    assert_eq!(p.mounts[0].mountpoint, "/");
+}
+
+/// An anonymous device number (`0:<n>`) is matched by the source naming
+/// the partition.
+#[test]
+fn an_anonymous_device_number_is_matched_by_source() {
+    let s = sata_with_partition();
+    let p = partition_mounts(&s, "50 1 0:45 / /data rw - btrfs /dev/sda1 rw\n");
+    assert_eq!(p.mounts.len(), 1, "{p:?}");
+    assert_eq!(p.mounts[0].mountpoint, "/data");
+    // Neither the number nor the source: not this partition's.
+    let p = partition_mounts(&s, "50 1 0:45 / /data rw - btrfs /dev/sdb1 rw\n");
+    assert!(p.mounts.is_empty(), "{p:?}");
+}
+
+/// A bind mount of a subdirectory is left out; on btrfs every subvolume
+/// mount has a root other than `/`, and each is kept.
+#[test]
+fn bind_mounts_are_left_out_but_btrfs_subvolumes_are_kept() {
+    let s = sata_with_partition();
+    let ext4 = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+60 22 8:1 /var/lib/app /srv/app rw - ext4 /dev/sda1 rw
+";
+    let p = partition_mounts(&s, ext4);
+    let points: Vec<_> = p.mounts.iter().map(|m| m.mountpoint.as_str()).collect();
+    assert_eq!(points, ["/"]);
+
+    let btrfs = "\
+22 1 0:30 /@ / rw - btrfs /dev/sda1 rw,subvol=/@
+23 22 0:30 /@home /home rw - btrfs /dev/sda1 rw,subvol=/@home
+";
+    let p = partition_mounts(&s, btrfs);
+    let points: Vec<_> = p.mounts.iter().map(|m| m.mountpoint.as_str()).collect();
+    assert_eq!(points, ["/", "/home"]);
+}
+
+/// More than [`MAX_MOUNTS`] mounts of one partition: `/` first, the rest in
+/// order of mount point, and the number left out recorded.
+#[test]
+fn mounts_past_the_cap_are_counted_not_listed() {
+    let s = sata_with_partition();
+    let mut mountinfo = String::new();
+    for i in (0..20).rev() {
+        mountinfo.push_str(&format!(
+            "{} 22 8:1 / /var/lib/containers/c{i:02} rw - ext4 /dev/sda1 rw\n",
+            100 + i
+        ));
+    }
+    mountinfo.push_str("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n");
+    let p = partition_mounts(&s, &mountinfo);
+    assert_eq!(p.mounts.len(), MAX_MOUNTS);
+    assert_eq!(p.mounts[0].mountpoint, "/");
+    assert_eq!(p.mounts[1].mountpoint, "/var/lib/containers/c00");
+    assert_eq!(p.mounts[15].mountpoint, "/var/lib/containers/c14");
+    assert_eq!(p.mounts_omitted, Some(5));
+
+    let json = serde_json::to_value(&p).unwrap();
+    assert_eq!(json["mounts_omitted"], 5);
+
+    // At the cap exactly, nothing is omitted and the field is absent.
+    let few: String = (0..MAX_MOUNTS)
+        .map(|i| format!("{i} 1 8:1 / /m{i:02} rw - ext4 /dev/sda1 rw\n"))
+        .collect();
+    let p = partition_mounts(&s, &few);
+    assert_eq!(p.mounts.len(), MAX_MOUNTS);
+    assert_eq!(p.mounts_omitted, None);
+    assert!(serde_json::to_value(&p)
+        .unwrap()
+        .get("mounts_omitted")
+        .is_none());
+}
+
+/// Fields are split on the ASCII space only; any other byte, a non-breaking
+/// space included, is part of the path.
+#[test]
+fn mountinfo_fields_split_on_ascii_space_only() {
+    let s = sata_with_partition();
+    let p = partition_mounts(&s, "22 1 8:1 / /mnt/a\u{a0}b rw - ext4 /dev/sda1 rw\n");
+    assert_eq!(p.mounts[0].mountpoint, "/mnt/a\u{a0}b");
+}
+
+/// The JSON keys are the recording's format: a rename breaks every reader.
+#[test]
+fn the_recorded_json_keys_are_stable() {
+    let s = nvme_with_partitions();
+    let json = serde_json::to_value(&s.collect(Some(NVME_MOUNTINFO))[0]).unwrap();
+    for key in [
+        "name",
+        "generic",
+        "controller",
+        "transport",
+        "model",
+        "serial",
+        "firmware",
+        "nsid",
+        "size_bytes",
+        "logical_block_size",
+        "physical_block_size",
+        "rotational",
+        "scheduler",
+        "nr_requests",
+        "max_sectors_kb",
+        "partitions",
+    ] {
+        assert!(json.get(key).is_some(), "missing {key}: {json}");
+    }
+    assert_eq!(json["nsid"], 1);
+    let p = &json["partitions"][0];
+    for key in ["name", "number", "start_bytes", "size_bytes", "mounts"] {
+        assert!(p.get(key).is_some(), "missing partition {key}: {p}");
+    }
+    assert_eq!(p["mounts"][0]["mountpoint"], "/boot/efi");
+    assert_eq!(p["mounts"][0]["fstype"], "vfat");
 }

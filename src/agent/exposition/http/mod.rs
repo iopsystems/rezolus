@@ -408,9 +408,13 @@ async fn status(
 async fn system_info() -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    match systeminfo::summary() {
-        Some(info) => axum::response::Json(info).into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    // `summary()` reads sysfs, and a block device's `queue/*` attributes take
+    // a lock that a stuck device can hold, so it must not run on a runtime
+    // worker thread.
+    match tokio::task::spawn_blocking(systeminfo::summary).await {
+        Ok(Some(info)) => axum::response::Json(info).into_response(),
+        Ok(None) => axum::http::StatusCode::NOT_FOUND.into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

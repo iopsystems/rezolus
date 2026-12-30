@@ -19,7 +19,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// sysfs reports `size` in 512-byte sectors whatever the device's logical
-/// block size is (`Documentation/ABI/stable/sysfs-block`), so a 4K-native
+/// block size is (`part_size_show` in the kernel's `block/genhd.c` prints
+/// `bdev_nr_sectors`, for a disk and a partition alike), so a 4K-native
 /// device's size is still `size * 512`.
 const SYSFS_SECTOR_BYTES: u64 = 512;
 
@@ -27,6 +28,11 @@ const SYSFS_SECTOR_BYTES: u64 = 512;
 /// devices, the `brd` RAM disks and zram swap. None of them is storage
 /// hardware, and a host can carry dozens of idle loop devices.
 const EXCLUDED_PREFIXES: &[&str] = &["loop", "ram", "zram"];
+
+/// The most mounts recorded for one device or partition. A container host can
+/// mount one filesystem hundreds of times; past this many the rest are
+/// counted in `mounts_omitted` instead.
+pub const MAX_MOUNTS: usize = 16;
 
 /// One whole block device (a disk, an NVMe namespace, a device-mapper or md
 /// device), with its partitions.
@@ -48,16 +54,19 @@ pub struct BlockDeviceSummary {
     /// NVMe transport (`pcie`, `tcp`, `rdma`, `fc`, `loop`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
-    /// SCSI vendor string (`ATA` for a SATA disk behind libata).
+    /// SCSI vendor string (`ATA` for a SATA disk behind libata). Read only
+    /// for a SCSI device: other buses' `vendor` attributes are bus ids.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
+    /// Model: NVMe and SCSI `model`, an MMC card's product `name`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Serial number: the NVMe controller's, a virtio disk's, or a SCSI
     /// disk's unit serial number (VPD page 0x80).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
-    /// Firmware revision (`firmware_rev` on NVMe, `rev` on SCSI).
+    /// Firmware revision (`firmware_rev` on NVMe, `rev` on SCSI, `fwrev` on
+    /// MMC).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub firmware: Option<String>,
     /// NVMe namespace id.
@@ -88,11 +97,23 @@ pub struct BlockDeviceSummary {
     /// `queue/max_sectors_kb`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_sectors_kb: Option<u64>,
+    /// A device-mapper device's name (`dm/name`), e.g. `vg0-data` for LVM or
+    /// `luks-<uuid>` for dm-crypt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_name: Option<String>,
+    /// The devices a device-mapper or md device is built on: the entries of
+    /// its sysfs `slaves/` directory (`nvme0n1p3`, `sda`, `dm-1`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slaves: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partitions: Vec<PartitionSummary>,
-    /// Mounts of the whole device (a filesystem with no partition table).
+    /// Mounts of the whole device (a filesystem with no partition table), at
+    /// most [`MAX_MOUNTS`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<MountSummary>,
+    /// How many further mounts were left out of `mounts`; absent when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mounts_omitted: Option<u64>,
 }
 
 /// A partition of a [`BlockDeviceSummary`].
@@ -111,12 +132,18 @@ pub struct PartitionSummary {
     /// Size in bytes (`size` * 512).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// At most [`MAX_MOUNTS`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<MountSummary>,
+    /// How many further mounts were left out of `mounts`; absent when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mounts_omitted: Option<u64>,
 }
 
 /// Where a block device or partition is mounted, as the recording process's
-/// mount namespace sees it.
+/// mount namespace sees it. Only mounts of the filesystem's root are listed
+/// (mountinfo's root field `/`), so a bind mount of a subdirectory is not;
+/// on btrfs, whose subvolume mounts have another root, every mount is.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -130,7 +157,10 @@ pub struct MountSummary {
 ///
 /// `mountinfo` is the text of a `/proc/<pid>/mountinfo` file, used to map
 /// devices and partitions to mount points; `None` records no mounts.
-/// Loop, RAM-disk and zram devices are left out ([`EXCLUDED_PREFIXES`]).
+/// Loop, RAM-disk and zram devices are left out ([`EXCLUDED_PREFIXES`]), and
+/// so are hidden devices (`hidden` reads 1): the per-path disks of a native
+/// NVMe multipath namespace, `nvme<S>c<C>n<N>`, which `lsblk` leaves out too;
+/// the namespace head is recorded.
 /// Devices are sorted by name, partitions by number.
 pub fn collect(sysfs_root: &Path, mountinfo: Option<&str>) -> Vec<BlockDeviceSummary> {
     let class_block = sysfs_root.join("class/block");
@@ -153,6 +183,9 @@ pub fn collect(sysfs_root: &Path, mountinfo: Option<&str>) -> Vec<BlockDeviceSum
         if dir.join("partition").exists() {
             continue;
         }
+        if read_parsed::<u8>(dir.join("hidden")) == Some(1) {
+            continue;
+        }
         devices.push(read_device(sysfs_root, &dir, &name, &mounts));
     }
 
@@ -171,19 +204,56 @@ fn read_device(sysfs_root: &Path, dir: &Path, name: &str, mounts: &[Mount]) -> B
         .ok()
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()));
 
+    // `vendor`, `model` and `rev` mean the SCSI identity only on a SCSI
+    // device (which has `scsi_level`): a virtio device's `vendor` is the
+    // virtio vendor id, an eMMC card's `rev` its EXT_CSD revision.
+    let is_scsi = device.join("scsi_level").exists();
+    let is_mmc = name.starts_with("mmcblk");
+
     let generic = if is_nvme {
         nvme_generic_name(name).filter(|ng| sysfs_root.join("class/nvme-generic").join(ng).exists())
-    } else {
+    } else if is_scsi {
         first_entry(&device.join("scsi_generic"))
+    } else {
+        None
     };
 
     let serial = read_text(device.join("serial"))
         .or_else(|| read_text(dir.join("serial")))
         .or_else(|| read_vpd_serial(&device.join("vpd_pg80")));
 
-    let firmware = read_text(device.join("firmware_rev")).or_else(|| read_text(device.join("rev")));
+    let (vendor, model, firmware) = if is_nvme {
+        (
+            None,
+            read_text(device.join("model")),
+            read_text(device.join("firmware_rev")),
+        )
+    } else if is_scsi {
+        (
+            read_text(device.join("vendor")),
+            read_text(device.join("model")),
+            read_text(device.join("rev")),
+        )
+    } else if is_mmc {
+        (
+            None,
+            read_text(device.join("name")),
+            read_text(device.join("fwrev")),
+        )
+    } else {
+        (None, None, None)
+    };
 
-    let dev_mounts = mounts_for(dir, name, mounts);
+    let (dev_mounts, dev_omitted) = mounts_for(dir, name, mounts);
+
+    let mut slaves: Vec<String> = fs::read_dir(dir.join("slaves"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    slaves.sort_by_key(|n| natural_key(n));
 
     let mut partitions: Vec<PartitionSummary> = fs::read_dir(dir)
         .into_iter()
@@ -193,11 +263,13 @@ fn read_device(sysfs_root: &Path, dir: &Path, name: &str, mounts: &[Mount]) -> B
         .map(|e| {
             let pname = e.file_name().to_string_lossy().to_string();
             let pdir = e.path();
+            let (mounts, mounts_omitted) = mounts_for(&pdir, &pname, mounts);
             PartitionSummary {
                 number: read_parsed(pdir.join("partition")),
                 start_bytes: read_sectors(pdir.join("start")),
                 size_bytes: read_sectors(pdir.join("size")),
-                mounts: mounts_for(&pdir, &pname, mounts),
+                mounts,
+                mounts_omitted,
                 name: pname,
             }
         })
@@ -208,9 +280,13 @@ fn read_device(sysfs_root: &Path, dir: &Path, name: &str, mounts: &[Mount]) -> B
         name: name.to_string(),
         generic,
         controller,
-        transport: read_text(device.join("transport")),
-        vendor: read_text(device.join("vendor")),
-        model: read_text(device.join("model")),
+        transport: if is_nvme {
+            read_text(device.join("transport"))
+        } else {
+            None
+        },
+        vendor,
+        model,
         serial,
         firmware,
         nsid,
@@ -222,8 +298,11 @@ fn read_device(sysfs_root: &Path, dir: &Path, name: &str, mounts: &[Mount]) -> B
         scheduler: read_text(queue.join("scheduler")).and_then(|s| active_scheduler(&s)),
         nr_requests: read_parsed(queue.join("nr_requests")),
         max_sectors_kb: read_parsed(queue.join("max_sectors_kb")),
+        dm_name: read_text(dir.join("dm/name")),
+        slaves,
         partitions,
         mounts: dev_mounts,
+        mounts_omitted: dev_omitted,
     }
 }
 
@@ -324,6 +403,9 @@ fn natural_key(s: &str) -> Vec<(String, u64)> {
 #[derive(Debug)]
 struct Mount {
     dev: String,
+    /// The root of the mount within its filesystem: `/` for a mount of the
+    /// whole filesystem, a subdirectory for a bind mount.
+    root: String,
     mountpoint: String,
     fstype: String,
     source: String,
@@ -331,14 +413,18 @@ struct Mount {
 
 /// Parse `/proc/<pid>/mountinfo` (`proc(5)`):
 /// `36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue`.
+///
+/// Fields are separated by the ASCII space only: the kernel escapes space,
+/// tab, newline and backslash in paths, and leaves every other byte as is.
 fn parse_mountinfo(text: &str) -> Vec<Mount> {
     text.lines()
         .filter_map(|line| {
             let (pre, post) = line.split_once(" - ")?;
-            let pre: Vec<&str> = pre.split_whitespace().collect();
-            let mut post = post.split_whitespace();
+            let pre: Vec<&str> = pre.split(' ').filter(|f| !f.is_empty()).collect();
+            let mut post = post.split(' ').filter(|f| !f.is_empty());
             Some(Mount {
                 dev: pre.get(2)?.to_string(),
+                root: unescape_octal(pre.get(3)?),
                 mountpoint: unescape_octal(pre.get(4)?),
                 fstype: post.next()?.to_string(),
                 source: unescape_octal(post.next().unwrap_or("")),
@@ -374,9 +460,14 @@ fn unescape_octal(s: &str) -> String {
 /// (`major:minor`) or, for a filesystem that reports an anonymous device
 /// number (btrfs), by the mount source naming it (`/dev/<name>`, or
 /// `/dev/mapper/<dm name>` for a device-mapper device).
-fn mounts_for(dir: &Path, name: &str, mounts: &[Mount]) -> Vec<MountSummary> {
+///
+/// Only mounts of the filesystem's root are kept, or every mount on btrfs
+/// (see [`MountSummary`]). They are sorted with `/` first and then by mount
+/// point, and cut at [`MAX_MOUNTS`]; the second value counts the rest, `None`
+/// when there are none.
+fn mounts_for(dir: &Path, name: &str, mounts: &[Mount]) -> (Vec<MountSummary>, Option<u64>) {
     if mounts.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let dev = read_text(dir.join("dev"));
     let mut sources = vec![format!("/dev/{name}")];
@@ -384,15 +475,22 @@ fn mounts_for(dir: &Path, name: &str, mounts: &[Mount]) -> Vec<MountSummary> {
         sources.push(format!("/dev/mapper/{dm}"));
     }
     let mut seen: HashSet<&str> = HashSet::new();
-    mounts
+    let mut matched: Vec<MountSummary> = mounts
         .iter()
         .filter(|m| dev.as_deref() == Some(m.dev.as_str()) || sources.contains(&m.source))
+        .filter(|m| m.root == "/" || m.fstype == "btrfs")
         .filter(|m| seen.insert(m.mountpoint.as_str()))
         .map(|m| MountSummary {
             mountpoint: m.mountpoint.clone(),
             fstype: (!m.fstype.is_empty()).then(|| m.fstype.clone()),
         })
-        .collect()
+        .collect();
+    matched.sort_by(|a, b| {
+        (a.mountpoint != "/", &a.mountpoint).cmp(&(b.mountpoint != "/", &b.mountpoint))
+    });
+    let omitted = matched.len().saturating_sub(MAX_MOUNTS);
+    matched.truncate(MAX_MOUNTS);
+    (matched, (omitted > 0).then_some(omitted as u64))
 }
 
 #[cfg(test)]

@@ -17,7 +17,12 @@ pub fn collect() -> SystemSummary {
     let gpus = collect_gpus();
     let storage = crate::storage::collect(
         Path::new("/sys"),
-        fs::read_to_string("/proc/self/mountinfo").ok().as_deref(),
+        // Read as bytes: one mount path that is not UTF-8 would make
+        // `read_to_string` fail and lose every mount.
+        fs::read("/proc/self/mountinfo")
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .as_deref(),
     );
 
     SystemSummary {

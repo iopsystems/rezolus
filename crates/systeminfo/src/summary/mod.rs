@@ -57,8 +57,10 @@ pub struct SystemSummary {
     // GPUs
     pub gpus: Vec<GpuSummary>,
 
-    /// Block devices, from sysfs (Linux only; empty on macOS). Absent from a
-    /// summary written before storage was recorded, which reads as empty.
+    /// Block devices, from sysfs (Linux only). Left out of the JSON when
+    /// empty, as on macOS; absent from a summary written before storage was
+    /// recorded, which reads as empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub storage: Vec<BlockDeviceSummary>,
 }
 
@@ -312,5 +314,14 @@ mod storage_summary_tests {
 
         let out = serde_json::to_value(&s).unwrap();
         assert_eq!(out["storage"][1], serde_json::json!({"name": "sda"}));
+    }
+
+    /// macOS has no sysfs to read: its summary writes no `storage` key at
+    /// all rather than an empty list.
+    #[test]
+    fn an_empty_inventory_is_left_out_of_the_json() {
+        let s = SystemSummary::default();
+        let out = serde_json::to_value(&s).unwrap();
+        assert!(out.get("storage").is_none(), "{out}");
     }
 }
