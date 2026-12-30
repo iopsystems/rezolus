@@ -1367,6 +1367,38 @@ main {
     overflow-wrap: anywhere;
 }
 
+/* Storage spans the grid: a device has a dozen columns. */
+.sysinfo-storage {
+    grid-column: 1 / -1;
+}
+
+.sysinfo-storage-scroll {
+    overflow-x: auto;
+}
+
+.sysinfo-storage th.sysinfo-label {
+    text-align: left;
+    width: auto;
+}
+
+.sysinfo-storage td.sysinfo-value {
+    padding-right: 1rem;
+    white-space: nowrap;
+    word-break: normal;
+    overflow-wrap: normal;
+}
+
+.sysinfo-storage-partition td {
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+}
+
+.sysinfo-storage-partition .sysinfo-label {
+    padding-left: 1rem;
+    text-transform: none;
+    font-weight: 400;
+}
+
 .sysinfo-raw {
     margin-top: 1.5rem;
 }
