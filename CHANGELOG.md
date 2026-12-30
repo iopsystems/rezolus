@@ -66,6 +66,28 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
   block; a recording without the field opens as before, with neither.
   (#1293)
+- `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
+  sampler status into each agent recording's metadata, under the new key
+  `sampler_status`: every sampler's state and health from `/status`, with only
+  the BPF programs that did not attach as expected (neither `ok` nor
+  `not_applicable`), read when the recorder connects and again after the agent
+  restarts. A restarted agent whose `/status` has no `samplers` clears the old
+  process's status rather than leaving it standing. `rezolus mcp
+  describe-recording` and the MCP `describe_recording` tool print a Sampler
+  Health section listing each sampler that was failed, degraded, PMU-limited,
+  PMU-starved or unsupported, with the reason, and the samplers disabled by
+  configuration apart; in a combined read, each line names its recording, and
+  the recordings without a status are named. `rezolus mcp describe-metrics`
+  and the `describe_metrics` tool put a `Sampler health` line under each
+  metric of such a sampler. The mark says that the values may not be
+  measurements; it does not say which counters were not measured. It is a
+  snapshot taken at connect: a sampler that degrades later in the same agent
+  process is not shown. A recording without the key (older ones, Prometheus
+  scrapes) gets no section and no marks. An agent whose `/status` has no
+  `samplers` array is now identified by `/status` too, rather than by its `/`
+  banner, and recorded without the key. `recording upgrade` of a 5.x combined
+  parquet keeps a source's sampler status only when that source had one input,
+  since 5.x combine kept one input's status for all of them.
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide

@@ -109,7 +109,7 @@ target/release/rezolus record -o bench.dendro -- ./bench.sh   # record for the c
 # recorder (endpoint = the URL; the hook's host from /systeminfo); no source is inferred; a handshake
 # producer identity or the hook's producer_name gives __producer__; metadata endpoint
 # role= (template= with template_override=true) > user --metadata > handshake metadata > recorder
-# (template= as service_queries, sampling_interval_ms, transport, the hook's version, systeminfo,
+# (template= as service_queries, sampling_interval_ms, transport, the hook's version, systeminfo, sampler_status,
 # descriptions); epochs are recorder-layer entries; --metadata
 # producer_epoch(s)= and metriken.* keys are refused, and a pinned key survives a restart and a
 # scrape's HELP text. The startup enrich runs concurrently

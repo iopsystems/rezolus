@@ -8,7 +8,8 @@
 /// binary names through this module are re-exported here. What remains
 /// below is what only rezolus writes.
 pub use ::dashboard::keys::{
-    KEY_DESCRIPTIONS, KEY_EVENTS, KEY_SERVICE_QUERIES, KEY_SYSTEMINFO, KEY_VERSION,
+    KEY_DESCRIPTIONS, KEY_EVENTS, KEY_SAMPLER_STATUS, KEY_SERVICE_QUERIES, KEY_SYSTEMINFO,
+    KEY_VERSION,
 };
 
 /// The producing agent's **counter epoch**: an opaque id that changes when,
