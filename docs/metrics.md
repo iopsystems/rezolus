@@ -603,14 +603,15 @@ exit that ended the process. Elsewhere, including any kernel without BTF, a
 thread that reads the process as ended while other threads of it remain
 inserts the process into a table, and only the insert that succeeds counts
 it; a thread that reads it as ended and is its last thread counts it only if
-it is not in the table, and inserts nothing, so a single-threaded process
-never touches the table. The table keeps 32 entries per CPU and evicts the
-oldest of the CPU that added them, several at a time, so a process is counted
-twice only if that CPU inserts about 28 further multithreaded processes'
-exits before the process's last thread finishes exiting, and not at all if
-the insert fails because no entry can be reclaimed. The counts differ only in
-that case. The table costs a hash operation for each thread that reads the
-process as ended, up to one per thread of a killed process.
+it is not in the table, inserts nothing, and removes the process from the
+table if it is there, so a single-threaded process never inserts into the
+table. The table keeps 32 entries per CPU and evicts the oldest of the CPU
+that added them, several at a time, so a process is counted twice only if
+that CPU inserts about 28 further multithreaded processes' exits before the
+process's last thread finishes exiting, and not at all if the insert fails
+because no entry can be reclaimed. The counts differ only in
+that case. The table costs one or two hash operations for each thread that
+reads the process as ended.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`

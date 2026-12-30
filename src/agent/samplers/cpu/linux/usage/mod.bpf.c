@@ -258,20 +258,21 @@ const volatile __u8 exit_group_dead_arg = 0;
  *   nr_threads falls in __exit_signal, when a thread is released, a zombie
  *   leader still counts in it, and a thread is released after it passes this
  *   tracepoint. Any other thread that read live as 0 has therefore already
- *   inserted, so this one counts only if the identity is absent, and inserts
- *   nothing. A single-threaded process never inserts.
+ *   inserted, so this one counts only if the identity is absent, inserts
+ *   nothing, and removes the identity if present. A single-threaded process
+ *   never inserts.
  *
  * With group_dead the map is not created.
  *
  * A hash map, against principle 5: the key is a (tgid, start time) pair, and
  * an array slot taken by another group would count this one twice or not at
- * all. It is written only by a multithreaded process's threads that read
- * signal->live as 0, up to one hash operation per thread of a killed
- * process, never on a scheduler or per-event path.
+ * all. It is used only by threads that read signal->live as 0, one or two
+ * hash operations per such thread, never on a scheduler or per-event path.
  *
  * LRU, with a list per CPU (BPF_F_NO_COMMON_LRU): an entry is needed only
- * while the group's other threads finish do_exit, and is evicted only by
- * later inserts on the CPU that made it. Userspace sets max_entries to
+ * while the group's other threads finish do_exit; the group's last thread
+ * removes it, and otherwise only later inserts on the CPU that made it evict
+ * it. Userspace sets max_entries to
  * EXIT_DEDUP_PER_CPU per possible CPU. A group is counted twice only when
  * that CPU inserts for about EXIT_DEDUP_PER_CPU other multithreaded process
  * exits (eviction frees several entries at a time) before the group's last
@@ -1133,8 +1134,12 @@ static __always_inline void count_exit(u64* ctx, struct task_struct* task, bool 
         if (BPF_CORE_READ(task, signal, nr_threads) == 1) {
             // Every other thread is released, so any that read live as 0
             // has inserted.
-            if (bpf_map_lookup_elem(&exit_counted, &key))
+            if (bpf_map_lookup_elem(&exit_counted, &key)) {
+                // Nothing needs the entry now. Left in, the lookup's
+                // reference bit would keep it over entries still needed.
+                bpf_map_delete_elem(&exit_counted, &key);
                 return;
+            }
         } else if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0) {
             return;
         }

@@ -543,9 +543,10 @@ fn init(config: Arc<Config>) -> SamplerResult {
     // `exit_group_dead_arg` in mod.bpf.c. Without it a process's last exit is
     // found from signal->live, and the threads that read it as 0 while other
     // threads remain insert the group into `exit_counted` so only one counts
-    // it, and the last thread counts it only if it is absent. The counts
-    // differ only when the entry is evicted first (see the map's comment),
-    // for a hash operation per thread that reads the group as ended.
+    // it, and the last thread counts it only if it is absent and removes it if
+    // present. The counts differ only when the entry is evicted first (see
+    // the map's comment), for one or two hash operations per thread that
+    // reads the group as ended.
     let exit_group_dead_arg = kernel_btf_tracepoint_arg_count("sched_process_exit") == Some(2);
     debug!(
         "{NAME}: a process's last exit from {}",
