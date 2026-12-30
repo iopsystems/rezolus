@@ -339,6 +339,35 @@ target/release/rezolus recording annotate file.parquet --systeminfo sysinfo.json
 
 The value is validated as JSON before being written.
 
+**`storage`** (Linux agents from 6.0.0-alpha.218) lists the host's block
+devices, read from `/sys/class/block` with no ioctl and no capability, the
+inventory `nvme list` and `lsblk` show. One entry per whole device (a disk,
+an NVMe namespace, a device-mapper or md device), sorted by name; loop, RAM
+disk (`ram*`) and zram devices are left out. Each entry has `name` and, when
+sysfs gives them:
+
+| Field | From |
+|-------|------|
+| `generic` | `ng<X>n<Y>` for an NVMe namespace (when it exists under `class/nvme-generic`), `sg<N>` for a SCSI disk |
+| `controller` | the `device` link: `nvme0`, `nvme-subsys0`, or a SCSI address `0:0:0:0` |
+| `transport` | NVMe `device/transport` (`pcie`, `tcp`, `rdma`, `fc`) |
+| `vendor`, `model` | `device/vendor` (SCSI), `device/model` |
+| `serial` | `device/serial` (NVMe), the disk's `serial` (virtio), or the SCSI unit serial number VPD page `device/vpd_pg80` |
+| `firmware` | `device/firmware_rev` (NVMe) or `device/rev` (SCSI) |
+| `nsid` | the namespace's `nsid` |
+| `size_bytes` | `size` × 512: sysfs counts 512-byte sectors whatever the logical block size, 4K-native devices included |
+| `logical_block_size`, `physical_block_size`, `rotational`, `nr_requests`, `max_sectors_kb` | `queue/` |
+| `scheduler` | the bracketed entry of `queue/scheduler` |
+| `metadata_bytes` | the namespace's `metadata_bytes`, on kernels that expose it |
+| `partitions` | `name`, `number`, `start_bytes`, `size_bytes`, `mounts` per partition |
+| `mounts` | `mountpoint`, `fstype` from `/proc/self/mountinfo` (the agent's mount namespace), matched by device number or by mount source |
+
+A field that cannot be read is left out, never zero or an empty string. Serial
+numbers are recorded in every recording. A recording made before `storage`
+existed, or on macOS, has no `storage` key; the viewer's System Info page and
+`mcp describe-recording` then show no storage. The viewer shows one row per
+device and partition; `describe-recording` prints a `Storage:` block.
+
 ### `descriptions`
 
 JSON map of metric name → help text, read by the viewer. `mcp

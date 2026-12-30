@@ -32,6 +32,17 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The agent's `systeminfo` records the host's block devices as `storage`:
+  per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
+  model, serial, firmware revision, namespace id, capacity, logical and
+  physical block size, rotational, I/O scheduler, `nr_requests`,
+  `max_sectors_kb`, partitions with their sizes, and mount points, read from
+  sysfs with no extra capability (Linux only). Loop, RAM disk and zram
+  devices are left out, and a field sysfs does not give is left out.
+  Recordings now carry drive serial numbers. The viewer's System Info page
+  shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
+  block; a recording without the field opens as before, with neither.
+  (#1293)
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide

@@ -107,7 +107,7 @@ fn read_tools() -> Vec<Value> {
     json!([
         {
             "name": "describe_recording",
-            "description": "Describe a Rezolus performance recording with version and duration information, and the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it",
+            "description": "Describe a Rezolus performance recording with version and duration information, the recorded block devices (model, serial, firmware, namespace, capacity, LBA size, partitions and mounts) when systeminfo has them, and the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it",
             "inputSchema": {
                 "type": "object",
                 "properties": {
