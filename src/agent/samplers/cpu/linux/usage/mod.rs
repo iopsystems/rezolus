@@ -15,6 +15,9 @@
 //!   it follows `task_attribution`)
 //! * `softirq`
 //! * `softirq_time`
+//! * `process_exec` and `cgroup_process_exec` (from `sched_process_exec`)
+//! * `process_exit` and `cgroup_process_exit`, by `cause` (from
+//!   `sched_process_exit`)
 //!
 //! Note: softirq is included because we need to trace softirq entry/exit in
 //! order to provide accurate accounting of cpu_usage for softirq. That makes
@@ -54,6 +57,16 @@ static CGROUP_IDENTITY: metriken::group::SlotIdentity =
 static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[
     &[&CGROUP_CPU_USAGE_EXITED],
     &[&CGROUP_CPU_USAGE_USER, &CGROUP_CPU_USAGE_SYSTEM],
+    &[&CGROUP_PROCESS_EXEC],
+    &[
+        &CGROUP_PROCESS_EXIT_ZERO,
+        &CGROUP_PROCESS_EXIT_NONZERO,
+        &CGROUP_PROCESS_EXIT_SIGKILL,
+        &CGROUP_PROCESS_EXIT_SIGSEGV,
+        &CGROUP_PROCESS_EXIT_SIGBUS,
+        &CGROUP_PROCESS_EXIT_SIGABRT,
+        &CGROUP_PROCESS_EXIT_SIGNAL_OTHER,
+    ],
 ];
 static TASK_METRICS: &[&dyn metriken::group::SlotMetadata] = &[&TASK_CPU_USAGE];
 
@@ -479,6 +492,19 @@ fn init(config: Arc<Config>) -> SamplerResult {
     // order must match the offsets in mod.bpf.c
     let cpu_usage = vec![&CPU_USAGE_USER, &CPU_USAGE_SYSTEM, &CPU_USAGE_EXITED];
 
+    // order must match EXEC_OFFSET and EXIT_ZERO .. EXIT_SIGNAL_OTHER in
+    // mod.bpf.c
+    let lifecycle = vec![
+        &PROCESS_EXEC,
+        &PROCESS_EXIT_ZERO,
+        &PROCESS_EXIT_NONZERO,
+        &PROCESS_EXIT_SIGKILL,
+        &PROCESS_EXIT_SIGSEGV,
+        &PROCESS_EXIT_SIGBUS,
+        &PROCESS_EXIT_SIGABRT,
+        &PROCESS_EXIT_SIGNAL_OTHER,
+    ];
+
     let softirq = vec![
         &SOFTIRQ_HI,
         &SOFTIRQ_TIMER,
@@ -522,6 +548,20 @@ fn init(config: Arc<Config>) -> SamplerResult {
     let fentry = kernel_can_fentry("cpuacct_account_field");
     let btf = kernel_has_btf();
 
+    // 6.16 added `group_dead` as sched_process_exit's second argument; see
+    // `exit_group_dead_arg` in mod.bpf.c. Without it a process exit is found
+    // from signal->live, which can count a group whose threads exit together
+    // twice.
+    let exit_group_dead_arg = kernel_btf_tracepoint_arg_count("sched_process_exit") == Some(2);
+    debug!(
+        "{NAME}: a process's last exit from {}",
+        if exit_group_dead_arg {
+            "the sched_process_exit group_dead argument"
+        } else {
+            "signal->live (kernel BTF does not show a group_dead argument)"
+        }
+    );
+
     // BTF present: the tp_btf twin of each tracepoint program, else its
     // raw_tp twin. cpuacct_account_field: the fentry twin (cheaper dispatch)
     // where fentry can attach to it (`kernel_can_fentry`), else the kprobe.
@@ -564,6 +604,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
     .cpu_counters("cpu_usage", cpu_usage, &CPU_USAGE_ACQ)
     .cpu_counters("softirq", softirq, &SOFTIRQ_ACQ)
     .cpu_counters("softirq_time", softirq_time, &SOFTIRQ_TIME_ACQ)
+    .cpu_counters("lifecycle", lifecycle, &LIFECYCLE_ACQ)
     .disabled_programs(&disabled)
     // Losing this probe (e.g. CONFIG_TICK_CPU_ACCOUNTING kernels) drops the
     // entire CPU-time-by-category breakdown; label it so the health reason is
@@ -592,6 +633,16 @@ fn init(config: Arc<Config>) -> SamplerResult {
             .as_mut()
             .expect("the program declares read-only data")
             .cgroup_attribution = cgroup_attribution as u8;
+        open.maps
+            .rodata_data
+            .as_mut()
+            .expect("the program declares read-only data")
+            .exit_group_dead_arg = exit_group_dead_arg as u8;
+        if exit_group_dead_arg {
+            if let Err(e) = open.maps.exit_counted.set_autocreate(false) {
+                debug!("{NAME}: could not leave a map out of the object: {e}");
+            }
+        }
         if !cgroup_attribution {
             let maps = &mut open.maps;
             for map in [
@@ -600,6 +651,14 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &mut maps.cgroup_user,
                 &mut maps.cgroup_system,
                 &mut maps.cgroup_exited,
+                &mut maps.cgroup_exec,
+                &mut maps.cgroup_exit_zero,
+                &mut maps.cgroup_exit_nonzero,
+                &mut maps.cgroup_exit_sigkill,
+                &mut maps.cgroup_exit_sigsegv,
+                &mut maps.cgroup_exit_sigbus,
+                &mut maps.cgroup_exit_sigabrt,
+                &mut maps.cgroup_exit_signal_other,
             ] {
                 if let Err(e) = map.set_autocreate(false) {
                     debug!("{NAME}: could not leave a map out of the object: {e}");
@@ -642,6 +701,42 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &CGROUP_CPU_USAGE_EXITED,
                 &CGROUP_EXITED_ACQ,
                 &CGROUP_IDENTITY,
+            )
+            .packed_counters("cgroup_exec", &CGROUP_PROCESS_EXEC, &CGROUP_EXEC_ACQ)
+            .packed_counters(
+                "cgroup_exit_zero",
+                &CGROUP_PROCESS_EXIT_ZERO,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_nonzero",
+                &CGROUP_PROCESS_EXIT_NONZERO,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_sigkill",
+                &CGROUP_PROCESS_EXIT_SIGKILL,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_sigsegv",
+                &CGROUP_PROCESS_EXIT_SIGSEGV,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_sigbus",
+                &CGROUP_PROCESS_EXIT_SIGBUS,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_sigabrt",
+                &CGROUP_PROCESS_EXIT_SIGABRT,
+                &CGROUP_EXIT_ACQ,
+            )
+            .packed_counters(
+                "cgroup_exit_signal_other",
+                &CGROUP_PROCESS_EXIT_SIGNAL_OTHER,
+                &CGROUP_EXIT_ACQ,
             )
             .ringbuf_handler("cgroup_info", handle_cgroup_info);
     }
@@ -695,6 +790,15 @@ impl SkelExt for ModSkel<'_> {
             "cgroup_user" => &self.maps.cgroup_user,
             "cgroup_system" => &self.maps.cgroup_system,
             "cgroup_exited" => &self.maps.cgroup_exited,
+            "cgroup_exec" => &self.maps.cgroup_exec,
+            "cgroup_exit_zero" => &self.maps.cgroup_exit_zero,
+            "cgroup_exit_nonzero" => &self.maps.cgroup_exit_nonzero,
+            "cgroup_exit_sigkill" => &self.maps.cgroup_exit_sigkill,
+            "cgroup_exit_sigsegv" => &self.maps.cgroup_exit_sigsegv,
+            "cgroup_exit_sigbus" => &self.maps.cgroup_exit_sigbus,
+            "cgroup_exit_sigabrt" => &self.maps.cgroup_exit_sigabrt,
+            "cgroup_exit_signal_other" => &self.maps.cgroup_exit_signal_other,
+            "lifecycle" => &self.maps.lifecycle,
             "cpu_usage" => &self.maps.cpu_usage,
             "softirq" => &self.maps.softirq,
             "softirq_time" => &self.maps.softirq_time,

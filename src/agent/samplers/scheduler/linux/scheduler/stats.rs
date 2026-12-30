@@ -259,3 +259,24 @@ pub static CPU_MIGRATIONS_TO: CounterGroup = CounterGroup::new(MAX_CPUS);
     metadata = { acq_group = "scheduler_cgroup_migrations" }
 )]
 pub static CGROUP_CPU_MIGRATIONS: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+/*
+ * task creation
+ */
+
+/// Brackets the `task_create` cpu_counters refresh. In neither part: the
+/// program that counts it, on `sched_wakeup_new`, is loaded with either.
+pub static TASK_CREATE_ACQ: AcquisitionGroup = AcquisitionGroup::new(
+    crate::agent::samplers::bpf_sampler_name("scheduler"),
+    "scheduler_task_create",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static TASK_CREATE_ACQ_REG: &'static AcquisitionGroup = &TASK_CREATE_ACQ;
+
+#[metric(
+    name = "task_create",
+    description = "The number of tasks created (fork, vfork and clone), threads and processes together, user and kernel, counted on the CPU that created them",
+    metadata = { unit = "tasks", acq_group = "scheduler_task_create" }
+)]
+pub static TASK_CREATE: CounterGroup = CounterGroup::new(MAX_CPUS);

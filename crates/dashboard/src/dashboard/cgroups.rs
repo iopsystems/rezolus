@@ -159,6 +159,46 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
 
     plot(
         group,
+        Plot::counter("Execs", format!("{prefix}-process-exec"), Unit::Rate),
+        rate("cgroup_process_exec"),
+    );
+
+    plot(
+        group,
+        Plot::counter(
+            "Process Exits",
+            format!("{prefix}-process-exit"),
+            Unit::Rate,
+        )
+        .with_description(
+            "Processes that ended in the cgroup, counted once per process when its last \
+             thread exits.",
+        ),
+        rate("cgroup_process_exit"),
+    );
+
+    plot(
+        group,
+        Plot::counter(
+            "Process Exits Not Zero",
+            format!("{prefix}-process-exit-failed"),
+            Unit::Rate,
+        )
+        .with_description(
+            "Processes that ended with a nonzero exit status or were killed by a signal. \
+             The Scheduler page breaks the host's exits down by cause.",
+        ),
+        if individual {
+            format!(
+                "sum by (name) (irate(cgroup_process_exit{{cause!=\"exit_zero\",{filter}}}[5m]))"
+            )
+        } else {
+            format!("sum(irate(cgroup_process_exit{{cause!=\"exit_zero\",{filter}}}[5m]))")
+        },
+    );
+
+    plot(
+        group,
         Plot::counter(
             "CPU Throttled Time",
             format!("{prefix}-cpu-throttled-time"),
@@ -445,4 +485,26 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     view.group(individual);
 
     view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metriken_query::MemoryStore;
+
+    #[test]
+    fn process_lifecycle_is_plotted_on_both_sides() {
+        let view = generate(&MemoryStore::builder().build(), vec![]);
+        let json = serde_json::to_string(&view).unwrap().replace("\\\"", "\"");
+        for filter in [
+            "name!~\"__SELECTED_CGROUPS__\"",
+            "name=~\"__SELECTED_CGROUPS__\"",
+        ] {
+            assert!(json.contains(&format!("irate(cgroup_process_exec{{{filter}}}[5m])")));
+            assert!(json.contains(&format!("irate(cgroup_process_exit{{{filter}}}[5m])")));
+            assert!(json.contains(&format!(
+                "irate(cgroup_process_exit{{cause!=\"exit_zero\",{filter}}}[5m])"
+            )));
+        }
+    }
 }

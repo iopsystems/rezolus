@@ -124,6 +124,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   has the archive open (a viewer, a recording); while it runs, the viewer
   cannot open the file.
 
+- **Process lifecycle counters on Linux, from probes the samplers already
+  attach.** `cpu_usage` counts successful execs as `process_exec` and ended
+  processes as `process_exit{cause}`, once per process at its last thread's
+  exit, with `cause` one of `exit_zero`, `exit_nonzero`, `sigkill`,
+  `sigsegv`, `sigbus`, `sigabrt` or `signal_other`; both per CPU, and per
+  cgroup as `cgroup_process_exec` and `cgroup_process_exit` unless
+  `cgroup_attribution = false`. `scheduler` counts new tasks, threads and
+  processes together, as `task_create`. With `cpu_usage` disabled the exec
+  and exit counts are absent. Before kernel 6.16 a process whose threads exit
+  at the same moment can be counted twice (see `docs/metrics.md`). The
+  Scheduler section plots the three, and the Cgroups section plots Execs,
+  Process Exits and Process Exits Not Zero.
+
 - **`memory_cgroup` reads each cgroup's limits and memory events.**
   `cgroup_memory_max` and `cgroup_memory_high` are `memory.max` and
   `memory.high` in bytes, -1 when the file says `max`.

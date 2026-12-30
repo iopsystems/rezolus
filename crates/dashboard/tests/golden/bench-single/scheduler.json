@@ -323,6 +323,64 @@
           ]
         },
         {
+          "name": "Process Lifecycle",
+          "description": "New tasks (threads and processes together), successful execs, and processes that ended, by how they ended. A process's exit is counted once, when its last thread exits; a signal is named for SIGKILL, SIGSEGV, SIGBUS and SIGABRT. Execs and exits come from the cpu_usage sampler, new tasks from this one.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Tasks Created",
+                "id": "task-create",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(task_create[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Execs",
+                "id": "process-exec",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(process_exec[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Process Exits",
+                "id": "process-exit",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (cause) (irate(process_exit[5m]))",
+              "width": "full"
+            }
+          ]
+        },
+        {
           "name": "Discarded Timing Samples",
           "description": "Scheduler timing samples discarded because their two timestamps arrived out of order across CPUs. While this is above zero, the Runqueue Latency, Running, Off CPU and Uninterruptible distributions, the Runqueue Wait plots and the Uninterruptible Sleep Tasks plot, and the per-cgroup Runqueue Wait, Off-CPU Time and Uninterruptible Tasks plots leave those samples out.",
           "plots": [
