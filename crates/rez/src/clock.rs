@@ -103,9 +103,18 @@ impl ClockOffsets {
 
 /// The clock observations of a recording made of `sources` (its reader's
 /// [`ArchiveReader::sources`](metriken_storage::reader::ArchiveReader::sources)),
-/// read from `archive`'s catalog: every `clock_offsets` row of each source,
-/// and each row still in the source's `wal` table, oldest first, one per
-/// timestamp.
+/// read from `archive`, oldest first, one per timestamp:
+///
+/// - every `clock_offsets` row of each source;
+/// - each row still in the source's `wal` table, which no seal has observed
+///   yet;
+/// - for each stream whose newest segment ends after the source's newest
+///   `clock_offsets` row, that segment's row of largest offset and its last
+///   row, from its `:wall_offset` column. A seal writes the batch's
+///   observation in the same transaction, so such a segment is one sealed
+///   without one: the live tail a copy (`recording snapshot`, a hindsight
+///   snapshot, Save as Report) encodes on the way across. Only those
+///   segments are decoded, and only those two columns.
 ///
 /// A source is found by its catalog position, and skipped when the source at
 /// that position carries a different uuid than the reader read.
@@ -121,12 +130,30 @@ pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u6
             continue;
         }
         let ts = |t: i64| u64::try_from(t).ok();
-        for (t, offset) in archive.read_clock_offsets(source.id).map_err(err)? {
+        let observed = archive.read_clock_offsets(source.id).map_err(err)?;
+        let newest = observed.iter().map(|(t, _)| *t).max();
+        for (t, offset) in observed {
             if let Some(t) = ts(t) {
                 out.entry(t).or_insert(offset);
             }
         }
         for stream in archive.all_streams(source.id).map_err(err)? {
+            let segments = archive.read_segment_meta(source.id, &stream).map_err(err)?;
+            if let Some((seq, meta)) = segments.last() {
+                if newest.is_none_or(|n| meta.last_ts > n) {
+                    let bytes = archive
+                        .read_segment_bytes(source.id, &stream, *seq)
+                        .map_err(err)?;
+                    for (t, offset) in bytes
+                        .map(segment_extremes)
+                        .transpose()?
+                        .into_iter()
+                        .flatten()
+                    {
+                        out.entry(t).or_insert(offset);
+                    }
+                }
+            }
             for row in archive.live_wal(source.id, &stream).map_err(err)? {
                 if let Some(t) = ts(row.ts) {
                     out.entry(t).or_insert(row.wall_offset);
@@ -135,6 +162,59 @@ pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u6
         }
     }
     Ok(out.into_iter().collect())
+}
+
+/// A segment's row of largest `wall_offset` magnitude and its last row, as
+/// `(ts, offset)`; nothing for a segment without the `:wall_offset` column
+/// (one written before it existed).
+fn segment_extremes(bytes: Vec<u8>) -> Result<Vec<(u64, i64)>, String> {
+    use arrow::array::{Array, Int64Array, UInt64Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::arrow::ProjectionMask;
+    let err = |e: &dyn std::fmt::Display| e.to_string();
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes)).map_err(|e| err(&e))?;
+    let schema = builder.parquet_schema();
+    let wanted = [metriken_storage::table::WALL_OFFSET_COLUMN, "timestamp"];
+    let indices: Vec<usize> = (0..schema.num_columns())
+        .filter(|&i| wanted.contains(&schema.column(i).name()))
+        .collect();
+    if indices.len() != wanted.len() {
+        return Ok(Vec::new());
+    }
+    let mask = ProjectionMask::leaves(schema, indices);
+    let reader = builder.with_projection(mask).build().map_err(|e| err(&e))?;
+    let mut largest: Option<(u64, i64)> = None;
+    let mut last: Option<(u64, i64)> = None;
+    for batch in reader {
+        let batch = batch.map_err(|e| err(&e))?;
+        let column = |name: &str| batch.column_by_name(name).cloned();
+        let (Some(ts), Some(offsets)) = (
+            column("timestamp"),
+            column(metriken_storage::table::WALL_OFFSET_COLUMN),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let (Some(ts), Some(offsets)) = (
+            ts.as_any().downcast_ref::<UInt64Array>(),
+            offsets.as_any().downcast_ref::<Int64Array>(),
+        ) else {
+            return Ok(Vec::new());
+        };
+        for i in 0..ts.len() {
+            if ts.is_null(i) || offsets.is_null(i) {
+                continue;
+            }
+            let row = (ts.value(i), offsets.value(i));
+            if largest.is_none_or(|(_, o)| row.1.unsigned_abs() > o.unsigned_abs()) {
+                largest = Some(row);
+            }
+            if last.is_none_or(|(t, _)| row.0 >= t) {
+                last = Some(row);
+            }
+        }
+    }
+    Ok(largest.into_iter().chain(last).collect())
 }
 
 /// [`ClockOffsets`] of the recording made of `sources` in `archive`; `None`
