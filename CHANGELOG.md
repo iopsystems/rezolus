@@ -474,8 +474,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `histogram_quantiles([0.9, 0.99], ...)`), whose series are summed. On any
   series it must differ from them by more than rounding. Where detection
   flags a smoothed sample whose own raw sample does not pass, the raw sample
-  in its smoothing window that deviates most is listed in its place if that
-  one passes, so a spike is listed at its own timestamp. Quantiles of
+  that deviates most among those in its smoothing window that pass is listed
+  in its place. Its printed `Value` is still the smoothed one. A smaller
+  spike in the same window can go unlisted, and on other series the samples
+  beside a spike can still be listed instead of it. Quantiles of
   histograms scraped from Prometheus can still be over-reported. The sweep
   prints counts by kind. `extract-features` records are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0

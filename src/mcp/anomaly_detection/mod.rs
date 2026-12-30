@@ -108,9 +108,9 @@ impl AnomalySeverity {
         //   a point only when that distance is more than rounding and, on a
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths
         //   (`stands_out`), so no point scores 0. When its own raw sample
-        //   does not stand out, the raw sample in its smoothing window that
-        //   deviates most is listed instead if that one does, once however
-        //   many smoothed outliers name it.
+        //   does not stand out, the one that deviates most among the raw
+        //   samples in its smoothing window that do is listed instead, once
+        //   however many smoothed outliers name it.
         // - Combined: max(point, shift), or the point score alone within M of
         //   a TrendChange, whose step the shift score would repeat.
         match score {
@@ -2828,10 +2828,23 @@ mod tests {
         window: usize,
         outliers: &[usize],
     ) -> Vec<Anomaly> {
+        identify_smoothed_with(raw, resolution, window, outliers, outliers, &[])
+    }
+
+    /// `identify_smoothed` with cliffs at `cliffs` only and CUSUM change
+    /// points at `change_points`.
+    fn identify_smoothed_with(
+        raw: &[f64],
+        resolution: &[Option<f64>],
+        window: usize,
+        outliers: &[usize],
+        cliffs: &[usize],
+        change_points: &[usize],
+    ) -> Vec<Anomaly> {
         let mut result = analyze_samples(raw.to_vec());
         result.mad_analysis.outliers = outliers.to_vec();
         let cusum = &mut result.cusum_analysis;
-        cusum.cliffs = outliers
+        cusum.cliffs = cliffs
             .iter()
             .map(|&index| CliffPoint {
                 index,
@@ -2840,7 +2853,7 @@ mod tests {
             })
             .collect();
         cusum.trend_changes.clear();
-        cusum.change_points.clear();
+        cusum.change_points = change_points.to_vec();
         cusum.positive_shifts.clear();
         cusum.negative_shifts.clear();
         cusum.gradual_changes.clear();
@@ -2890,6 +2903,44 @@ mod tests {
     }
 
     #[test]
+    fn a_relocated_listing_keeps_the_smoothed_value_and_the_best_confidence() {
+        // As above, with a cliff at 149 only: 149 is held with confidence
+        // 0.95 and 148 with 0.7. The spike at 150 is listed with the higher,
+        // at its smoothed value, and is Combined only at a CUSUM change
+        // point. Confidences are merged in hash order, so each case runs
+        // several times.
+        let mut raw = vec![1000.0; 300];
+        raw[150] = 2000.0;
+        raw[147] = 1500.0;
+        let resolution = vec![Some(80.0); 300];
+        let smoothed = moving_average(&raw, 5)[150];
+        assert_ne!(smoothed, raw[150]);
+        for (change_points, combined) in [(&[][..], false), (&[150][..], true)] {
+            for _ in 0..16 {
+                let anomalies = identify_smoothed_with(
+                    &raw,
+                    &resolution,
+                    5,
+                    &[148, 149],
+                    &[149],
+                    change_points,
+                );
+                let points = point_outliers_of(&anomalies);
+                assert_eq!(points.len(), 1, "{anomalies:?}");
+                let point = points[0];
+                assert_eq!(point.index, 150, "{anomalies:?}");
+                assert_eq!(
+                    matches!(point.anomaly_type, AnomalyType::Combined),
+                    combined,
+                    "{anomalies:?}"
+                );
+                assert_eq!(point.value, smoothed, "{anomalies:?}");
+                assert_eq!(point.confidence, 0.95, "{anomalies:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_bucket_hop_seen_through_its_smoothed_neighbours_is_not_listed() {
         // As above, but the sample is one bucket up: it does not stand out,
         // so nothing is listed in its neighbours' place.
@@ -2932,6 +2983,40 @@ mod tests {
             point_outliers_of(&anomalies).iter().any(|a| a.index == 150),
             "{anomalies:?}"
         );
+    }
+
+    #[test]
+    fn a_smoothed_series_lists_its_raw_spike_end_to_end() {
+        // A p99 whose spike at 7 is not a MAD outlier of the smoothed series
+        // but lifts samples 9 to 14, which are.
+        let ends = [
+            720895_u32, 1048575, 983039, 983039, 983039, 1179647, 1179647, 3145727, 1179647,
+            1048575, 1048575, 1179647, 1048575, 1179647, 917503, 1179647, 3145727, 983039, 983039,
+            1179647, 1048575, 1048575, 1179647, 1179647, 1048575, 1048575, 983039, 1179647,
+            1048575, 983039, 1179647, 2883583, 917503, 1179647, 1179647, 1310719,
+        ];
+        let (values, resolution): (Vec<f64>, Vec<Option<f64>>) = ends
+            .iter()
+            .map(|&end| {
+                let width = 2_f64.powf(f64::from(end).log2().floor() - 3.0);
+                (f64::from(end), Some(width - 1.0))
+            })
+            .unzip();
+        let result = analyze_with_resolution(values, resolution);
+        assert!(result.smoothed_values.is_some());
+        let points = point_outliers(&result);
+        assert_eq!(points.len(), 1, "{:?}", result.anomalies);
+        assert_eq!(points[0].index, 7, "{:?}", result.anomalies);
+    }
+
+    #[test]
+    fn the_quantization_floor_is_three_bucket_widths() {
+        let mut raw = vec![1000.0; 100];
+        let resolution = vec![Some(80.0); 100];
+        raw[50] = 1239.0;
+        assert!(!stands_out(&raw, &resolution, 50, None));
+        raw[50] = 1240.0;
+        assert!(stands_out(&raw, &resolution, 50, None));
     }
 
     #[test]

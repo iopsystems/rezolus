@@ -41,8 +41,10 @@
 /// is ordered by severity score, highest first.
 /// v9: a listed PointOutlier or Combined anomaly differs from its neighbours
 /// by more than rounding and, on a histogram quantile of one series, by at
-/// least 3 bucket widths; one flagged on the smoothed series is listed at the
-/// raw sample in its smoothing window that deviates most.
+/// least 3 bucket widths; one flagged on the smoothed series whose own raw
+/// sample does not pass is listed at the raw sample that deviates most among
+/// those in its smoothing window that pass. `value` stays the smoothed value
+/// there, so `magnitude` can be below the detection threshold.
 pub const RECORD_SCHEMA_VERSION: u32 = 9;
 
 use serde::{Deserialize, Serialize};
