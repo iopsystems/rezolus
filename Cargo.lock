@@ -3686,6 +3686,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
+ "chrono",
  "dashboard",
  "dendro",
  "histogram",
