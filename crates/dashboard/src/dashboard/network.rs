@@ -122,7 +122,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         if drops || retransmits {
             let health = errors.subgroup("Drops & Retransmits");
             health.describe(
-                "Packets dropped at the network layer and TCP-level retransmissions — key health signals.",
+                "Packets dropped at the network layer and TCP-level retransmissions — key health signals. \
+                 On Linux, both count every network namespace on the host.",
             );
             if drops {
                 health.plot_promql(
@@ -684,7 +685,10 @@ const TCP_MIB: &[(&str, &str, &[MibChart])] = &[
         "Retransmission & Loss Recovery",
         "Retransmission timeouts stall a connection for at least the minimum RTO (200 ms by \
          default); tail loss probes and fast recovery repair loss without waiting for one. \
-         D-SACKs received are retransmissions the peer did not need.",
+         D-SACKs received are retransmissions the peer did not need. On Linux, these count only \
+         the agent's network namespace, while TCP Retransmits under Errors counts every \
+         namespace on the host, so on a host with containers it can be far higher than \
+         Segments Retransmitted.",
         &[
             counter(
                 "RTO Expirations",
@@ -737,7 +741,7 @@ const TCP_MIB: &[(&str, &str, &[MibChart])] = &[
          usually the peer retransmitting data already received; on each one the kernel sends \
          its next ACKs immediately, up to 16. \
          Autocorking holds back small sends while earlier data is still queued in the qdisc \
-         or device.",
+         or device. On Linux, these count only the agent's network namespace.",
         &[
             counter("Delayed ACKs", "tcp-delayed-acks", "tcp_delayed_acks"),
             counter(
@@ -757,7 +761,7 @@ const TCP_MIB: &[(&str, &str, &[MibChart])] = &[
         "Receive Window",
         "A receiver advertises a zero window when the application is not reading fast enough \
          to keep its receive buffer from filling; the sender then stops until the window \
-         reopens.",
+         reopens. On Linux, these count only the agent's network namespace.",
         &[
             counter_by(
                 "Zero Window Transitions",
@@ -782,7 +786,8 @@ const TCP_MIB: &[(&str, &str, &[MibChart])] = &[
         "Receive-side memory work and drops. Pruning and collapsing run when a socket cannot \
          be charged memory for an incoming segment. A prune failure is usually followed by a \
          receive-buffer drop, which discards a segment the peer has to retransmit, so the two \
-         overlap; a prune failure on an empty receive queue queues the segment anyway.",
+         overlap; a prune failure on an empty receive queue queues the segment anyway. On Linux, these count \
+         only the agent's network namespace.",
         &[
             counter("Prune Attempts", "tcp-prune-attempts", "tcp_prune_attempts"),
             counter("Prune Failures", "tcp-prune-failures", "tcp_prune_failures"),

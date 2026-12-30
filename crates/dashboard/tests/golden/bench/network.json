@@ -138,7 +138,7 @@
       "subgroups": [
         {
           "name": "Drops & Retransmits",
-          "description": "Packets dropped at the network layer and TCP-level retransmissions — key health signals.",
+          "description": "Packets dropped at the network layer and TCP-level retransmissions — key health signals. On Linux, both count every network namespace on the host.",
           "plots": [
             {
               "data": [],
