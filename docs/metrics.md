@@ -193,6 +193,7 @@ capabilities the BPF samplers need, as on the host.
 - [Syscall](#syscall)
   - [syscall](#syscall-1)
 - [TCP](#tcp)
+  - [Network namespace scope](#network-namespace-scope)
   - [tcp_connect_latency](#tcp_connect_latency)
   - [tcp_mib](#tcp_mib)
   - [tcp_packet_latency](#tcp_packet_latency)
@@ -1873,6 +1874,15 @@ allowance-exceeded counters that indicate instance-level rate limiting. On
 hosts with no ENA interface the sampler reports as unsupported and produces
 nothing.
 
+On Linux the sampler lists interfaces from `/sys/class/net` and queries each
+by name with an ioctl on a socket the agent opened, so it sees only the
+interfaces in the agent's network namespace. An agent in a container without
+host networking sees the container's interfaces (typically a veth), not the
+host's ENA interfaces, and reports as unsupported unless an ENA interface was
+moved into the container's namespace. The counters are the device's own, so
+they cover all the traffic through an interface it does see, whichever
+namespace sent it.
+
 Every metric is **per interface**: each carries an `id` (the interface's slot)
 and an `interface` label (its name, e.g. `eth0`). A host with several ENIs
 reports each separately — which ENI is being throttled is the question these
@@ -1902,6 +1912,15 @@ AWS Elastic Fabric Adapter (EFA) counters from sysfs. An EFA device is listed
 under `/sys/class/infiniband` (named `rdmap*`) with `efa` as its driver; other
 RDMA drivers are not read. On a host with no EFA device the sampler reports as
 unsupported and produces nothing.
+
+The port counters can be read only through a `/sys` mounted in the host's
+network namespace. In another namespace an EFA device is either listed under
+`/sys/class/infiniband` without `ports/<n>/hw_counters/` (the RDMA subsystem's
+default `shared` network namespace mode, which `rdma system` shows) or not
+listed (`exclusive` mode). An agent in a container without host networking
+therefore reports the sampler as unsupported, unless the host's `/sys` is
+mounted at `/sys` in the container. The counters are the device's own and
+cover all its traffic.
 
 Port counters come from `ports/<n>/hw_counters/` and carry `device` (the
 device name, e.g. `rdmap0s27`) and `port` labels. `id` numbers the ports from
@@ -1985,16 +2004,40 @@ counters with admin commands too.
 
 ### network_interfaces
 
-Produces network interface statistics from /sys/class/net for TX/RX errors.
-These metrics can help monitor network interface health.
+Counts packet drops, device transmits and transmit timeouts with BPF, as four
+host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_carrier_changes` | The number of times the link has changes between the UP and DOWN states | |
-| `network_receive_errors_crc` | The number of packets received which had CRC errors | |
-| `network_receive_dropped` | The number of packets received but not processed. Usually due to lack of resources or unsupported protocol. Does not include hardware interface buffer exhaustion. | |
-| `network_receive_errors_missed` | The number of packets missed due to buffer exhaustion | |
-| `network_transmit_dropped` | The number of packets dropped on the transmit path. Usually due to lack of resources. | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, the `NEIGH_*` reasons, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for the kernels this list holds on | |
+| `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
+| `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
+| `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
+
+`network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
+or later, where the tracepoint carries a drop reason; on an older kernel it
+stays at zero. The program compares the reason with the numbers Linux 5.19 to
+6.1 use. Other kernels number the reasons differently, so there `network_drop`
+misses some of the listed reasons and counts some that are not listed.
+`network_transmit_complete` and `network_transmit_busy` come from the
+`net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
+veth and a bridge to a NIC is counted at each device.
+
+`network_transmit_timeout` comes from a kprobe on the timeout handler of each
+of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
+(`ena_tx_timeout`), `gve` (`gve_tx_timeout`), `mlx4_en`
+(`mlx4_en_tx_timeout`), `mlx5_core` (`mlx5e_tx_timeout`), `e1000e`
+(`e1000_tx_timeout`), `igb` (`igb_tx_timeout`), `ixgbe` (`ixgbe_tx_timeout`),
+`i40e` (`i40e_tx_timeout`), `ice` (`ice_tx_timeout`), `bnxt_en`
+(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches if the
+handler is in the running kernel, built in or in a loaded module, when the
+agent starts. `virtio_net` has one from Linux 5.16. The sampler's status
+reports a missing probe as a problem only when the driver is bound to a
+present device. Timeouts on other drivers are not counted, except those of
+`e1000`, whose handler has the same name as `e1000e`'s.
+
+The tracepoints and kprobes do not filter by network namespace, so every
+counter covers every network namespace on the host.
 
 ### network_traffic
 
@@ -2528,6 +2571,40 @@ calls for these, so they have a class of their own. Agents before
 
 Metrics related to TCP connections and performance.
 
+### Network namespace scope
+
+On Linux, TCP metrics come from two kinds of source, which cover different
+parts of a host whose workloads run in network namespaces of their own (as
+containers often do):
+
+- **The agent's own network namespace only**: every `tcp_mib` metric. They are
+  read from `/proc/net/snmp` and `/proc/net/netstat`, and those files show
+  the counters of the network namespace of the process reading them. An agent
+  in the host's namespace does not count the connections, retransmissions,
+  losses or drops of a container that has its own namespace. An agent in a
+  container counts those of the container's namespace. With host networking
+  (`hostNetwork: true` in Kubernetes) that is the host's namespace; otherwise,
+  in Kubernetes, it is the one that all the pod's containers share. For
+  example, `tcp_established_connections` counts only connections in the
+  agent's namespace, which can be fewer than on the whole host.
+- **Every network namespace on the host**: the BPF samplers
+  `tcp_connect_latency`, `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit`
+  and `tcp_traffic`. Their programs attach to kernel functions and tracepoints
+  that sockets in every network namespace share (`tcp_v4_connect`,
+  `tcp_v6_connect`, `inet_sock_set_state`, `tcp_destroy_sock`, `tcp_probe`,
+  `tcp_rcv_space_adjust`, `tcp_rcv_established`, `tcp_retransmit_skb`,
+  `tcp_sendmsg`, `tcp_cleanup_rbuf`) and do not filter by namespace.
+
+On a host with containers that have their own namespaces, `tcp_retransmit`
+(every namespace) can therefore be far higher than
+`tcp_segments_retransmitted` (the agent's namespace), and `tcp_bytes` includes
+the traffic of connections that `tcp_established_connections` leaves out. The
+two retransmission counters also differ within one namespace; see the end of
+[tcp_mib](#tcp_mib).
+
+macOS has no network namespaces. The TCP samplers that run there (`tcp_mib`,
+`tcp_retransmit` and `tcp_traffic`) cover the whole host.
+
 ### tcp_connect_latency
 
 Measures the time from `connect()` on a TCP socket to the end of its
@@ -2575,6 +2652,9 @@ the first segment received in `SYN_SENT`.
 |--------|-------------|----------|
 | `tcp_connect_latency` | Distribution of the time from `connect()` to the end of the handshake, in nanoseconds | `outcome`: `established`, `refused`, `timeout`, `error`, `aborted` |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_mib
 
 TCP counters the kernel keeps as SNMP MIBs, read from the `TcpExt` section of
@@ -2583,8 +2663,11 @@ These are counted by the kernel at each event site and are exposed only through
 those two files, so this sampler reads procfs rather than attaching probes.
 Each section is printed as a line of column names and a line of values; the
 columns vary by kernel version and are matched by name. A column the running
-kernel does not print leaves its metric absent rather than 0. The counts cover
-the agent's network namespace and include IPv4 and IPv6 together.
+kernel does not print leaves its metric absent rather than 0. The counts include
+IPv4 and IPv6 together.
+
+On Linux, every metric in this table covers only the agent's own network
+namespace; see [Network namespace scope](#network-namespace-scope).
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -2648,6 +2731,9 @@ bottlenecks.
 |--------|-------------|----------|
 | `tcp_packet_latency` | Distribution of latency from a socket becoming readable until a userspace read | |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_receive
 
 Measures jitter and smoothed round trip time for TCP connections. These metrics
@@ -2661,6 +2747,9 @@ network latency conditions that affect all TCP-based communications.
 | `tcp_jitter` | Mean deviation of a TCP connection's round-trip time (mdev), sampled each time an established connection processes received data or ACKs | |
 | `tcp_srtt` | Smoothed round-trip time of a TCP connection, sampled each time an established connection processes received data or ACKs | |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_retransmit
 
 Counts TCP packet retransmissions. High retransmission rates may indicate
@@ -2670,6 +2759,9 @@ performance and efficiency.
 | Metric | Description | Metadata |
 |--------|-------------|----------|
 | `tcp_retransmit` | The number of TCP packets that were re-transmitted | |
+
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 
@@ -2686,6 +2778,9 @@ behavior with network activity.
 | `tcp_bytes` | The number of bytes transferred over TCP | `direction={receive,transmit}` |
 | `tcp_packets` | The number of packets transferred over TCP | `direction={receive,transmit}` |
 | `tcp_size` | Distribution of the size of TCP packets | `direction={receive,transmit}` |
+
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 

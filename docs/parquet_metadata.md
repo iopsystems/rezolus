@@ -339,6 +339,59 @@ target/release/rezolus recording annotate file.parquet --systeminfo sysinfo.json
 
 The value is validated as JSON before being written.
 
+**`storage`** (Linux agents from 6.0.0-alpha.219) lists the host's block
+devices, read from `/sys/class/block` with no ioctl and no capability: what
+`nvme list` shows except namespace usage, and the disks, partitions and mounts `lsblk` shows. One
+entry per whole device (a disk, an NVMe namespace, a device-mapper or md
+device), sorted by name. Loop, RAM disk (`ram*`) and zram devices are left
+out. Hidden devices (`hidden` reads 1: the per-path disks
+`nvme<S>c<C>n<N>` of a native NVMe multipath namespace) are left out too, as
+`lsblk` does, so a dual-path namespace is one entry, its head. Each entry has `name` and, when sysfs gives them:
+
+| Field | From |
+|-------|------|
+| `generic` | `ng<X>n<Y>` for an NVMe namespace (when it exists under `class/nvme-generic`), `sg<N>` for a SCSI disk |
+| `controller` | the `device` link: `nvme0`, `nvme-subsys0`, or a SCSI address `0:0:0:0` |
+| `transport` | NVMe `device/transport` (`pcie`, `tcp`, `rdma`, `fc`); absent on a multipath head |
+| `vendor` | `device/vendor`, on a SCSI device only (one with `device/scsi_level`) |
+| `model` | `device/model` (NVMe, SCSI), `device/name` (MMC) |
+| `serial` | `device/serial` (NVMe, MMC), the disk's `serial` (virtio), or the SCSI unit serial number VPD page `device/vpd_pg80` |
+| `firmware` | `device/firmware_rev` (NVMe), `device/rev` (SCSI), `device/fwrev` (MMC) |
+| `nsid` | the namespace's `nsid` |
+| `size_bytes` | `size` × 512: sysfs counts 512-byte sectors whatever the logical block size, 4K-native devices included |
+| `logical_block_size`, `physical_block_size`, `rotational`, `nr_requests`, `max_sectors_kb` | `queue/` |
+| `scheduler` | the bracketed entry of `queue/scheduler` |
+| `metadata_bytes` | the namespace's `metadata_bytes`, on kernels that expose it |
+| `dm_name` | a device-mapper device's `dm/name` (`vg0-data`, `luks-…`) |
+| `slaves` | the entries of a dm or md device's `slaves/`: the devices it is built on |
+| `partitions` | `name`, `number`, `start_bytes`, `size_bytes`, `mounts`, `mounts_omitted` per partition |
+| `mounts` | `mountpoint`, `fstype` from `/proc/self/mountinfo` (the agent's mount namespace), matched by device number or by mount source |
+| `mounts_omitted` | how many mounts were left out of `mounts` past the cap; absent when none |
+
+Only mounts of a filesystem's root (mountinfo's root field `/`) are listed, so
+a bind mount of a subdirectory is not; on btrfs, whose subvolume mounts have
+another root, every mount is. At most 16 are kept per device or partition,
+`/` first and then by mount point.
+
+The agent reads `storage` last, on a thread of its own, and waits at most one
+second for it: reading sysfs can wait on a stuck device (a virtio disk's
+`serial` sends the device a request with no timeout). When the read takes
+longer (a request that arrives while another request's read is running waits
+for it within the same second), the summary is sent without `storage` and the
+agent logs a warning, so a summary with no `storage` from a Linux agent does
+not by itself mean a host without disks. A thread stuck this way cannot be
+killed, so the agent process may not exit until the device answers.
+
+A field that cannot be read is left out, never zero or an empty string.
+`storage` puts drive serial numbers, mount paths and device-mapper names in
+recordings and in the agent's `/systeminfo` response. Mount paths and
+device-mapper names can contain user, container or volume names, and a
+dm-crypt name can contain the volume's UUID. A
+recording made before `storage` existed, or on macOS (whose summary has no
+`storage` key), has none; the viewer's System Info page and
+`mcp describe-recording` then show no storage. The viewer shows one row per
+device and partition; `describe-recording` prints a `Storage:` block.
+
 ### `descriptions`
 
 JSON map of metric name → help text, read by the viewer. `mcp
@@ -352,6 +405,73 @@ whose series have different descriptions lists each label value with its
 own, `One series per phase. phase=flushing: ...`); for a Prometheus
 endpoint, the scrape's `# HELP` lines, first seen wins, written once a
 scrape brings a metric name not seen before. Not user-editable.
+
+### `sampler_status`
+
+JSON array with one object per sampler of the recorded Rezolus agent, in the
+shape of the `samplers` array of the agent's `/status`: `name`, `state`
+(`active`, `disabled`, `failed` with `error`, `pmu_limited` with `cpus` and
+`of`, `pmu_starved` with `wants` and `free`, `unsupported` with `reason`),
+`health` (`healthy`, `degraded`, `unsupported`, `failed`) where the agent
+reports one, `runtime_degraded` conditions, and `programs`. `programs` keeps
+only the BPF programs whose `verdict` is neither `ok` nor `not_applicable`,
+and is left out when none remain: a healthy program's entry says only that it
+attached, and a `not_applicable` one that it was not expected to (a probe for
+a network driver the host does not have). Estimated from a generated fixture
+with the 43 samplers a Linux build registers, all healthy, and every BPF
+program in their sources (176, 12 of them `not_applicable`; a host loads
+fewer), the array is about 2.7 KB this way, against about 30 KB for
+`/status`'s whole `samplers` array.
+
+**Set at record time** by `record`, `hindsight` and the live viewer, from the
+agent's `/status`, when the recorder connects and again after the agent
+restarts: each restart's recorder-layer entry carries the new process's
+array, and the recording's value is the newest. A restarted agent whose
+`/status` has no `samplers`, or does not parse, gets the key with an empty
+value, which removes it, so the old process's status is not shown as the new
+one's. `record --metadata sampler_status=…` overrides it.
+
+Its limits:
+
+- **It is a snapshot taken at connect.** A sampler that degrades, fails or
+  recovers while the same agent process keeps running is not reflected.
+- A condition the agent finds only by reading its counters, such as a perf
+  event that is never scheduled, can be missing when the recorder connects
+  to an agent that has not sampled yet.
+- After a restart, when the hook gives no usable reply within its attempts
+  (neither `/status` nor `/` answers, or the reply takes longer than the
+  scrape timeout), the recorder writes the restart's entry without it, and
+  the previous process's `sampler_status` still stands. When `/status` fails
+  without hanging (a 503, for example) and `/` answers, the key is cleared
+  and `/status` is not asked again, at a restart or at the first connect.
+
+`mcp describe-recording` prints it as a `Sampler Health` section: every
+sampler that is not active and healthy, with its state and reason, and the
+samplers disabled by configuration on a line of their own, since turning a
+sampler off is not a fault. In a combined read each line names its
+recording, and the recordings without the key are named on a line of their
+own; a recording whose labels another recording also has is named with its
+position in `describe-recording`'s list (the one `recording combine --ab`
+takes), which is not its `__recording__` value when an earlier recording
+holds several sources. `mcp describe-metrics` prints a `Sampler health`
+line under each metric of such a sampler, saying its values may be
+unmeasured or stale, found through the tables that hold the metric (a table
+keyed `<sampler>/<group>`); a metric of a table the agent did not attribute
+to a sampler (`unattributed/...`) is not marked.
+
+A recording without the key (a Prometheus scrape, another producer's stream,
+an agent whose `/status` has no `samplers` or did not answer, or a recording
+made before 6.0.0-alpha.222, except one upgraded from a 5.x combined parquet
+with a single input of that source), or with a value that is not a non-empty
+array of objects, gets no section and no marks: absence says nothing about
+health.
+
+A 5.x recorder wrote the agent's `/samplers` array, every program included,
+under `per_source_metadata.<source>.sampler_status` instead. `recording
+upgrade` of a 5.x combined parquet copies it to the part of that source when
+the source had one input; with several, a 5.x combine had kept one input's
+array for all of them, and it is not copied. A 5.x single-source parquet
+keeps it inside `per_source_metadata`, which nothing reads for health.
 
 ### `selection`
 
@@ -583,9 +703,10 @@ per input.
   is written first, and the others follow in the file's column order.
 - A recording's top-level metadata is its `source`; the keys written under
   `per_source_metadata.<source>` itself (the recorder's `first_sample_ns`,
-  `last_sample_ns`, `role` and `sampler_status`, and `version`, which
-  combine builds before 5.10 wrote there; when several inputs share a
-  source, these are the first input's), then the keys of its entry;
+  `last_sample_ns` and `role`, and `version`, which combine builds before
+  5.10 wrote there; when several inputs share a source, these are the first
+  input's; and the recorder's `sampler_status`, only when one input has
+  that source), then the keys of its entry;
   its source's `descriptions`, else the file's; a top-level
   `service_queries` whose `service_name` is its source; and the file's other
   top-level keys (`sampling_interval_ms`, `events` and the rest).

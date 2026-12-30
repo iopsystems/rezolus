@@ -49,6 +49,8 @@ pub(crate) mod metadata;
 mod report_save;
 mod routes;
 mod state;
+#[cfg(test)]
+mod systeminfo_test;
 mod tui;
 
 use ::dashboard::source_templates::TemplatePreference;

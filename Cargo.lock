@@ -3704,7 +3704,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.219"
+version = "6.0.0-alpha.225"
 dependencies = [
  "allan",
  "anyhow",
@@ -4427,6 +4427,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "walkdir",
 ]
 

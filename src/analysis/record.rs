@@ -39,7 +39,13 @@
 /// v8: anomaly detection holds TrendChange to a noise floor and a robust fit,
 /// scores every kind on the raw series' noise, and `MetricFeatures.anomalies`
 /// is ordered by severity score, highest first.
-pub const RECORD_SCHEMA_VERSION: u32 = 8;
+/// v9: a listed PointOutlier or Combined anomaly differs from its neighbours
+/// by more than rounding and, on a histogram quantile of one series, by at
+/// least 3 bucket widths; one flagged on the smoothed series whose own raw
+/// sample does not pass is listed at the raw sample that deviates most among
+/// those in its smoothing window that pass. `magnitude` is computed from the
+/// smoothed value there, so it can be below the detection threshold.
+pub const RECORD_SCHEMA_VERSION: u32 = 9;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -480,7 +486,7 @@ mod tests {
     fn record_wire_shape_is_pinned() {
         let v = serde_json::to_value(sample_record()).unwrap();
         let expected = serde_json::json!({
-            "schema_version": 8,
+            "schema_version": 9,
             "context": {
                 "source": "rezolus",
                 "agent_version": "1.2.3",
