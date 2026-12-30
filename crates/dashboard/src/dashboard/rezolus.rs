@@ -51,7 +51,48 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         "(sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))) / 1000000000".to_string(),
     );
 
+    let clock = rezolus.subgroup("Clock");
+    clock.describe(
+        "Whether the system clock that stamps this recording was synchronized, and the error \
+         bounds the kernel holds for it. The kernel knows only what the time daemon tells it.",
+    );
+    clock.plot_promql_full(
+        Plot::gauge("Clock Synchronized", "clock-synchronized", Unit::Count)
+            .with_description("1 when the kernel says the clock is synchronized (adjtimex did not return TIME_ERROR and STA_UNSYNC is clear). chrony leaves STA_UNSYNC set unless rtcsync is configured, so read 0 together with Maximum Error."),
+        "min(clock_synchronized)".to_string(),
+    );
+    clock.plot_promql(
+        Plot::gauge("Clock Maximum Error", "clock-maximum-error", Unit::Time)
+            .with_description("The kernel's maximum error: the time daemon's bound plus 500 us for each second since it last wrote one. 16 s is the kernel's ceiling and means the error is unknown, as on a host with no time daemon."),
+        "max(clock_maximum_error) / 1000000000".to_string(),
+    );
+    clock.plot_promql(
+        Plot::gauge("Clock Estimated Error", "clock-estimated-error", Unit::Time)
+            .with_description("The time daemon's own estimate of the clock's error. The kernel only stores it; 16 s means no daemon has written one."),
+        "max(clock_estimated_error) / 1000000000".to_string(),
+    );
+
     view.group(rezolus);
 
     view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use metriken_query::MemoryStore;
+
+    #[test]
+    fn the_clock_card_plots_every_clock_sync_metric() {
+        let store = MemoryStore::builder().sampling_interval_ms(1000).build();
+        let json = serde_json::to_string(&generate(&store, Vec::new())).unwrap();
+        for query in [
+            "min(clock_synchronized)",
+            "max(clock_maximum_error) / 1000000000",
+            "max(clock_estimated_error) / 1000000000",
+        ] {
+            let quoted = serde_json::to_string(query).unwrap();
+            assert!(json.contains(&quoted), "no plot queries {query}");
+        }
+    }
 }

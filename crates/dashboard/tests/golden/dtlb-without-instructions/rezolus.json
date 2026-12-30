@@ -151,6 +151,67 @@
               "promql_query": "(sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))) / 1000000000"
             }
           ]
+        },
+        {
+          "name": "Clock",
+          "description": "Whether the system clock that stamps this recording was synchronized, and the error bounds the kernel holds for it. The kernel knows only what the time daemon tells it.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Synchronized",
+                "id": "clock-synchronized",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "1 when the kernel says the clock is synchronized (adjtimex did not return TIME_ERROR and STA_UNSYNC is clear). chrony leaves STA_UNSYNC set unless rtcsync is configured, so read 0 together with Maximum Error."
+              },
+              "promql_query": "min(clock_synchronized)",
+              "width": "full"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Maximum Error",
+                "id": "clock-maximum-error",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "The kernel's maximum error: the time daemon's bound plus 500 us for each second since it last wrote one. 16 s is the kernel's ceiling and means the error is unknown, as on a host with no time daemon."
+              },
+              "promql_query": "max(clock_maximum_error) / 1000000000"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Estimated Error",
+                "id": "clock-estimated-error",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "The time daemon's own estimate of the clock's error. The kernel only stores it; 16 s means no daemon has written one."
+              },
+              "promql_query": "max(clock_estimated_error) / 1000000000"
+            }
+          ]
         }
       ]
     }

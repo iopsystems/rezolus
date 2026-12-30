@@ -149,6 +149,8 @@ capabilities the BPF samplers need, as on the host.
   - [Kubernetes pods and containers](#kubernetes-pods-and-containers)
 - [Block I/O](#block-io)
   - [blockio](#blockio)
+- [Clock](#clock)
+  - [clock_sync](#clock_sync)
 - [CPU](#cpu)
   - [cpu_bandwidth](#cpu_bandwidth)
   - [cpu_cores](#cpu_cores)
@@ -248,6 +250,52 @@ the macOS sampler off; `latency` has no effect.
 | `blockio_retries` | Retries the storage driver performed | `op={read,write}` |
 | `blockio_service_time` | Nanoseconds the driver reports spending on IO ("Total Time") | `op={read,write}` |
 | `blockio_driver_errors` | Errors the driver reports, unclassified; `IOBlockStorageDriver.h` does not say whether a request that succeeded on retry is counted | `op={read,write}` |
+
+## Clock
+
+### clock_sync
+
+Linux only. Whether the system clock that stamps a recording was synchronized,
+and the error bounds the kernel holds for it, from one read-only `adjtimex`
+call (`modes = 0`) every `interval` (10 s by default; the gauges keep the last
+reading in between, dated by the group's acquisition window). The call needs
+no privilege. Where a seccomp filter or sandbox refuses it at startup
+(`EPERM`, `EACCES`, `ENOSYS`) the sampler reports itself unsupported and
+records nothing; a later failure keeps the last reading and marks the sampler
+degraded (`adjtimex_failed`) until a call succeeds.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `clock_synchronized` | 1 when `adjtimex` did not return `TIME_ERROR` and `STA_UNSYNC` is clear, else 0 | |
+| `clock_maximum_error` | The kernel's maximum error (`maxerror`) | `unit=nanoseconds` |
+| `clock_estimated_error` | The time daemon's estimated error (`esterror`) | `unit=nanoseconds` |
+
+The kernel returns `TIME_ERROR` whenever `STA_UNSYNC` or `STA_CLOCKERR` is set,
+or a requested PPS discipline has failed (`is_error_status` in
+`kernel/time/ntp.c`). During a leap second it overwrites that result with
+`TIME_OOP` or `TIME_WAIT`, which is why `STA_UNSYNC` is checked as well.
+
+`maxerror` and `esterror` are microseconds in the kernel, whatever `STA_NANO`
+says, and are recorded in nanoseconds. Both are 16 s (`NTP_PHASE_LIMIT`) from
+boot until the time daemon writes them. The kernel adds 500 µs to `maxerror`
+every second; when it passes 16 s the kernel holds it there and sets
+`STA_UNSYNC`. `esterror` is only ever what the daemon last wrote.
+
+What these do not cover:
+
+- The kernel knows only what the time daemon tells it. `maxerror` is the
+  daemon's own bound plus 500 µs for each second since it last wrote one, so
+  it is no better than the daemon's estimate.
+- 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
+  daemon ever ran, the clock can be off by any amount and `maxerror` still
+  reads 16 s.
+- chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
+  (clearing it would let the kernel copy the time to the RTC), while it still
+  writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
+  `clock_maximum_error` is the better guide.
+- The clock's current offset is not recorded. The `offset` field is the phase
+  adjustment the kernel's PLL has yet to apply, not the clock's distance from
+  true time, and a daemon that steers by frequency leaves it at 0.
 
 ## CPU
 

@@ -554,6 +554,7 @@ mod tests {
       ],
       "subsystems_absent": [
         "blockio",
+        "clock_sync",
         "cpu_bandwidth",
         "cpu_branch",
         "cpu_cores",

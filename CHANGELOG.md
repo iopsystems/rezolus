@@ -32,6 +32,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
+  `clock_maximum_error` and `clock_estimated_error`, from one read-only
+  `adjtimex` call every 10 s (`interval`), so a recording says whether the
+  clock that stamped it was synchronized and how far off the kernel thinks it
+  may be. The bounds are only what the time daemon told the kernel: with no
+  daemon the maximum error sits at its 16 s ceiling, which means unknown. On a
+  chrony host without `rtcsync`, `clock_synchronized` reads 0 while the
+  maximum error stays small. A sandbox that refuses the call reports the
+  sampler unsupported. The viewer's Rezolus section has a Clock card.
+
 - The agent's `systeminfo` records the host's block devices as `storage`:
   per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
   model, serial, firmware revision, namespace id, capacity, logical and
