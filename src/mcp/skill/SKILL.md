@@ -28,7 +28,10 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    connected: a counter of such a sampler can read zero because it was never
    measured, so do not read its zeros as idle. Disabled samplers are listed
    apart; that is configuration, not a fault. No section means the recording
-   does not say, not that every sampler was healthy.
+   does not say, not that every sampler was healthy. An archive listed for
+   selection shows none; describe each recording with a selector.
+   `describe_metrics` puts a `Sampler health` line under each metric of such
+   a sampler.
 2. **`describe_metrics`** before any query. Metric names, types and labels
    come from the recording, not from memory. A counter is queried with
    `irate(name[1m])` (the per-step rate; `rate(name[5m])` is the average

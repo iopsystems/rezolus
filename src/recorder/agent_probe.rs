@@ -157,11 +157,13 @@ struct StatusBody {
 
 /// The `samplers` array of `/status` as [`KEY_SAMPLER_STATUS`] stores it:
 /// every sampler, each with its `programs` reduced to those whose `verdict`
-/// is not `ok` (a program with no `verdict`, from an agent that predates it,
-/// is kept when it did not attach), and `programs` left out when none
-/// remain. A healthy program's entry says only that it attached, which the
-/// sampler's state and health already say, and it is most of the array's
-/// size on a Linux host. Read as JSON rather than as
+/// is neither `ok` nor `not_applicable` (a program with no `verdict`, from
+/// an agent that predates it, is kept when it did not attach), and
+/// `programs` left out when none remain. A healthy program's entry says only
+/// that it attached, which the sampler's state and health already say, and a
+/// `not_applicable` one that it was not expected to (a probe for a driver the
+/// host does not have); together they are most of the array's size on a
+/// Linux host. Read as JSON rather than as
 /// [`crate::agent::sampler_status::SamplerStatus`], so a sampler state this
 /// build does not know is kept, not dropped. `None` when `samplers` is not
 /// an array.
@@ -175,7 +177,7 @@ pub(crate) fn reduce_samplers(samplers: serde_json::Value) -> Option<String> {
             continue;
         };
         let keep = |p: &Value| match p.get("verdict") {
-            Some(verdict) => verdict.as_str() != Some("ok"),
+            Some(verdict) => !matches!(verdict.as_str(), Some("ok" | "not_applicable")),
             None => p.get("attached").and_then(Value::as_bool) != Some(true),
         };
         let empty = match sampler.get_mut("programs") {
@@ -235,7 +237,8 @@ impl Probe for RezolusProbe {
     /// metadata `producer_name` (`rezolus`), `producer_component` (`agent`)
     /// and `version`, `systeminfo` and `descriptions` where the agent
     /// served them as JSON objects, and `sampler_status` (reduced by
-    /// [`reduce_samplers`]) where its `/status` carried a `samplers` array. The recorder gives the recording
+    /// [`reduce_samplers`]; empty, which removes the key, when its `/status`
+    /// carried no `samplers` array). The recorder gives the recording
     /// `__producer__` from `producer_name`, so an agent whose handshake
     /// declares no producer identity is still read as the agent's. Nothing
     /// for an endpoint that `/status` or `/` answered without naming an
@@ -271,9 +274,12 @@ impl Probe for RezolusProbe {
         if let Some(version) = version {
             metadata.insert(KEY_VERSION.to_string(), version);
         }
-        if let Some(samplers) = samplers {
-            metadata.insert(KEY_SAMPLER_STATUS.to_string(), samplers);
-        }
+        // Always written, empty when this `/status` gave no `samplers`: the
+        // fold keeps a key a later entry omits, so after a restart a missing
+        // value would leave the dead process's status standing. An empty
+        // value in the recorder layer removes the key from that layer, and a
+        // first connect without `samplers` leaves no key at all.
+        metadata.insert(KEY_SAMPLER_STATUS.to_string(), samplers.unwrap_or_default());
         if let Some(json) = systeminfo.body().filter(|b| is_json_object(b)) {
             if let Some(host) = super::rez::host_from_systeminfo(&json) {
                 labels.insert("host".to_string(), host);
@@ -395,6 +401,116 @@ pub(crate) fn predates_stream(version: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A `/status` `samplers` array in the shape a Linux agent with every
+    /// sampler enabled serves: the BPF samplers with as many programs as
+    /// their `mod.bpf.c` has `SEC(...)` entries, all attached, except
+    /// `network_interfaces`, 12 of whose 14 are driver probes for drivers
+    /// the host does not have (`not_applicable`), and 38 samplers without
+    /// programs. A generated estimate, not a capture from a host.
+    fn every_sampler_healthy() -> serde_json::Value {
+        const BPF: &[(&str, usize)] = &[
+            ("blockio", 4),
+            ("cpu_bandwidth", 28),
+            ("cpu_perf", 2),
+            ("cpu_tlb_flush", 3),
+            ("cpu_usage", 10),
+            ("ext4_alloc", 20),
+            ("ext4_journal", 30),
+            ("ext4_ops", 8),
+            ("memory_pagecache", 6),
+            ("memory_writeback", 8),
+            ("network_interfaces", 14),
+            ("network_traffic", 4),
+            ("scheduler", 6),
+            ("syscall", 4),
+            ("tcp_connect_latency", 7),
+            ("tcp_packet_latency", 6),
+            ("tcp_receive", 2),
+            ("tcp_retransmit", 1),
+            ("tcp_traffic", 4),
+            ("xfs_log", 9),
+        ];
+        let mut samplers: Vec<serde_json::Value> = BPF
+            .iter()
+            .map(|&(name, programs)| {
+                let programs: Vec<serde_json::Value> = (0..programs)
+                    .map(|i| {
+                        let absent = name == "network_interfaces" && i >= 2;
+                        let mut p = serde_json::json!({
+                            "name": format!("{name}_tracepoint_program_{i}"),
+                            "attached": !absent,
+                            "intent": {"type": "required"},
+                            "label": format!("{name} probe {i}"),
+                            "expected": !absent,
+                            "verdict": if absent { "not_applicable" } else { "ok" },
+                        });
+                        if absent {
+                            p["intent"] =
+                                serde_json::json!({"type": "driver", "driver": "mlx5_core"});
+                        }
+                        p
+                    })
+                    .collect();
+                serde_json::json!({
+                    "name": name, "state": "active", "health": "healthy", "programs": programs,
+                })
+            })
+            .collect();
+        for i in 0..38 {
+            samplers.push(serde_json::json!({
+                "name": format!("counter_sampler_{i}"), "state": "active", "health": "healthy",
+            }));
+        }
+        serde_json::Value::Array(samplers)
+    }
+
+    /// `reduce_samplers` drops the programs that are `ok` or `not_applicable`,
+    /// and `programs` with them when none remain; keeps a `broken` one and,
+    /// from an agent that predates `verdict`, one that did not attach; and
+    /// keeps every sampler. The sizes it prints are the estimates the docs
+    /// quote.
+    #[test]
+    fn reduce_samplers_keeps_only_the_programs_that_did_not_attach_as_expected() {
+        let full = every_sampler_healthy();
+        let full_len = full.to_string().len();
+        let reduced = reduce_samplers(full).unwrap();
+        eprintln!(
+            "samplers: {full_len} bytes whole, {} bytes reduced",
+            reduced.len()
+        );
+        let samplers: Vec<serde_json::Value> = serde_json::from_str(&reduced).unwrap();
+        assert_eq!(samplers.len(), 58);
+        assert!(
+            samplers.iter().all(|s| s.get("programs").is_none()),
+            "{reduced}"
+        );
+
+        let reduced = reduce_samplers(serde_json::json!([
+            {"name": "blockio", "state": "active", "health": "degraded", "programs": [
+                {"name": "a", "attached": false, "verdict": "broken", "error": "EPERM"},
+                {"name": "b", "attached": true, "verdict": "ok"},
+                {"name": "c", "attached": false, "verdict": "not_applicable"},
+            ]},
+            {"name": "old", "state": "active", "programs": [
+                {"name": "d", "attached": false, "error": "EPERM"},
+                {"name": "e", "attached": true},
+            ]},
+        ]))
+        .unwrap();
+        let samplers: Vec<serde_json::Value> = serde_json::from_str(&reduced).unwrap();
+        let names = |i: usize| -> Vec<&str> {
+            samplers[i]["programs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["name"].as_str().unwrap())
+                .collect()
+        };
+        assert_eq!(names(0), ["a"]);
+        assert_eq!(names(1), ["d"]);
+        assert_eq!(reduce_samplers(serde_json::json!({"a": 1})), None);
+    }
 
     #[test]
     fn root_version_parses_the_agent_banner() {
@@ -840,6 +956,29 @@ mod tests {
             .await
             .expect_err("nothing to take");
         assert!(why.contains("did not answer"), "{why}");
+    }
+
+    /// Another service's `/status` that carries a `version` but neither
+    /// `uptime_seconds` nor `ttl_seconds` is not taken for an agent's: the
+    /// endpoint is `Other`, and `enrich` takes nothing from it.
+    #[tokio::test]
+    async fn a_status_without_uptime_and_ttl_is_not_an_agents() {
+        let router = axum::Router::new().fallback(|uri: axum::http::Uri| async move {
+            use axum::response::IntoResponse;
+            match uri.path() {
+                "/status" => {
+                    r#"{"version":"1.2.3","producer_epoch":"x","samplers":[]}"#.into_response()
+                }
+                _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let url: Url = format!("http://{addr}").parse().unwrap();
+        assert!(matches!(identify(&client(), &url).await, Identified::Other));
     }
 
     /// An agent whose `/systeminfo` or `/metrics/descriptions` body is not a

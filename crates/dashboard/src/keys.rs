@@ -42,15 +42,17 @@ pub const KEY_DASHBOARD: &str = "dashboard";
 /// The agent's sampler status: a JSON array with one object per sampler, in
 /// the shape of the `samplers` array of the agent's `/status` (`name`,
 /// `state` and its fields, `health`, `programs`, `runtime_degraded`), with
-/// each sampler's `programs` reduced to those whose `verdict` is not `ok`.
+/// each sampler's `programs` reduced to those whose `verdict` is neither
+/// `ok` nor `not_applicable`.
 ///
 /// `record`, `hindsight` and the live viewer write it from `/status` when
-/// they connect to a Rezolus agent, and again after the agent restarts. It
-/// is a snapshot taken at connect: a sampler that degrades or recovers
-/// later is not reflected. Absent from a recording of anything that is not
-/// a Rezolus agent, from one whose agent's `/status` had no `samplers`, and
-/// from recordings made before it was captured; absence says nothing about
-/// health. A 5.x recorder wrote the agent's `/samplers` under
+/// they connect to a Rezolus agent, and again after the agent restarts (empty,
+/// which removes it, when the restarted agent's `/status` has no
+/// `samplers`). It is a snapshot taken at connect: a sampler that degrades or
+/// recovers later is not reflected. Absent from a recording of anything that
+/// is not a Rezolus agent, from one whose agent's `/status` had no
+/// `samplers`, and from recordings made before it was captured; absence says
+/// nothing about health. A 5.x recorder wrote the agent's `/samplers` under
 /// `per_source_metadata.<source>.sampler_status`
 /// (`parquet_metadata::NESTED_SAMPLER_STATUS`).
 pub const KEY_SAMPLER_STATUS: &str = "sampler_status";

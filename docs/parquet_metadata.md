@@ -414,29 +414,52 @@ shape of the `samplers` array of the agent's `/status`: `name`, `state`
 `of`, `pmu_starved` with `wants` and `free`, `unsupported` with `reason`),
 `health` (`healthy`, `degraded`, `unsupported`, `failed`) where the agent
 reports one, `runtime_degraded` conditions, and `programs`. `programs` keeps
-only the BPF programs whose `verdict` is not `ok`, and is left out when none
-remain: a healthy program's entry says only that it attached. On a Linux host
-with every sampler enabled and healthy the array is about 2 KB this way,
-against about 26 KB for `/status`'s whole `samplers` array.
+only the BPF programs whose `verdict` is neither `ok` nor `not_applicable`,
+and is left out when none remain: a healthy program's entry says only that it
+attached, and a `not_applicable` one that it was not expected to (a probe for
+a network driver the host does not have). Estimated from a generated fixture
+in the shape of a Linux host with every sampler enabled and healthy (58
+samplers, 176 programs, 12 of them `not_applicable`), the array is about
+3.7 KB this way, against about 31 KB for `/status`'s whole `samplers` array.
 
 **Set at record time** by `record`, `hindsight` and the live viewer, from the
 agent's `/status`, when the recorder connects and again after the agent
-restarts (each restart's recorder-layer entry carries the new process's array,
-and the recording's value is the newest). **It is a snapshot taken at
-connect:** a sampler that degrades, fails or recovers while the same agent
-process keeps running is not reflected. Not user-editable.
+restarts: each restart's recorder-layer entry carries the new process's
+array, and the recording's value is the newest. A restarted agent whose
+`/status` has no `samplers`, or does not parse, gets the key with an empty
+value, which removes it, so the old process's status is not shown as the new
+one's. Not user-editable.
+
+Its limits:
+
+- **It is a snapshot taken at connect.** A sampler that degrades, fails or
+  recovers while the same agent process keeps running is not reflected.
+- After a restart, the recorder writes the restart's entry without the hook's
+  reply when `/status` does not answer within its attempts; the previous
+  process's `sampler_status` then still stands.
 
 `mcp describe-recording` prints it as a `Sampler Health` section: every
 sampler that is not active and healthy, with its state and reason, and the
 samplers disabled by configuration on a line of their own, since turning a
-sampler off is not a fault. A recording without the key (a Prometheus scrape,
-another producer's stream, an agent whose `/status` has no `samplers`, or a
-recording made before 6.0.0-alpha.220) gets no section: absence says nothing
-about health. `describe-metrics` does not mark the metrics of an unhealthy
-sampler; the reader has no metric-to-sampler mapping to do it with.
+sampler off is not a fault. In a combined read each line names its
+recording, and the recordings without the key are named on a line of their
+own. `mcp describe-metrics` prints a `Sampler health` line under each metric
+of such a sampler, found through the tables that hold the metric (a table
+keyed `<sampler>/<group>`); a metric of a table the agent did not attribute
+to a sampler (`unattributed/...`) is not marked.
+
+A recording without the key (a Prometheus scrape, another producer's stream,
+an agent whose `/status` has no `samplers`, or a recording made before
+6.0.0-alpha.220, except one upgraded from a 5.x combined parquet with a single
+input of that source) gets no section and no marks: absence says nothing
+about health.
 
 A 5.x recorder wrote the agent's `/samplers` array, every program included,
-under `per_source_metadata.<source>.sampler_status` instead.
+under `per_source_metadata.<source>.sampler_status` instead. `recording
+upgrade` of a 5.x combined parquet copies it to the part of that source when
+the source had one input; with several, a 5.x combine had kept one input's
+array for all of them, and it is not copied. A 5.x single-source parquet
+keeps it inside `per_source_metadata`, which nothing reads for health.
 
 ### `selection`
 

@@ -82,7 +82,7 @@
         "name": "analyze_correlation"
       },
       {
-        "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects",
+        "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects, and, when the recording carries the agent's sampler status, a line under each metric of a sampler that was not active and healthy when the recorder connected",
         "inputSchema": {
           "properties": {
             "parquet_file": {

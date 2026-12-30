@@ -100,6 +100,9 @@ struct CachedReader {
     /// `Opened::errata`: the known errata of the recording, or of each joined
     /// recording.
     errata: Vec<crate::mcp::RecordingErrata>,
+    /// `Opened::health`: the sampler health of the recording, or of each
+    /// joined recording that carries it.
+    health: Vec<crate::mcp::sampler_health::RecordingHealth>,
 }
 
 /// The six read tools, as the server has always listed them.
@@ -153,7 +156,7 @@ fn read_tools() -> Vec<Value> {
         },
         {
             "name": "describe_metrics",
-            "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects",
+            "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects, and, when the recording carries the agent's sampler status, a line under each metric of a sampler that was not active and healthy when the recorder connected",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1035,6 +1038,7 @@ impl Server {
         let provenance = opened.provenance();
         let combined = !opened.combined.is_empty();
         let errata = opened.errata;
+        let health = opened.health;
         let reader = opened.reader;
         let identity = opened.labels.clone();
 
@@ -1056,6 +1060,7 @@ impl Server {
             provenance,
             combined,
             errata,
+            health,
         };
         cache.insert(key, entry.clone());
 
@@ -1108,6 +1113,7 @@ impl Server {
         Ok(format_metrics_description(
             resolved.source.as_ref(),
             &resolved.errata,
+            &resolved.health,
             resolved.combined,
         ))
     }

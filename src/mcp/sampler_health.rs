@@ -22,16 +22,53 @@ pub(crate) struct RecordingHealth {
     pub notable: Vec<String>,
     /// The samplers disabled by configuration. Not a fault.
     pub disabled: Vec<String>,
+    /// Each sampler of [`Self::notable`] by name, with its short reason
+    /// (`state`, and its health where that differs).
+    pub unhealthy: BTreeMap<String, String>,
+    /// The metrics of the recording held by a table of a sampler in
+    /// [`Self::unhealthy`], each with the sampler's name and short reason.
+    /// Filled by [`health_of`]; a metric in a table the agent did not
+    /// attribute to a sampler (`unattributed/...`) is not in it.
+    pub marks: BTreeMap<String, String>,
 }
 
 /// The health of the recording `reader` reads, from its `sampler_status`
-/// metadata. `None` when it has none, or when it is not a JSON array.
+/// metadata, with [`RecordingHealth::marks`] from the tables that hold each
+/// of its metrics. `None` when it has no `sampler_status`, or when that is
+/// not a JSON array.
 pub(crate) fn health_of(
     labels: &BTreeMap<String, String>,
-    reader: &dyn metriken_query::MetricsSource,
+    reader: &crate::rez_reader::RezReader,
 ) -> Option<RecordingHealth> {
+    use metriken_query::MetricsSource;
     let json = reader.metadata_get(crate::parquet_metadata::KEY_SAMPLER_STATUS)?;
-    parse(labels, &json)
+    let mut health = parse(labels, &json)?;
+    if health.unhealthy.is_empty() {
+        return Some(health);
+    }
+    let names: std::collections::BTreeSet<String> = reader
+        .counter_names()
+        .into_iter()
+        .chain(reader.gauge_names())
+        .chain(reader.histogram_names())
+        .chain(reader.gauge_histogram_names())
+        .collect();
+    for name in names {
+        let owners = reader.owners_of(std::slice::from_ref(&name));
+        let mut reasons: Vec<String> = owners
+            .iter()
+            .filter_map(|t| {
+                let sampler = t.sampler();
+                let reason = health.unhealthy.get(sampler)?;
+                Some(format!("{sampler} {reason}"))
+            })
+            .collect();
+        reasons.dedup();
+        if !reasons.is_empty() {
+            health.marks.insert(name, reasons.join("; "));
+        }
+    }
+    Some(health)
 }
 
 /// [`health_of`] over the key's value.
@@ -44,6 +81,8 @@ pub(crate) fn parse(labels: &BTreeMap<String, String>, json: &str) -> Option<Rec
         total: samplers.len(),
         notable: Vec::new(),
         disabled: Vec::new(),
+        unhealthy: BTreeMap::new(),
+        marks: BTreeMap::new(),
     };
     for sampler in &samplers {
         let Some(sampler) = sampler.as_object() else {
@@ -52,24 +91,35 @@ pub(crate) fn parse(labels: &BTreeMap<String, String>, json: &str) -> Option<Rec
         let name = str_of(sampler, "name").unwrap_or("<unnamed>");
         let state = str_of(sampler, "state").unwrap_or("unknown");
         if state == "disabled" {
-            health.disabled.push(name.to_string());
+            health.disabled.push(printable(name));
             continue;
         }
-        if let Some(line) = notable(name, state, sampler) {
-            health.notable.push(line);
+        if let Some((head, line)) = notable(name, state, sampler) {
+            health.notable.push(printable(&line));
+            health.unhealthy.insert(name.to_string(), printable(&head));
         }
     }
     Some(health)
+}
+
+/// `text` with every control character (a newline, an escape) replaced by a
+/// space, so a sampler's `error` or `reason`, which is the agent's text,
+/// cannot start a line of its own that reads as another sampler's.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn str_of<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(Value::as_str)
 }
 
-/// The line for a sampler that is not plainly healthy and active, or `None`
-/// for one that is: state `active`, health absent or `healthy`, and no
-/// runtime condition.
-fn notable(name: &str, state: &str, sampler: &Map<String, Value>) -> Option<String> {
+/// The short reason (`state`, and the health where it differs) and the line
+/// for a sampler that is not plainly healthy and active, or `None` for one
+/// that is: state `active`, health absent or `healthy`, and no runtime
+/// condition.
+fn notable(name: &str, state: &str, sampler: &Map<String, Value>) -> Option<(String, String)> {
     let health = str_of(sampler, "health");
     let runtime: Vec<String> = sampler
         .get("runtime_degraded")
@@ -159,13 +209,18 @@ fn notable(name: &str, state: &str, sampler: &Map<String, Value>) -> Option<Stri
     } else {
         reasons.join("; ")
     };
-    Some(format!("{name}: {head}: {reasons}"))
+    let line = format!("{name}: {head}: {reasons}");
+    Some((head, line))
 }
 
 /// `describe-recording`'s sampler health section, or an empty string when no
-/// recording has `sampler_status`. With more than one recording, each entry
-/// names its recording.
-pub(crate) fn format_health(health: &[RecordingHealth], combined: bool) -> String {
+/// recording has `sampler_status`. `combined` is every recording of a
+/// combined view: each entry then names its recording, and the recordings
+/// without `sampler_status` are named on a line of their own.
+pub(crate) fn format_health(
+    health: &[RecordingHealth],
+    combined: Option<&[BTreeMap<String, String>]>,
+) -> String {
     if health.is_empty() {
         return String::new();
     }
@@ -175,7 +230,7 @@ pub(crate) fn format_health(health: &[RecordingHealth], combined: bool) -> Strin
          restart; a sampler that changed state at another time is not reflected.\n",
     );
     for rec in health {
-        let prefix = if combined {
+        let prefix = if combined.is_some() {
             format!("[{}] ", super::render_labels(&rec.labels))
         } else {
             String::new()
@@ -195,6 +250,18 @@ pub(crate) fn format_health(health: &[RecordingHealth], combined: bool) -> Strin
                 "- {prefix}all {running} enabled samplers were active and healthy\n"
             ));
         }
+    }
+    let silent: Vec<String> = combined
+        .unwrap_or_default()
+        .iter()
+        .filter(|l| !health.iter().any(|h| h.labels == **l))
+        .map(|l| format!("[{}]", super::render_labels(l)))
+        .collect();
+    if !silent.is_empty() {
+        out.push_str(&format!(
+            "- no sampler status in these recordings, so nothing is said of their health: {}\n",
+            silent.join(", ")
+        ));
     }
     out.truncate(out.trim_end().len());
     out
@@ -261,7 +328,7 @@ mod tests {
             r#"[{"name":"a","state":"active"},{"name":"b","state":"disabled"}]"#,
         )
         .unwrap();
-        let text = format_health(&[health], false);
+        let text = format_health(&[health], None);
         assert!(
             text.contains("all 1 enabled samplers were active and healthy"),
             "{text}"
@@ -272,6 +339,6 @@ mod tests {
         );
         assert_eq!(parse(&BTreeMap::new(), r#"{"a":1}"#), None);
         assert_eq!(parse(&BTreeMap::new(), "not json"), None);
-        assert_eq!(format_health(&[], false), "");
+        assert_eq!(format_health(&[], None), "");
     }
 }

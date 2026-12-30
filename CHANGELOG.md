@@ -55,17 +55,25 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
   sampler status into each agent recording's metadata, under the new key
   `sampler_status`: every sampler's state and health from `/status`, with only
-  the BPF programs that did not attach as expected, read when the recorder
-  connects and again after the agent restarts. `rezolus mcp
+  the BPF programs that did not attach as expected (neither `ok` nor
+  `not_applicable`), read when the recorder connects and again after the agent
+  restarts. A restarted agent whose `/status` has no `samplers` clears the old
+  process's status rather than leaving it standing. `rezolus mcp
   describe-recording` and the MCP `describe_recording` tool print a Sampler
   Health section listing each sampler that was failed, degraded, PMU-limited
   or unsupported, with the reason, and the samplers disabled by configuration
-  apart, so a counter that reads zero because it was never measured can be
-  told from a real zero. It is a snapshot taken at connect: a sampler that
-  degrades later in the same agent process is not shown. A recording without
-  the key (older ones, Prometheus scrapes) gets no section. An agent whose
-  `/status` has no `samplers` array is now identified by `/status` too, rather
-  than by its `/` banner, and recorded without the key.
+  apart; in a combined read, each line names its recording, and the recordings
+  without a status are named. `rezolus mcp describe-metrics` and the
+  `describe_metrics` tool put a `Sampler health` line under each metric of
+  such a sampler. A counter that reads zero because it was never measured can
+  so be told from a real zero. It is a snapshot taken at connect: a sampler
+  that degrades later in the same agent process is not shown. A recording
+  without the key (older ones, Prometheus scrapes) gets no section and no
+  marks. An agent whose `/status` has no `samplers` array is now identified by
+  `/status` too, rather than by its `/` banner, and recorded without the key.
+  `recording upgrade` of a 5.x combined parquet keeps a source's sampler
+  status only when that source had one input, since 5.x combine kept one
+  input's status for all of them.
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide

@@ -3327,3 +3327,57 @@ fn an_agent_whose_status_has_no_samplers_or_does_not_parse_is_recorded() {
         );
     }
 }
+
+/// A restarted agent whose `/status` has no `samplers`, or does not parse,
+/// leaves no `sampler_status`: the dead process's status is not shown as
+/// the new one's. The recorder layer's restart entry carries the key empty,
+/// which removes it from the layer.
+#[test]
+fn a_restart_without_a_sampler_status_clears_the_old_one() {
+    let no_samplers: &'static str = concat!(
+        r#"{"version":"6.0.1","producer_epoch":"fake-epoch-2","#,
+        r#""uptime_seconds":1,"ttl_seconds":1}"#
+    );
+    for (name, after) in [("no-samplers", no_samplers), ("garbage", "{not json")] {
+        let agent = spawn_fixture(
+            Streams::Restarts(5),
+            Some(BEFORE_RESTART.1),
+            Names::Metriken,
+            Fixture {
+                status: Some((MIXED_SAMPLERS, after)),
+                ..Fixture::default()
+            },
+        );
+        let dir = tempfile::tempdir().expect("failed to create a temp dir");
+        let output = dir.path().join(format!("{name}.dendro"));
+        let stderr = record_for(agent, &output, "3s");
+        assert!(
+            stderr.contains("now records the agent restart"),
+            "{name}: the restart is written into the metadata:\n{stderr}"
+        );
+        let metadata = only_source_metadata(&output);
+        let layers = metriken_storage::layers::Layers::read(&metadata)
+            .expect("the layers parse")
+            .expect("the recording has identity layers");
+        let entries: Vec<Option<&str>> = layers
+            .recorder
+            .entries
+            .iter()
+            .filter(|e| !e.metadata.is_empty())
+            .map(|e| e.metadata.get("sampler_status").map(String::as_str))
+            .collect();
+        assert_eq!(entries.len(), 2, "{name}: {entries:?}");
+        assert!(
+            entries[0].is_some_and(|s| s.contains("syscall")),
+            "{name}: the opening entry has the first status: {entries:?}"
+        );
+        assert_eq!(entries[1], Some(""), "{name}: {entries:?}");
+        assert!(
+            !metadata.contains_key("sampler_status"),
+            "{name}: {metadata:?}"
+        );
+        let text = describe_recording(&output);
+        assert!(!text.contains("Sampler Health"), "{name}:\n{text}");
+        assert!(!text.contains("syscall"), "{name}:\n{text}");
+    }
+}

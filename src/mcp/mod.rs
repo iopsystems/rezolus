@@ -15,7 +15,7 @@ pub mod correlation;
 mod describe_metrics;
 mod install;
 mod link;
-mod sampler_health;
+pub(crate) mod sampler_health;
 mod server;
 mod window;
 
@@ -928,7 +928,7 @@ pub(crate) fn describe_recording_output(
             syntax,
             Some("Run any tool with one of the selectors above to read that recording alone."),
         ) + &format_errata(&opened.errata, true)
-            + &sampler_health::format_health(&opened.health, true)),
+            + &sampler_health::format_health(&opened.health, Some(&opened.combined))),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
             // would otherwise print arm 0's metadata as though the file held
@@ -956,7 +956,7 @@ pub(crate) fn describe_recording_output(
             Ok(
                 format_recording_info(file.to_str().unwrap_or("<unknown>"), opened.reader.as_ref())
                     + &format_errata(&opened.errata, false)
-                    + &sampler_health::format_health(&opened.health, false),
+                    + &sampler_health::format_health(&opened.health, None),
             )
         }
         // With no selector, a multi-recording archive is LISTED rather than
@@ -1052,6 +1052,7 @@ fn run_describe_metrics(file: PathBuf, selector: &RecordingSelector) {
     let output = describe_metrics::format_metrics_description(
         opened.reader.as_ref(),
         &opened.errata,
+        &opened.health,
         !opened.combined.is_empty(),
     );
     println!("{output}");
@@ -2213,6 +2214,9 @@ pub fn command() -> Command {
 
 #[cfg(test)]
 mod errata_test;
+
+#[cfg(test)]
+mod sampler_health_test;
 
 #[cfg(test)]
 pub(crate) mod tests {
