@@ -201,6 +201,26 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 </div>
 </div>
 
+<!-- Recorder in its own cgroup -->
+<div id="record-own-cgroup">
+<h3 class="text-base font-bold mb-3">Running the recorder in its own cgroup</h3>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3"><code>rezolus record</code> runs in the cgroup of whatever started it. Started from a shell or a script that shares a cgroup with the agent or the workload, its CPU and memory are counted there, and the Cgroups page cannot tell the recorder's cost from theirs. On a host with systemd, start it as a transient scope unit with <code>systemd-run --scope</code>, which gives it a cgroup of its own:</p>
+<div class="bg-slate-900 text-slate-300 rounded-xl overflow-hidden mb-3">
+<div class="p-5 font-mono text-base leading-8">
+<div class="text-slate-500 text-sm"># Record 15m in a cgroup of its own</div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">$</span><code class="text-green-400">sudo systemd-run --scope --unit=rezolus-record.scope \</code></div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">&nbsp;</span><code class="text-green-400">    --property=CPUWeight=100 --property=MemoryAccounting=yes \</code></div>
+<div class="flex gap-4"><span class="text-slate-600 select-none">&nbsp;</span><code class="text-green-400">    rezolus record --url http://localhost:4241 --interval 100ms --duration 15m -o run.dendro</code></div>
+</div>
+</div>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">The command runs in the foreground in your working directory. A relative <code>-o</code> is written there, owned by root because of <code>sudo</code>. Ctrl-c stops and finalizes the recording as usual.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">The scope is placed in <code>system.slice</code>, so its cgroup is <code>/system.slice/rezolus-record.scope</code>. That is its <code>name</code> on the agent's per-cgroup metrics and on the Cgroups page. The packaged agent's is <code>/system.slice/rezolus.service</code>.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3"><code>CPUWeight=100</code> enables the CPU controller for the scope; 100 is the kernel's default weight. <code>cgroup_cpu_usage</code> and the other BPF <code>cgroup_*</code> series count a task under the nearest cgroup that has that controller, so without it the recorder can be counted under <code>/system.slice</code>. systemd also enables the controller for the other units in <code>system.slice</code>, and the scheduler then divides CPU time between those units by weight.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3"><code>MemoryAccounting=yes</code> enables the memory controller for the scope. The <code>cgroup_memory_*</code> series come from the <code>memory_cgroup</code> sampler, which is off by default (enable it in the agent's config), reads every 60&nbsp;s unless its <code>interval</code> is set, and supports cgroup v2 only.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">Give concurrent recordings different unit names (<code>--unit=rezolus-record-web-01.scope</code>). A unit that failed stays loaded under its name: if <code>systemd-run</code> refuses the name and no recording is using it, clear it with <code>sudo systemctl reset-failed rezolus-record.scope</code>.</p>
+<p class="text-lg text-slate-500 dark:text-slate-400 mb-3">Record for a <code>--duration</code> (or until ctrl-c) rather than wrapping a command with <code>-- &lt;command&gt;</code>: the wrapped command is the recorder's child, so it runs in the same scope and its cost is counted with the recorder's.</p>
+</div>
+
 <!-- A/B compare -->
 <div>
 <h3 class="text-base font-bold mb-3">A/B comparison</h3>
