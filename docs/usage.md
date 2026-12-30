@@ -146,21 +146,35 @@ theirs. On a host with systemd, start it as a transient scope unit with
 
 ```bash
 sudo systemd-run --scope --unit=rezolus-record.scope \
-  --property=MemoryAccounting=yes \
+  --property=CPUWeight=100 --property=MemoryAccounting=yes \
   rezolus record --url http://localhost:4241 --interval 100ms --duration 15m -o run.dendro
 ```
 
-The command runs in the foreground with your environment and working
-directory, so a relative `-o` is written where you ran it (owned by root,
-because of `sudo`), and ctrl-c stops and finalizes the recording as usual. The
-scope is placed in `system.slice`, so its cgroup is
-`/system.slice/rezolus-record.scope`, and that is the `name` the agent's
-per-cgroup metrics (`cgroup_cpu_usage`, `cgroup_memory_usage`, ...) carry for
-the recorder, on the Cgroups page beside `/system.slice/rezolus.service`, the
-packaged agent's. `MemoryAccounting=yes` makes sure the scope gets memory
-accounting, which `cgroup_memory_*` reads; CPU usage is measured per cgroup
-either way. The unit name must be free: give concurrent recordings different
-names (`--unit=rezolus-record-web-01.scope`).
+The command runs in the foreground in your working directory. A relative `-o`
+is written there, owned by root because of `sudo`. Ctrl-c stops and finalizes
+the recording as usual.
+
+The scope is placed in `system.slice`, so its cgroup is
+`/system.slice/rezolus-record.scope`. That is its `name` on the agent's
+per-cgroup metrics and on the Cgroups page. The packaged agent's is
+`/system.slice/rezolus.service`.
+
+`CPUWeight=100` enables the CPU controller for the scope; 100 is the kernel's
+default weight. `cgroup_cpu_usage` and the other BPF `cgroup_*` series count a
+task under the nearest cgroup that has that controller, so without it the
+recorder can be counted under `/system.slice`. systemd also enables the
+controller for the other units in `system.slice`, and the scheduler then
+divides CPU time between those units by weight.
+
+`MemoryAccounting=yes` enables the memory controller for the scope. The
+`cgroup_memory_*` series come from the `memory_cgroup` sampler, which is off
+by default (enable it in the agent's config), reads every 60 s unless its
+`interval` is set, and supports cgroup v2 only.
+
+Give concurrent recordings different unit names
+(`--unit=rezolus-record-web-01.scope`). A unit that failed stays loaded under
+its name: if `systemd-run` refuses the name and no recording is using it,
+clear it with `sudo systemctl reset-failed rezolus-record.scope`.
 
 Record for a `--duration` (or until ctrl-c) rather than wrapping a command
 with `-- <command>`: the wrapped command is the recorder's child, so it runs in
