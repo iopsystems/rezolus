@@ -43,8 +43,8 @@
 /// by more than rounding and, on a histogram quantile of one series, by at
 /// least 3 bucket widths; one flagged on the smoothed series whose own raw
 /// sample does not pass is listed at the raw sample that deviates most among
-/// those in its smoothing window that pass. `value` stays the smoothed value
-/// there, so `magnitude` can be below the detection threshold.
+/// those in its smoothing window that pass. `magnitude` is computed from the
+/// smoothed value there, so it can be below the detection threshold.
 pub const RECORD_SCHEMA_VERSION: u32 = 9;
 
 use serde::{Deserialize, Serialize};

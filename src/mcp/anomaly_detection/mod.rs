@@ -108,9 +108,10 @@ impl AnomalySeverity {
         //   a point only when that distance is more than rounding and, on a
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths
         //   (`stands_out`), so no point scores 0. When its own raw sample
-        //   does not stand out, the one that deviates most among the raw
-        //   samples in its smoothing window that do is listed instead, once
-        //   however many smoothed outliers name it.
+        //   does not stand out, the raw samples in its smoothing window that
+        //   do are compared, and the one that deviates most is listed
+        //   instead. It is listed once, however many smoothed outliers name
+        //   it.
         // - Combined: max(point, shift), or the point score alone within M of
         //   a TrendChange, whose step the shift score would repeat.
         match score {

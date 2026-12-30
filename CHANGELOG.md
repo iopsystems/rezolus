@@ -475,11 +475,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   series it must differ from them by more than rounding. Where detection
   flags a smoothed sample whose own raw sample does not pass, the raw sample
   that deviates most among those in its smoothing window that pass is listed
-  in its place. Its printed `Value` is still the smoothed one. A smaller
-  spike in the same window can go unlisted, and on other series the samples
-  beside a spike can still be listed instead of it. Quantiles of
-  histograms scraped from Prometheus can still be over-reported. The sweep
-  prints counts by kind. `extract-features` records are schema 9. (#1743)
+  in its place. Its printed `Value` is still the smoothed one. Another spike
+  in the same window, even one as high, can go unlisted. On series without
+  the bucket floor, the samples beside a spike can still be listed instead
+  of it. Quantiles of histograms scraped from Prometheus can still be
+  over-reported. The sweep prints counts by kind. `extract-features` records
+  are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
