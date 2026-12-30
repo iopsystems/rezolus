@@ -4,9 +4,13 @@ use metriken_storage::{is_internal_label, is_storage_key};
 /// Format metrics description for display
 /// `errata` are the known errata of the recording, or of each joined recording
 /// when `combined`; each is printed under the metrics it covers.
+/// `health` is the sampler health of the recording, or of each joined
+/// recording, from its `sampler_status`; a metric of a sampler that was not
+/// active and healthy gets a line saying so.
 pub fn format_metrics_description(
     data: &dyn MetricsSource,
     errata: &[super::RecordingErrata],
+    health: &[super::sampler_health::RecordingHealth],
     combined: bool,
 ) -> String {
     let mut output = String::new();
@@ -27,6 +31,19 @@ pub fn format_metrics_description(
                 } else {
                     output.push_str(&format!("  Erratum: {}\n", f.describe()));
                 }
+            }
+        }
+        for rec in health {
+            if let Some(mark) = rec.marks.get(name) {
+                let at = if combined {
+                    format!(" [{}]", rec.name)
+                } else {
+                    String::new()
+                };
+                output.push_str(&format!(
+                    "  Sampler health{at}: {mark} when the recorder connected; \
+                     its values may be unmeasured or stale\n"
+                ));
             }
         }
     };
@@ -242,7 +259,7 @@ mod tests {
             metriken_storage::BufferPool::new(8 << 20),
         )
         .unwrap();
-        let text = super::format_metrics_description(&readers[0].1, &[], false);
+        let text = super::format_metrics_description(&readers[0].1, &[], &[], false);
         assert!(text.contains("GAUGE HISTOGRAMS"), "{text}");
         assert!(text.contains("• depth"), "{text}");
         assert!(text.contains("Gauge histograms: 1"), "{text}");
