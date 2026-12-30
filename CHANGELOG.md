@@ -466,6 +466,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   those of containers that have their own. Each description now says so, and
   `docs/metrics.md` lists which TCP samplers cover every namespace. The values
   are unchanged. (#1742)
+- **The Network page says which TCP charts cover only the agent's network
+  namespace.** On Linux the Retransmission & Loss Recovery, Delayed ACKs &
+  Autocorking, Receive Window and Receive Memory groups count only the
+  agent's network namespace, while Packet Drops and TCP Retransmits count
+  every namespace on the host; each group's description now says so. On a
+  host with containers, TCP Retransmits can be far higher than Segments
+  Retransmitted.
+- **`docs/metrics.md` describes the `network_interfaces` metrics the agent
+  produces.** It listed `network_carrier_changes`,
+  `network_receive_errors_crc` and three other metrics from
+  `/sys/class/net` that no sampler produces; it now lists `network_drop`,
+  `network_transmit_busy`, `network_transmit_complete` and
+  `network_transmit_timeout`, with the tracepoints and kprobes they come
+  from. `network_ethtool`'s section now says it sees only the interfaces in
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
