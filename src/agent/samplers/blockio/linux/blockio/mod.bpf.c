@@ -44,13 +44,14 @@ const volatile __u8 latency = 0;
 #define OP_BUCKETS 4
 
 // Error-class buckets, indexed in the order the userspace metric vec uses.
-//   0 io          — BLK_STS_IOERR, BLK_STS_MEDIUM
-//   1 timeout     — BLK_STS_TIMEOUT
-//   2 nospc       — BLK_STS_NOSPC
-//   3 target      — BLK_STS_TARGET, BLK_STS_NEXUS (6; renamed
-//                   BLK_STS_RESV_CONFLICT in v6.5)
-//   4 protection  — BLK_STS_PROTECTION
-//   5 unsupported — BLK_STS_NOTSUPP
+// Each class lists the statuses (v5.16 and later) and, after the slash, the
+// errnos (v5.8 to v5.15) that land in it. See classify_error().
+//   0 io          — BLK_STS_IOERR, BLK_STS_MEDIUM / -EIO, -ENODATA
+//   1 timeout     — BLK_STS_TIMEOUT / -ETIMEDOUT
+//   2 nospc       — BLK_STS_NOSPC / -ENOSPC
+//   3 target      — BLK_STS_TARGET, BLK_STS_NEXUS / -EREMOTEIO, -EBADE
+//   4 protection  — BLK_STS_PROTECTION / -EILSEQ
+//   5 unsupported — BLK_STS_NOTSUPP / -EOPNOTSUPP
 //   6 other       — everything else: BLK_STS_TRANSPORT, BLK_STS_RESOURCE,
 //                   BLK_STS_AGAIN, the zone and offline statuses,
 //                   BLK_STS_DURATION_LIMIT, BLK_STS_INVAL (v6.11+), ...
@@ -62,23 +63,48 @@ const volatile __u8 latency = 0;
 #define ERR_BANK_WIDTH 32
 #define REQ_BANK_WIDTH 8
 
-// blk_status_t values, from include/linux/blk_types.h. They are #defines, so
-// CO-RE cannot relocate them: only values that mean the same status on every
-// supported kernel belong here. 0 through 10 are unchanged from v5.8 to v7.4;
-// 11 and up have been renumbered or reused (19 is BLK_STS_INVAL from v6.11),
-// so none of them is classified and all fall to "other".
+// What the tracepoint's `error` argument holds depends on the kernel. From
+// v5.16 it is the request's blk_status_t (include/linux/blk_types.h), a small
+// non-negative number. From v5.8 to v5.15 it is blk_status_to_errno() of it,
+// a negative errno, or 0 for BLK_STS_OK. The two ranges do not overlap, so
+// both are classified in one switch.
+//
+// The statuses are #defines, so CO-RE cannot relocate them: only values that
+// mean the same status on every supported kernel belong here. 0 to 10 keep
+// their value from v5.8 to v7.4, and so do 11 to 13. 14 to 17 changed meaning
+// in v6.10, when BLK_STS_ZONE_RESOURCE (14) was removed, 18 was
+// BLK_STS_DURATION_LIMIT only from v6.5 to v6.9, and 19 was unused before
+// v6.11, when it became BLK_STS_INVAL. None of 11 and up is classified; all
+// fall to "other".
 #define BLK_STS_OK 0
 #define BLK_STS_NOTSUPP 1
 #define BLK_STS_TIMEOUT 2
 #define BLK_STS_NOSPC 3
 #define BLK_STS_TARGET 5
-// Status 6 (-EBADE) is BLK_STS_NEXUS, "critical nexus", through v6.4: NVMe
-// returned it for a reservation conflict and SCSI for DID_NEXUS_FAILURE. v6.5
-// renamed it BLK_STS_RESV_CONFLICT, "reservation conflict", same value.
+// BLK_STS_NEXUS, "critical nexus", through v6.4; renamed
+// BLK_STS_RESV_CONFLICT, "reservation conflict", in v6.5.
 #define BLK_STS_NEXUS 6
 #define BLK_STS_MEDIUM 7
 #define BLK_STS_PROTECTION 8
 #define BLK_STS_IOERR 10
+
+// The errnos blk_status_to_errno() returns for the statuses above, from the
+// blk_errors table in block/blk-core.c (the same for these entries from v5.8
+// to v5.15), with the values of include/uapi/asm-generic/errno*.h, which
+// x86_64 and arm64 use. Every status in that table has its own errno, so on
+// those kernels the classes are the same as from v5.16, except for
+// BLK_STS_ZONE_RESOURCE (14), which has no entry: it is past the end of the
+// table on v5.8 and v5.9, where blk_status_to_errno() returns -EIO for it
+// ("io"), and inside it from v5.10, where it becomes 0 (not an error). It is a
+// dispatch return that requeues the request, not a completion status.
+#define ERRNO_EIO (-5)          // BLK_STS_IOERR
+#define ERRNO_ENOSPC (-28)      // BLK_STS_NOSPC
+#define ERRNO_EBADE (-52)       // BLK_STS_NEXUS
+#define ERRNO_ENODATA (-61)     // BLK_STS_MEDIUM
+#define ERRNO_EILSEQ (-84)      // BLK_STS_PROTECTION
+#define ERRNO_EOPNOTSUPP (-95)  // BLK_STS_NOTSUPP
+#define ERRNO_ETIMEDOUT (-110)  // BLK_STS_TIMEOUT
+#define ERRNO_EREMOTEIO (-121)  // BLK_STS_TARGET
 
 // counters
 // 0 - read ops
@@ -317,22 +343,31 @@ static void __always_inline record_total_latency(u32 op, u64 delta) {
     }
 }
 
-// Map blk_status_t → coarse error-class index.
-static __always_inline int classify_status(int status) {
-    switch (status) {
+// Map the tracepoint's error (a blk_status_t, or a negative errno before
+// v5.16) to a coarse error-class index.
+static __always_inline int classify_error(int error) {
+    switch (error) {
     case BLK_STS_IOERR:
     case BLK_STS_MEDIUM:
+    case ERRNO_EIO:
+    case ERRNO_ENODATA:
         return 0; // io
     case BLK_STS_TIMEOUT:
+    case ERRNO_ETIMEDOUT:
         return 1; // timeout
     case BLK_STS_NOSPC:
+    case ERRNO_ENOSPC:
         return 2; // nospc
     case BLK_STS_TARGET:
-    case BLK_STS_NEXUS: // BLK_STS_RESV_CONFLICT from v6.5
+    case BLK_STS_NEXUS:
+    case ERRNO_EREMOTEIO:
+    case ERRNO_EBADE:
         return 3; // target
     case BLK_STS_PROTECTION:
+    case ERRNO_EILSEQ:
         return 4; // protection
     case BLK_STS_NOTSUPP:
+    case ERRNO_EOPNOTSUPP:
         return 5; // unsupported
     default:
         return 6; // other
@@ -374,7 +409,11 @@ static void __always_inline count_request(u32 op, int error, unsigned int nr_byt
         // Error path: bucket non-OK completions by class. Falls inside
         // the same op-range guard so errors and requests stay in lockstep.
         if (error != BLK_STS_OK) {
-            int cls = classify_status(error);
+            // Keeps the compiler from folding the test above into the
+            // switch in classify_error(), which costs a successful
+            // completion more instructions than the single test does.
+            barrier_var(error);
+            int cls = classify_error(error);
             idx = bpf_get_smp_processor_id() * ERR_BANK_WIDTH + op * ERR_BUCKETS + cls;
             array_incr(&errors, idx);
         }
