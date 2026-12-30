@@ -47,10 +47,13 @@ const volatile __u8 latency = 0;
 //   0 io          — BLK_STS_IOERR, BLK_STS_MEDIUM
 //   1 timeout     — BLK_STS_TIMEOUT
 //   2 nospc       — BLK_STS_NOSPC
-//   3 target      — BLK_STS_TARGET, BLK_STS_NEXUS, BLK_STS_RESV_CONFLICT
+//   3 target      — BLK_STS_TARGET, BLK_STS_NEXUS (6; renamed
+//                   BLK_STS_RESV_CONFLICT in v6.5)
 //   4 protection  — BLK_STS_PROTECTION
 //   5 unsupported — BLK_STS_NOTSUPP
-//   6 other       — everything else
+//   6 other       — everything else: BLK_STS_TRANSPORT, BLK_STS_RESOURCE,
+//                   BLK_STS_AGAIN, the zone and offline statuses,
+//                   BLK_STS_DURATION_LIMIT, BLK_STS_INVAL (v6.11+), ...
 #define ERR_BUCKETS 7
 
 // Per-CPU bank widths must be padded to whole 64-byte cachelines so they
@@ -59,17 +62,23 @@ const volatile __u8 latency = 0;
 #define ERR_BANK_WIDTH 32
 #define REQ_BANK_WIDTH 8
 
-// blk_status_t values. From include/linux/blk_types.h.
+// blk_status_t values, from include/linux/blk_types.h. They are #defines, so
+// CO-RE cannot relocate them: only values that mean the same status on every
+// supported kernel belong here. 0 through 10 are unchanged from v5.8 to v7.4;
+// 11 and up have been renumbered or reused (19 is BLK_STS_INVAL from v6.11),
+// so none of them is classified and all fall to "other".
 #define BLK_STS_OK 0
 #define BLK_STS_NOTSUPP 1
 #define BLK_STS_TIMEOUT 2
 #define BLK_STS_NOSPC 3
 #define BLK_STS_TARGET 5
+// Status 6 (-EBADE) is BLK_STS_NEXUS, "critical nexus", through v6.4: NVMe
+// returned it for a reservation conflict and SCSI for DID_NEXUS_FAILURE. v6.5
+// renamed it BLK_STS_RESV_CONFLICT, "reservation conflict", same value.
 #define BLK_STS_NEXUS 6
 #define BLK_STS_MEDIUM 7
 #define BLK_STS_PROTECTION 8
 #define BLK_STS_IOERR 10
-#define BLK_STS_RESV_CONFLICT 19
 
 // counters
 // 0 - read ops
@@ -319,8 +328,7 @@ static __always_inline int classify_status(int status) {
     case BLK_STS_NOSPC:
         return 2; // nospc
     case BLK_STS_TARGET:
-    case BLK_STS_NEXUS:
-    case BLK_STS_RESV_CONFLICT:
+    case BLK_STS_NEXUS: // BLK_STS_RESV_CONFLICT from v6.5
         return 3; // target
     case BLK_STS_PROTECTION:
         return 4; // protection

@@ -234,6 +234,7 @@ storage system tuning, application optimization, and capacity planning.
 | `blockio_size` | Distribution of blockio operation sizes | `op={read,write,flush,discard}` |
 | `blockio_operations` | The number of completed operations for block devices | `op={read,write,flush,discard}` |
 | `blockio_bytes` | The number of bytes transferred for block devices | `op={read,write,flush,discard}` |
+| `blockio_errors` | Terminal block IO failures, by the request's `blk_status_t`: `io` is `BLK_STS_IOERR` or `BLK_STS_MEDIUM`; `timeout` `BLK_STS_TIMEOUT`; `nospc` `BLK_STS_NOSPC`; `target` `BLK_STS_TARGET` or a reservation conflict (`BLK_STS_NEXUS`, named `BLK_STS_RESV_CONFLICT` from Linux 6.5); `protection` `BLK_STS_PROTECTION`; `unsupported` `BLK_STS_NOTSUPP`; `other` every other status, including `BLK_STS_INVAL` | `op={read,write,flush,discard}`, `error={io,timeout,nospc,target,protection,unsupported,other}` |
 
 On macOS there is no request trace. The sampler reads each
 `IOBlockStorageDriver`'s cumulative statistics from the I/O registry (the

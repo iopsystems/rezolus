@@ -162,14 +162,19 @@ pub static BLOCKIO_FLUSH_BYTES: LazyCounter = LazyCounter::new(Counter::default)
 /*
  * blockio_errors — terminal block IO failures bucketed by op and
  * error class. The error classes correspond to coarse blk_status_t
- * groupings:
- *   io          — generic IO error / medium error
- *   timeout     — block layer per-request timer fired
- *   nospc       — thin-provisioned storage out of physical capacity
- *   target      — target rejected (illegal request, namespace, reservation)
- *   protection  — T10 PI / DIF/DIX or NVMe end-to-end check failed
- *   unsupported — operation not supported by the device
- *   other       — anything else (transport, resource, zone, offline, …)
+ * groupings (the mapping is classify_status in mod.bpf.c):
+ *   io          — BLK_STS_IOERR, BLK_STS_MEDIUM: generic IO / medium error
+ *   timeout     — BLK_STS_TIMEOUT: block layer per-request timer fired
+ *   nospc       — BLK_STS_NOSPC: thin-provisioned storage out of physical
+ *                 capacity
+ *   target      — BLK_STS_TARGET (target rejected the request: illegal
+ *                 request, namespace) and BLK_STS_NEXUS, renamed
+ *                 BLK_STS_RESV_CONFLICT in v6.5 (reservation conflict)
+ *   protection  — BLK_STS_PROTECTION: T10 PI / DIF/DIX or NVMe end-to-end
+ *                 check failed
+ *   unsupported — BLK_STS_NOTSUPP: operation not supported by the device
+ *   other       — anything else (transport, resource, zone, offline,
+ *                 duration limit, BLK_STS_INVAL, …)
  */
 
 // op = read

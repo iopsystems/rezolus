@@ -460,6 +460,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`blockio_errors` counts an invalid request as `error="other"` on Linux
+  6.11 and later.** The `blockio` sampler classified status 19 as a
+  reservation conflict (`error="target"`), but no kernel defines a
+  reservation-conflict status as 19: from 6.11 it is `BLK_STS_INVAL`, an
+  invalid size or alignment, which was counted under `target`. Reservation
+  conflicts are status 6 (`BLK_STS_NEXUS`, renamed `BLK_STS_RESV_CONFLICT` in
+  6.5) and stay under `target` on every kernel. Kernels before 6.11 are
+  unaffected. `docs/metrics.md` now lists `blockio_errors` and the statuses
+  in each class.
 - **The `tcp_mib` metrics say they cover only the agent's network
   namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
   so on Linux they leave out connections in other network namespaces, such as
