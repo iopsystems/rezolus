@@ -61,6 +61,8 @@ const STORAGE = [
     },
     { name: 'sda', vendor: 'ATA', model: 'Example HDD', logical_block_size: 512,
         physical_block_size: 4096, rotational: true },
+    { name: 'dm-0', dm_name: 'vg0-data', slaves: ['nvme0n1p2', 'nvme1n1p2'],
+        mounts: [{ mountpoint: '/', fstype: 'xfs' }], mounts_omitted: 40 },
     // A device the agent could read almost nothing from.
     { name: 'vdb' },
 ];
@@ -75,8 +77,10 @@ test('each device is a row with what nvme list shows, each partition beneath it'
     assert.deepEqual(header.slice(0, 7), ['Device', 'Model', 'Serial', 'Firmware', 'NSID', 'Size', 'LBA']);
 
     const devices = byTag(group, 'tr.sysinfo-storage-device').map(cells);
-    assert.deepEqual(devices.map((r) => r[0]), ['nvme0n1', 'sda', 'vdb']);
-    const [nvme, sda, vdb] = devices;
+    assert.deepEqual(devices.map((r) => r[0]), ['nvme0n1', 'sda', 'dm-0', 'vdb']);
+    const [nvme, sda, dm, vdb] = devices;
+    assert.equal(dm[10], 'dm vg0-data, on nvme0n1p2 nvme1n1p2', 'a dm device names what it is built on');
+    assert.equal(dm.at(-1), '/ (xfs), and 40 more not recorded', 'mounts past the cap are counted');
     assert.deepEqual(nvme.slice(0, 8), [
         'nvme0n1', 'Example NVMe SSD', 'EXAMPLE0001', '1.0.0', '1', '4.00 TB', '4096 B', 'solid state',
     ]);

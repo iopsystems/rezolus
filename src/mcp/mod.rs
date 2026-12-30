@@ -643,21 +643,21 @@ fn storage_block(systeminfo_json: &str) -> Option<String> {
         return None;
     }
 
-    let mounts = |mounts: &[systeminfo::MountSummary]| -> Option<String> {
-        if mounts.is_empty() {
+    let mounts = |mounts: &[systeminfo::MountSummary], omitted: Option<u64>| -> Option<String> {
+        if mounts.is_empty() && omitted.is_none() {
             return None;
         }
-        Some(format!(
-            "mounted {}",
-            mounts
-                .iter()
-                .map(|m| match &m.fstype {
-                    Some(fs) => format!("{} ({fs})", m.mountpoint),
-                    None => m.mountpoint.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
+        let mut list: Vec<String> = mounts
+            .iter()
+            .map(|m| match &m.fstype {
+                Some(fs) => format!("{} ({fs})", m.mountpoint),
+                None => m.mountpoint.clone(),
+            })
+            .collect();
+        if let Some(n) = omitted {
+            list.push(format!("and {n} more not recorded"));
+        }
+        Some(format!("mounted {}", list.join(", ")))
     };
 
     let mut out = String::from("Storage:");
@@ -685,7 +685,9 @@ fn storage_block(systeminfo_json: &str) -> Option<String> {
             d.scheduler.as_ref().map(|s| format!("scheduler {s}")),
             d.nr_requests.map(|n| format!("nr_requests {n}")),
             d.max_sectors_kb.map(|k| format!("max_sectors_kb {k}")),
-            mounts(&d.mounts),
+            d.dm_name.as_ref().map(|n| format!("dm {n}")),
+            (!d.slaves.is_empty()).then(|| format!("on {}", d.slaves.join(" "))),
+            mounts(&d.mounts, d.mounts_omitted),
         ]
         .into_iter()
         .flatten()
@@ -695,10 +697,13 @@ fn storage_block(systeminfo_json: &str) -> Option<String> {
             out.push_str(&format!(": {}", fields.join(", ")));
         }
         for p in &d.partitions {
-            let fields: Vec<String> = [p.size_bytes.map(decimal_bytes), mounts(&p.mounts)]
-                .into_iter()
-                .flatten()
-                .collect();
+            let fields: Vec<String> = [
+                p.size_bytes.map(decimal_bytes),
+                mounts(&p.mounts, p.mounts_omitted),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             out.push_str(&format!("\n    {}", p.name));
             if !fields.is_empty() {
                 out.push_str(&format!(": {}", fields.join(", ")));
@@ -3356,6 +3361,8 @@ pub(crate) mod tests {
                  "rotational":false,"scheduler":"none",
                  "partitions":[{"name":"nvme0n1p1","number":1,"size_bytes":536870912,
                                 "mounts":[{"mountpoint":"/boot/efi","fstype":"vfat"}]}]},
+                {"name":"dm-0","dm_name":"vg0-data","slaves":["nvme0n1p2","nvme1n1p2"],
+                 "mounts":[{"mountpoint":"/","fstype":"xfs"}],"mounts_omitted":40},
                 {"name":"vdb","size_bytes":1073741824}
             ]}"#,
         );
@@ -3371,6 +3378,13 @@ pub(crate) mod tests {
         );
         assert!(
             out.contains("    nvme0n1p1: 536.87 MB, mounted /boot/efi (vfat)"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "  dm-0: dm vg0-data, on nvme0n1p2 nvme1n1p2, \
+                 mounted / (xfs), and 40 more not recorded\n"
+            ),
             "{out}"
         );
         assert!(out.ends_with("  vdb: 1.07 GB"), "{out}");

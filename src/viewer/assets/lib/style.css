@@ -1388,6 +1388,17 @@ main {
     overflow-wrap: normal;
 }
 
+.sysinfo-storage td.sysinfo-label {
+    text-transform: none;
+}
+
+/* A partition can carry up to 16 mount points: let them wrap. */
+.sysinfo-storage td.sysinfo-storage-mounts {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 16rem;
+}
+
 .sysinfo-storage-partition td {
     padding-top: 0.25rem;
     padding-bottom: 0.25rem;

@@ -37,9 +37,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   model, serial, firmware revision, namespace id, capacity, logical and
   physical block size, rotational, I/O scheduler, `nr_requests`,
   `max_sectors_kb`, partitions with their sizes, and mount points, read from
-  sysfs with no extra capability (Linux only). Loop, RAM disk and zram
-  devices are left out, and a field sysfs does not give is left out.
-  Recordings now carry drive serial numbers. The viewer's System Info page
+  sysfs with no extra capability (Linux only); a device-mapper device's name
+  and the devices a dm or md device is built on; at most 16 mounts of a
+  filesystem's root per device or partition, with a count of the rest. Loop,
+  RAM disk and zram devices, and the hidden per-path disks of a native NVMe
+  multipath namespace, are left out, and a field sysfs does not give is left
+  out. Recordings, and the agent's `/systeminfo` endpoint, now include drive
+  serial numbers and mount paths, which can contain user, container or volume
+  names. The viewer's System Info page
   shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
   block; a recording without the field opens as before, with neither.
   (#1293)

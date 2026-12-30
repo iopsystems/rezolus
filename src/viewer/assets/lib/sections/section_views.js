@@ -156,9 +156,12 @@ const decimalBytes = (bytes) => {
     return unit === 0 ? `${bytes} B` : `${value.toFixed(2)} ${units[unit]}`;
 };
 
-const mountText = (mounts) => (Array.isArray(mounts) ? mounts : [])
-    .map((mt) => (mt.fstype ? `${mt.mountpoint} (${mt.fstype})` : mt.mountpoint))
-    .join(', ');
+// The recorded mounts, and how many the agent left out past its cap.
+const mountText = (mounts, omitted) => [
+    ...(Array.isArray(mounts) ? mounts : [])
+        .map((mt) => (mt.fstype ? `${mt.mountpoint} (${mt.fstype})` : mt.mountpoint)),
+    ...(omitted ? [`and ${omitted} more not recorded`] : []),
+].join(', ');
 
 const STORAGE_COLUMNS = [
     'Device', 'Model', 'Serial', 'Firmware', 'NSID', 'Size', 'LBA', 'Media',
@@ -185,8 +188,13 @@ export const renderStorage = (storage) => {
         d.max_sectors_kb != null ? `max ${d.max_sectors_kb} KB` : null,
     ].filter(Boolean).join(', ') || null;
     const media = (d) => (d.rotational == null ? null : (d.rotational ? 'rotational' : 'solid state'));
-    const controller = (d) => [d.controller, d.transport, d.generic]
-        .filter(Boolean).join(', ') || null;
+    // A dm or md device has no controller: name what it is built on.
+    const controller = (d) => [
+        d.controller, d.transport, d.generic,
+        d.dm_name ? `dm ${d.dm_name}` : null,
+        Array.isArray(d.slaves) && d.slaves.length ? `on ${d.slaves.join(' ')}` : null,
+    ].filter(Boolean).join(', ') || null;
+    const mountCell = (v) => m('td.sysinfo-value.sysinfo-storage-mounts', v);
     const model = (d) => [d.vendor, d.model].filter(Boolean).join(' ') || null;
 
     const rows = [];
@@ -203,7 +211,7 @@ export const renderStorage = (storage) => {
             cell(d.scheduler),
             cell(queue(d)),
             cell(controller(d)),
-            cell(mountText(d.mounts)),
+            mountCell(mountText(d.mounts, d.mounts_omitted)),
         ]));
         for (const p of Array.isArray(d.partitions) ? d.partitions : []) {
             rows.push(m('tr.sysinfo-storage-partition', [
@@ -211,7 +219,7 @@ export const renderStorage = (storage) => {
                 ...Array(4).fill(null).map(() => cell(null)),
                 cell(decimalBytes(p.size_bytes)),
                 ...Array(5).fill(null).map(() => cell(null)),
-                cell(mountText(p.mounts)),
+                mountCell(mountText(p.mounts, p.mounts_omitted)),
             ]));
         }
     }
