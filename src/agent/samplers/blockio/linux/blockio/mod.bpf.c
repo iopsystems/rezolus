@@ -96,7 +96,7 @@ const volatile __u8 latency = 0;
 // BLK_STS_ZONE_RESOURCE (14), which has no entry: it is past the end of the
 // table on v5.8 and v5.9, where blk_status_to_errno() returns -EIO for it
 // ("io"), and inside it from v5.10, where it becomes 0 (not an error). It is a
-// dispatch return that requeues the request, not a completion status.
+// status drivers return at dispatch.
 #define ERRNO_EIO (-5)          // BLK_STS_IOERR
 #define ERRNO_ENOSPC (-28)      // BLK_STS_NOSPC
 #define ERRNO_EBADE (-52)       // BLK_STS_NEXUS

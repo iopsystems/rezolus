@@ -543,3 +543,91 @@ pub static BLOCKIO_FLUSH_TOTAL_LATENCY: RwLockCounterHistogram =
 )]
 pub static BLOCKIO_DISCARD_TOTAL_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, 64);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The class each number gets from `classify_error` in mod.bpf.c, and the
+    /// default class, read from its `#define`s and its switch.
+    fn classes() -> (BTreeSet<(i32, u32)>, Option<u32>) {
+        let source = include_str!("mod.bpf.c");
+
+        let mut values = BTreeMap::new();
+        for line in source.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("#define") {
+                continue;
+            }
+            let (Some(name), Some(value)) = (words.next(), words.next()) else {
+                continue;
+            };
+            if name.starts_with("BLK_STS_") || name.starts_with("ERRNO_") {
+                let value = value.trim_matches(|c| c == '(' || c == ')');
+                values.insert(name, value.parse::<i32>().expect("a number"));
+            }
+        }
+
+        let body = source
+            .split_once("int classify_error(int error) {")
+            .expect("mod.bpf.c defines classify_error")
+            .1
+            .split_once("\n}")
+            .expect("classify_error ends")
+            .0;
+
+        let mut classes = BTreeSet::new();
+        let mut default = None;
+        let mut pending = Vec::new();
+        let mut in_default = false;
+        for line in body.lines() {
+            let line = line.split("//").next().unwrap_or_default().trim();
+            if let Some(name) = line.strip_prefix("case ").and_then(|l| l.strip_suffix(':')) {
+                pending.push(values[name]);
+            } else if line == "default:" {
+                in_default = true;
+            } else if let Some(class) = line
+                .strip_prefix("return ")
+                .and_then(|l| l.strip_suffix(';'))
+            {
+                let class = class.parse::<u32>().expect("a class number");
+                classes.extend(pending.drain(..).map(|value| (value, class)));
+                if in_default {
+                    default = Some(class);
+                }
+            }
+        }
+        (classes, default)
+    }
+
+    /// Statuses and errnos are written out as numbers: the defines cannot be
+    /// relocated, so a wrong number compiles and counts under a wrong class.
+    #[test]
+    fn bpf_classifies_each_status_and_errno() {
+        let expected = BTreeSet::from([
+            // io: IOERR, MEDIUM; EIO, ENODATA
+            (10, 0),
+            (7, 0),
+            (-5, 0),
+            (-61, 0),
+            // timeout: TIMEOUT; ETIMEDOUT
+            (2, 1),
+            (-110, 1),
+            // nospc: NOSPC; ENOSPC
+            (3, 2),
+            (-28, 2),
+            // target: TARGET, NEXUS; EREMOTEIO, EBADE
+            (5, 3),
+            (6, 3),
+            (-121, 3),
+            (-52, 3),
+            // protection: PROTECTION; EILSEQ
+            (8, 4),
+            (-84, 4),
+            // unsupported: NOTSUPP; EOPNOTSUPP
+            (1, 5),
+            (-95, 5),
+        ]);
+        assert_eq!(classes(), (expected, Some(6)));
+    }
+}
