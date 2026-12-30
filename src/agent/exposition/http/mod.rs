@@ -408,9 +408,13 @@ async fn status(
 async fn system_info() -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    match systeminfo::summary() {
-        Some(info) => axum::response::Json(info).into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    // `summary()` reads sysfs, and a read can wait on a stuck device: a virtio
+    // disk's `serial` sends the device a request, and `queue/*` attributes
+    // take a queue lock. It must not run on the runtime's one worker thread.
+    match tokio::task::spawn_blocking(systeminfo::summary).await {
+        Ok(Some(info)) => axum::response::Json(info).into_response(),
+        Ok(None) => axum::http::StatusCode::NOT_FOUND.into_response(),
+        Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

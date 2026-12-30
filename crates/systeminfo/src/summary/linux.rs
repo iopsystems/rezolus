@@ -15,6 +15,8 @@ pub fn collect() -> SystemSummary {
     let caches = collect_caches();
     let nics = collect_nics();
     let gpus = collect_gpus();
+    // Last, and under a time limit: a stuck disk must not cost the rest.
+    let storage = crate::storage::collect_limited();
 
     SystemSummary {
         os: "linux".to_string(),
@@ -33,6 +35,7 @@ pub fn collect() -> SystemSummary {
         caches,
         nics,
         gpus,
+        storage,
     }
 }
 

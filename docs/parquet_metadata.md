@@ -339,6 +339,59 @@ target/release/rezolus recording annotate file.parquet --systeminfo sysinfo.json
 
 The value is validated as JSON before being written.
 
+**`storage`** (Linux agents from 6.0.0-alpha.219) lists the host's block
+devices, read from `/sys/class/block` with no ioctl and no capability: what
+`nvme list` shows except namespace usage, and the disks, partitions and mounts `lsblk` shows. One
+entry per whole device (a disk, an NVMe namespace, a device-mapper or md
+device), sorted by name. Loop, RAM disk (`ram*`) and zram devices are left
+out. Hidden devices (`hidden` reads 1: the per-path disks
+`nvme<S>c<C>n<N>` of a native NVMe multipath namespace) are left out too, as
+`lsblk` does, so a dual-path namespace is one entry, its head. Each entry has `name` and, when sysfs gives them:
+
+| Field | From |
+|-------|------|
+| `generic` | `ng<X>n<Y>` for an NVMe namespace (when it exists under `class/nvme-generic`), `sg<N>` for a SCSI disk |
+| `controller` | the `device` link: `nvme0`, `nvme-subsys0`, or a SCSI address `0:0:0:0` |
+| `transport` | NVMe `device/transport` (`pcie`, `tcp`, `rdma`, `fc`); absent on a multipath head |
+| `vendor` | `device/vendor`, on a SCSI device only (one with `device/scsi_level`) |
+| `model` | `device/model` (NVMe, SCSI), `device/name` (MMC) |
+| `serial` | `device/serial` (NVMe, MMC), the disk's `serial` (virtio), or the SCSI unit serial number VPD page `device/vpd_pg80` |
+| `firmware` | `device/firmware_rev` (NVMe), `device/rev` (SCSI), `device/fwrev` (MMC) |
+| `nsid` | the namespace's `nsid` |
+| `size_bytes` | `size` × 512: sysfs counts 512-byte sectors whatever the logical block size, 4K-native devices included |
+| `logical_block_size`, `physical_block_size`, `rotational`, `nr_requests`, `max_sectors_kb` | `queue/` |
+| `scheduler` | the bracketed entry of `queue/scheduler` |
+| `metadata_bytes` | the namespace's `metadata_bytes`, on kernels that expose it |
+| `dm_name` | a device-mapper device's `dm/name` (`vg0-data`, `luks-…`) |
+| `slaves` | the entries of a dm or md device's `slaves/`: the devices it is built on |
+| `partitions` | `name`, `number`, `start_bytes`, `size_bytes`, `mounts`, `mounts_omitted` per partition |
+| `mounts` | `mountpoint`, `fstype` from `/proc/self/mountinfo` (the agent's mount namespace), matched by device number or by mount source |
+| `mounts_omitted` | how many mounts were left out of `mounts` past the cap; absent when none |
+
+Only mounts of a filesystem's root (mountinfo's root field `/`) are listed, so
+a bind mount of a subdirectory is not; on btrfs, whose subvolume mounts have
+another root, every mount is. At most 16 are kept per device or partition,
+`/` first and then by mount point.
+
+The agent reads `storage` last, on a thread of its own, and waits at most one
+second for it: reading sysfs can wait on a stuck device (a virtio disk's
+`serial` sends the device a request with no timeout). When the read takes
+longer (a request that arrives while another request's read is running waits
+for it within the same second), the summary is sent without `storage` and the
+agent logs a warning, so a summary with no `storage` from a Linux agent does
+not by itself mean a host without disks. A thread stuck this way cannot be
+killed, so the agent process may not exit until the device answers.
+
+A field that cannot be read is left out, never zero or an empty string.
+`storage` puts drive serial numbers, mount paths and device-mapper names in
+recordings and in the agent's `/systeminfo` response. Mount paths and
+device-mapper names can contain user, container or volume names, and a
+dm-crypt name can contain the volume's UUID. A
+recording made before `storage` existed, or on macOS (whose summary has no
+`storage` key), has none; the viewer's System Info page and
+`mcp describe-recording` then show no storage. The viewer shows one row per
+device and partition; `describe-recording` prints a `Storage:` block.
+
 ### `descriptions`
 
 JSON map of metric name → help text, read by the viewer. `mcp

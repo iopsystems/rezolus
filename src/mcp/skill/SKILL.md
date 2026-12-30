@@ -16,7 +16,9 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
 ## Workflow
 
 1. **`describe_recording`** first. It says what the file holds: source,
-   agent version, time range, duration, and, for a multi-recording archive,
+   agent version, time range, duration, the block devices the agent
+   recorded (model, serial, firmware, namespace, capacity, LBA size,
+   partitions, mounts), and, for a multi-recording archive,
    the list of recordings with the `recording` selector that picks each.
    A Known Errata section lists metrics that the recording's agent version
    recorded wrongly or without what is needed to read them; do not draw
