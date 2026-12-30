@@ -1996,6 +1996,23 @@ These metrics can help monitor network interface health.
 | `network_receive_dropped` | The number of packets received but not processed. Usually due to lack of resources or unsupported protocol. Does not include hardware interface buffer exhaustion. | |
 | `network_receive_errors_missed` | The number of packets missed due to buffer exhaustion | |
 | `network_transmit_dropped` | The number of packets dropped on the transmit path. Usually due to lack of resources. | |
+| `network_drop` | Packets freed with one of 23 drop reasons, listed below (Linux 5.17 and later, BPF) | |
+
+`network_drop` counts the `skb:kfree_skb` tracepoint when its reason is one of
+these 23 members of the kernel's `enum skb_drop_reason`:
+
+- device errors: `DEV_HDR`, `DEV_READY`, `FULL_RING`
+- resource exhaustion: `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`,
+  `QDISC_DROP`
+- checksum errors: `IP_CSUM`, `TCP_CSUM`, `UDP_CSUM`, `ICMP_CSUM`, `SKB_CSUM`
+- malformed packets: `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`
+- neighbour or route failures: `NEIGH_CREATEFAIL`, `NEIGH_FAILED`,
+  `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES`, `IP_INNOROUTES`
+
+The reasons are matched by name against the running kernel, from Linux 5.17;
+one the kernel does not define is not counted (5.17 and 5.18 lack several, and
+7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with no socket to
+receive it, TCP sequence checks and netfilter or policy drops, are not counted.
 
 ### network_traffic
 

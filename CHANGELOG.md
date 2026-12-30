@@ -460,19 +460,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
-- **`network_drop` counts the drop reasons it names on every kernel.** It
-  compared the `kfree_skb` tracepoint's reason with the numbers in the
-  kernel headers Rezolus is built against, but the kernel inserts new drop
-  reasons in the middle of the list, so the numbers differ between releases.
-  The counts were right on Linux 5.19 to 6.1. On 5.17, 5.18 and 6.2 and later
-  `network_drop` counted ordinary events, such as a packet arriving with no
-  socket to receive it, and missed real drops such as checksum errors and a
-  full CPU backlog. Each reason is now looked up in the running kernel's own
-  list, so on those kernels `network_drop` changes: it is lower where
-  ordinary events were counted and higher where drops were missed. A reason
-  the running kernel does not define is not counted (Linux 7.4 removed
-  `HDR_TRUNC`). The metric's description lists the 23 reasons, and no longer
-  says it counts policy drops, which it never did.
+- **`network_drop` counts the drop reasons it names on every kernel that
+  reports one (Linux 5.17 and later).** It compared the `kfree_skb`
+  tracepoint's reason with the numbers in the kernel headers Rezolus is
+  built against, but the kernel inserts new drop reasons in the middle of
+  the list, so the numbers differ between releases. The counts were right on
+  Linux 5.19 to 6.1. On 5.17, 5.18 and 6.2 and later `network_drop` counted
+  some reasons it does not name and missed some that it does. From 6.2 it
+  counted packets arriving with no socket to receive them, and missed TCP
+  checksum errors and a full CPU backlog. Each reason is now looked up in
+  the running kernel's own list, so on those kernels `network_drop` changes:
+  it is lower where ordinary events were counted and higher where drops were
+  missed. A reason the running kernel does not define is not counted (Linux
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
+  metric's description no longer says it counts policy drops, which it never
+  did.
 - **The `tcp_mib` metrics say they cover only the agent's network
   namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
   so on Linux they leave out connections in other network namespaces, such as

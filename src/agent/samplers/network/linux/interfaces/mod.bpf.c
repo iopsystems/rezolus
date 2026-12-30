@@ -45,18 +45,17 @@ struct {
 // REASON_IS in one.
 //
 // A chain of comparisons rather than a table: a case label must be a
-// compile-time constant, and a table indexed by reason would have to be built
-// at run time from the relocated values, with a bounds check and a map or
-// global load per event and an initialization race to reason about. The chain
-// is straight-line code with nothing for the verifier to track: four
-// instructions per counted reason (load the exists result, test it, load the
-// value, compare).
+// compile-time constant. A bitmap in .rodata, filled by the agent from the
+// kernel's BTF before load, would cost about 16 instructions per event instead
+// of about 100, but needs the enum read in userspace, from btf_path when that
+// is set. The chain costs four instructions per counted reason (load the
+// exists result, test it, load the value, compare).
 #define REASON_IS(reason, value)                                                                   \
     (bpf_core_enum_value_exists(enum skb_drop_reason, value) &&                                    \
      (reason) == bpf_core_enum_value(enum skb_drop_reason, value))
 
 static __always_inline int counted_reason(u32 reason) {
-    // From v6.0 a subsystem's reasons carry the subsystem in the upper bits
+    // From v6.4 a subsystem's reasons carry the subsystem in the upper bits
     // (SKB_DROP_REASON_SUBSYS_MASK, 0xffff0000); every counted reason is a
     // core reason below SKB_DROP_REASON_MAX, so a subsystem reason cannot
     // equal one. Rejecting those up front only saves the comparisons.
@@ -64,7 +63,7 @@ static __always_inline int counted_reason(u32 reason) {
         return 0;
 
     // The reason plain kfree_skb() passes. Not a drop this metric counts;
-    // checked first so the common uncounted reason skips the chain.
+    // checked first so that reason skips the chain.
     if (REASON_IS(reason, SKB_DROP_REASON_NOT_SPECIFIED))
         return 0;
 
