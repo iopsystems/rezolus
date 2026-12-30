@@ -542,9 +542,15 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   in its place. Its printed `Value` is still the smoothed one. Another spike
   in the same window, even one as high, can go unlisted. On series without
   the bucket floor, the samples beside a spike can still be listed instead
-  of it. Quantiles of histograms scraped from Prometheus can still be
-  over-reported. The sweep prints counts by kind. `extract-features` records
-  are schema 9. (#1743)
+  of it. On a quantile of a histogram scraped from Prometheus (recognized by
+  the `_count` and `_sum` counters recorded beside it), the recorder's bucket
+  is about 1% wide around each `le` bound, so the floor counts bounds
+  instead: a sample must be at least 3 bounds from its neighbours. Only the
+  bounds that the histogram's observations reached somewhere in the
+  recording count: a jump is not counted as crossing a bound that no
+  observation reached. A sample that no longer passes can still be part of a
+  LevelShift. The sweep prints counts by kind. `extract-features` records
+  are schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a

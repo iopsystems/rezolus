@@ -106,8 +106,9 @@ impl AnomalySeverity {
         //   Detection still runs on the Allan-smoothed series and its MAD;
         //   only the score is on the raw samples. A MAD outlier is listed as
         //   a point only when that distance is more than rounding and, on a
-        //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths
-        //   (`stands_out`), so no point scores 0. When its own raw sample
+        //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths,
+        //   or on one of a histogram scraped from Prometheus that many `le`
+        //   bounds (`stands_out`), so no point scores 0. When its own raw sample
         //   does not stand out, the raw samples in its smoothing window that
         //   do are compared, and the one that deviates most is listed
         //   instead. It is listed once, however many smoothed outliers name
@@ -603,8 +604,8 @@ fn value_resolution(query: &str, bands: &[Option<(f64, f64)>]) -> Vec<Option<f64
 /// quantile hops across. Only buckets holding a bound are ever occupied, so
 /// the occupied buckets are the bounds the histogram's observations reached
 /// in the recording, and a hop between two adjacent bounds is one rung. A
-/// bound that no observation reached is no rung, so a jump across it counts
-/// one rung fewer than it crosses.
+/// bound that no observation reached is no rung, so a jump counts only the
+/// bounds it crosses that some observation reached.
 fn exposition_ladder(
     data: &dyn MetricsSource,
     query: &str,

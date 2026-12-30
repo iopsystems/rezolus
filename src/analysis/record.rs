@@ -45,7 +45,10 @@
 /// sample does not pass is listed at the raw sample that deviates most among
 /// those in its smoothing window that pass. `magnitude` is computed from the
 /// smoothed value there, so it can be below the detection threshold.
-pub const RECORD_SCHEMA_VERSION: u32 = 9;
+/// v10: on a quantile of a histogram scraped from Prometheus (recorded with
+/// its `_count` and `_sum` counters), that floor is 3 of the `le` bounds the
+/// histogram's observations reached in the recording, not 3 bucket widths.
+pub const RECORD_SCHEMA_VERSION: u32 = 10;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
