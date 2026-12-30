@@ -51,10 +51,12 @@ pub static SAMPLERS: [SamplerEntry] = [..];
 /// ONE metric family, distinguished from one another only by a label
 /// within that family (a syscall class, a block IO op, a TCP direction, a
 /// per-CPU index), share the sweep that reads them and therefore share ONE
-/// group — not one group per instance. `cpu_usage`'s three `cpu_counters`
-/// groups (`cpu`, `softirq`, `softirq_time`) are three separate BPF maps —
-/// three separate read sections — each internally a per-CPU sweep of LIKE
-/// entities (one group per map, not one per CPU). syscall_latency's
+/// group — not one group per instance. `cpu_usage`'s four `cpu_counters`
+/// groups (`cpu`, `softirq`, `softirq_time`, `lifecycle`) are four separate
+/// BPF maps — four separate read sections — each internally a per-CPU sweep
+/// of LIKE entities (one group per map, not one per CPU). `lifecycle` holds
+/// two families, `process_exec` and `process_exit`, because they are one map
+/// read in one sweep: one read section, one window. syscall_latency's
 /// syscall-class latency histograms are the inverse shape: one BPF map per
 /// class, but ONE read section over one conceptual family ("syscall
 /// latency", distinguished by an `op` label) — one group, not one per class.

@@ -78,6 +78,9 @@ const volatile __u8 sched_switch_prev_state = 0;
 #define FROM 0
 #define TO 1
 
+// task creation counter position
+#define TASK_CREATE 0
+
 // counters (see constants defined at top)
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -86,6 +89,16 @@ struct {
     __type(value, u64);
     __uint(max_entries, MAX_CPUS* COUNTER_GROUP_WIDTH);
 } counters SEC(".maps");
+
+// per-cpu count of new tasks (see account__sched_wakeup_new), in either part:
+// sched_wakeup_new is loaded whenever the sampler is
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CPUS* COUNTER_GROUP_WIDTH);
+} task_create SEC(".maps");
 
 /*
  * tracking structs, per pid at pid_slot(pid) (see helpers.h)
@@ -298,10 +311,18 @@ static __always_inline int account__sched_wakeup(u64* ctx, bool btf) {
 // would count the time since the old task's exit as off-CPU time, and a
 // migration whenever it starts on another CPU. The kernel places a new task
 // with __set_task_cpu(), which it does not count as a migration either.
+//
+// wake_up_new_task() runs once for every task fork, vfork and clone create,
+// threads and processes alike, user and kernel, so each is counted here, on
+// the CPU that woke it (the parent's).
 static __always_inline int account__sched_wakeup_new(u64* ctx, bool btf) {
     /* TP_PROTO(struct task_struct *p) */
     struct task_struct* p = (void*)ctx[0];
     u32 pid = BTF_READ(btf, p, pid);
+
+    u32 cpu = bpf_get_smp_processor_id();
+    if (cpu < MAX_CPUS)
+        array_incr(&task_create, COUNTER_GROUP_WIDTH * cpu + TASK_CREATE);
 
     if (pid) {
         u32 slot = pid_slot(pid);
