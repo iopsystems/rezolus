@@ -187,9 +187,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `exit_zero`, `exit_nonzero`, `sigkill`, `sigsegv`, `sigbus`, `sigabrt` or
   `signal_other`. Both are per CPU, and per cgroup as `cgroup_process_exec`
   and `cgroup_process_exit` unless `cgroup_attribution = false`. Kernel
-  threads are not counted as exits. On kernel 7.0 the exit counts can miss
-  some of a burst of exits; `docs/metrics.md` gives the test and the likely
-  cause. `scheduler` counts new tasks, threads and
+  threads are not counted as exits. On kernel 7.0 and later the exit counts
+  can miss some of a burst of exits (measured on 7.0); `docs/metrics.md`
+  gives the test and the likely cause. `scheduler` counts new tasks, threads and
   processes together, kernel threads included, as `task_create`. With
   `cpu_usage` disabled the exec and exit counts are absent. The
   Scheduler section plots the three, and the Cgroups section plots Execs,

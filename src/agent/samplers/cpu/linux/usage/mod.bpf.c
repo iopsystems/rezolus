@@ -276,8 +276,9 @@ const volatile __u8 exit_group_dead_arg = 0;
  * EXIT_DEDUP_PER_CPU per possible CPU. A group is counted twice only when
  * that CPU inserts for about EXIT_DEDUP_PER_CPU other multithreaded process
  * exits (eviction frees several entries at a time) before the group's last
- * thread reaches this tracepoint, and not at all if the insert fails because
- * no entry can be reclaimed.
+ * thread reaches this tracepoint. It is missed only when every insert for the
+ * group fails, because no entry can be reclaimed, and no thread arrives with
+ * nr_threads == 1 (an exited leader is in nr_threads until it is released).
  */
 #define EXIT_DEDUP_PER_CPU 32
 

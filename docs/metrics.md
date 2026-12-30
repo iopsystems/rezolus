@@ -690,18 +690,24 @@ table if it is there, so a single-threaded process never inserts into the
 table. The table keeps 32 entries per CPU and evicts the oldest of the CPU
 that added them, several at a time, so a process is counted twice only if
 that CPU inserts about 28 further multithreaded processes' exits before the
-process's last thread finishes exiting, and not at all if the insert fails
-because no entry can be reclaimed. The table costs one or two hash
-operations for each thread that reads the process as ended.
+process's last thread finishes exiting. It is missed only if every insert
+for the process fails, because no entry can be reclaimed, and no thread
+reaches the tracepoint as the only one left (an exited leader still counts
+as one until it is released). The table costs one or two hash operations for
+each thread that reads the process as ended.
 
-On kernel 7.0, `process_exit` and `cgroup_process_exit` can miss exits when
-many threads exit at once. In a test on a 4-vCPU guest under software
-emulation, 256 processes of six threads each were killed together, three
-times per run: over three runs the counters missed 0, 62 and 24 of 768
-exits. Every other case, and every case on kernel 6.12, counted exactly. The
-likely cause, not confirmed, is that from 7.0 a tracepoint's BPF program can
-be preempted, and until it resumes the kernel skips that program for other
-exits on the same CPU.
+On kernel 7.0 and later, `process_exit` and `cgroup_process_exit` can miss
+exits when many threads exit at once. This was measured on 7.0 only, in a
+4-vCPU guest under software emulation: 256 processes of six threads each
+were killed together, three times per run, and over three runs the counters
+missed 0, 62 and 24 of 768 exits. In the same test, single exits,
+multithreaded exits and a burst ended by `pthread_exit` counted exactly, as
+did every burst on kernel 6.12. The likely cause, not confirmed, is that
+from 7.0 a tracepoint's BPF program can be preempted, and until it resumes
+the kernel skips that program for other exits on the same CPU.
+`process_exec` is counted from a program that can be preempted in the same
+way; no missed exec was seen in the test. `task_create` is not affected: its
+tracepoint runs with interrupts off.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
