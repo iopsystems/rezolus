@@ -451,28 +451,64 @@ fn explained_by_corner(
     cost(corner) <= cost(boundary)
 }
 
-/// The deviation of `values[index]` from its neighbourhood: the trimmed mean of
-/// up to M samples on either side, the sample itself left out. With `split`
-/// (a TrendChange within M of `index`), the neighbours come only from the
-/// sample's own side of it, so a sample on the plateau after a step is
-/// measured against that plateau, and one before against what preceded it.
-pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>) -> f64 {
+/// The neighbourhood of sample `index` in a series of `len`: up to M samples
+/// on either side, the sample itself left out. With `split` (a TrendChange
+/// within M of `index`), only the sample's own side of it.
+fn neighbourhood(
+    len: usize,
+    index: usize,
+    split: Option<usize>,
+) -> impl Iterator<Item = usize> + Clone {
     let m = TREND_MIN_SEGMENT_POINTS;
-    let (mut lo, mut hi) = (index.saturating_sub(m), (index + 1 + m).min(values.len()));
+    let (mut lo, mut hi) = (index.saturating_sub(m), (index + 1 + m).min(len));
     match split {
         Some(split) if index >= split => lo = lo.max(split),
         Some(split) => hi = hi.min(split),
         None => {}
     }
-    let neighbours: Vec<f64> = values[lo..index]
-        .iter()
-        .chain(&values[(index + 1).min(hi)..hi])
-        .copied()
+    (lo..index).chain((index + 1).min(hi)..hi)
+}
+
+/// The deviation of `values[index]` from its neighbourhood (`neighbourhood`):
+/// the trimmed mean of up to M samples on either side. With `split`, a
+/// sample on the plateau after a step is measured against that plateau, and
+/// one before against what preceded it.
+pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>) -> f64 {
+    let neighbours: Vec<f64> = neighbourhood(values.len(), index, split)
+        .map(|i| values[i])
         .collect();
     if neighbours.is_empty() {
         return 0.0;
     }
     (values[index] - trimmed_mean(&neighbours)).abs()
+}
+
+/// The largest magnitude in the neighbourhood of `values[index]`
+/// (`neighbourhood`): the scale against which `local_deviation` is rounding.
+/// The sample itself is left out: it would raise the bound only by a rounding
+/// of the amount it exceeds its neighbours by, and its deviation is at least
+/// that amount.
+pub(super) fn local_magnitude(values: &[f64], index: usize, split: Option<usize>) -> f64 {
+    neighbourhood(values.len(), index, split).fold(0.0_f64, |max, i| max.max(values[i].abs()))
+}
+
+/// How finely `values[index]` and its neighbourhood (`neighbourhood`) are
+/// resolved, from each sample's `resolution` (the width of the band its value
+/// is known within): the larger of the sample's own and the median of its
+/// neighbours'. A deviation from the neighbourhood smaller than this is below
+/// what the values resolve. `None` when the sample has no resolution.
+pub(super) fn local_resolution(
+    resolution: &[Option<f64>],
+    index: usize,
+    split: Option<usize>,
+) -> Option<f64> {
+    let own = resolution.get(index).copied().flatten()?;
+    let mut neighbours: Vec<f64> = neighbourhood(resolution.len(), index, split)
+        .filter_map(|i| resolution[i])
+        .collect();
+    neighbours.sort_by(f64::total_cmp);
+    let median = neighbours.get(neighbours.len() / 2).copied().unwrap_or(0.0);
+    Some(own.max(median))
 }
 
 /// Noise scales of a raw series, in the series' own units, both from its first
