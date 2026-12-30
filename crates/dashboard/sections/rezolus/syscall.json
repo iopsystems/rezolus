@@ -88,6 +88,14 @@
                   "lower": "process"
                 },
                 {
+                  "name": "Exec",
+                  "lower": "exec"
+                },
+                {
+                  "name": "Clone",
+                  "lower": "clone"
+                },
+                {
                   "name": "Query",
                   "lower": "query"
                 },

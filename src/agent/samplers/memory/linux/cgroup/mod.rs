@@ -151,16 +151,23 @@ impl State {
         }
     }
 
+    /// Read every cgroup without the group's write lock, then publish under
+    /// it. A frame built while the sweep reads copies the previous sweep,
+    /// which is unchanged and consistent with its window
+    /// (`AcquisitionGroup::begin_staged`).
     fn sweep(&mut self, root: &Path) -> std::io::Result<usize> {
-        let guard = CGROUP_MEMORY_ACQ.acquire_blocking();
-        let result = self.sample(root);
-        if result.is_ok() {
-            guard.finish();
-        }
-        result
+        let staged = CGROUP_MEMORY_ACQ.begin_staged();
+        let sweep = self.stage(root)?;
+        let count = sweep.count;
+        let guard = staged.publish_blocking();
+        self.publish(sweep);
+        guard.finish();
+        Ok(count)
     }
 
-    fn sample(&mut self, root: &Path) -> std::io::Result<usize> {
+    /// Every read of a sweep, including label lookups, with nothing published
+    /// and the slot table unchanged.
+    fn stage(&mut self, root: &Path) -> std::io::Result<Sweep> {
         // Failure to access the mount must not stamp a successful acquisition.
         std::fs::read_dir(root).map_err(|e| path_error(root, e))?;
         // Each cgroup's directory inode, which on cgroup v2 is its cgroup id.
@@ -217,48 +224,103 @@ impl State {
             warn!("{NAME}: more than {MAX_CGROUPS} cgroups; excess groups are omitted");
             self.warned_capacity = true;
         }
-        let ids = &mut self.ids;
-        let unnamed = &mut self.unnamed;
-        self.slots.retain(|path, slot| {
-            if paths.contains_key(path) {
-                return true;
-            }
-            clear_slot(*slot);
-            ids.remove(slot);
-            unnamed.remove(slot);
-            false
-        });
-        let used: HashSet<usize> = self.slots.values().copied().collect();
+        let removed: Vec<(PathBuf, usize)> = self
+            .slots
+            .iter()
+            .filter(|(path, _)| !paths.contains_key(*path))
+            .map(|(path, slot)| (path.clone(), *slot))
+            .collect();
+        let used: HashSet<usize> = self
+            .slots
+            .iter()
+            .filter(|(path, _)| paths.contains_key(*path))
+            .map(|(_, slot)| *slot)
+            .collect();
         let mut free = (0..MAX_CGROUPS).filter(|slot| !used.contains(slot));
+        let mut staged = Vec::with_capacity(readings.len());
         for (path, id, reading) in readings {
-            let slot = if let Some(&slot) = self.slots.get(path) {
+            let relative = path.strip_prefix(root).unwrap();
+            let (slot, new, labels) = if let Some(&slot) = self.slots.get(path) {
                 // A cgroup removed and created again at the same path between
                 // sweeps has a new id, so it is labelled as a new occupant.
-                if self.ids.get(&slot) != Some(&id) || self.unnamed.contains(&slot) {
-                    let named = label_slot(slot, path.strip_prefix(root).unwrap(), id);
-                    self.ids.insert(slot, id);
-                    self.set_named(slot, named);
-                }
-                slot
+                let relabel = self.ids.get(&slot) != Some(&id) || self.unnamed.contains(&slot);
+                let labels = relabel
+                    .then(|| slot_labels(CGROUP_MEMORY_USAGE.load_metadata(slot), relative, id));
+                (slot, None, labels)
             } else if !reading.any() {
                 // Discovered, then gone before it could be read: no slot and
                 // no labels, so the stream never carries a phantom occupant.
                 continue;
             } else if let Some(slot) = free.next() {
-                self.slots.insert(path.clone(), slot);
-                self.ids.insert(slot, id);
-                let named = label_slot(slot, path.strip_prefix(root).unwrap(), id);
-                self.set_named(slot, named);
-                slot
+                // A free slot has no labels once `publish` has cleared the
+                // slots of the cgroups that are gone.
+                let labels = slot_labels(None, relative, id);
+                (slot, Some(path.clone()), Some(labels))
             } else {
                 unreachable!("staged readings fit the active slot capacity");
             };
+            staged.push(Staged {
+                slot,
+                id,
+                new,
+                labels,
+                reading,
+            });
+        }
+        Ok(Sweep {
+            count,
+            removed,
+            staged,
+        })
+    }
+
+    /// Change the published values and labels, and the slot table, to the
+    /// staged sweep's. Runs under the group's write lock, so it only writes
+    /// metrics: a frame built meanwhile reuses its cached copy.
+    fn publish(&mut self, sweep: Sweep) {
+        for (path, slot) in sweep.removed {
+            self.slots.remove(&path);
+            clear_slot(slot);
+            self.ids.remove(&slot);
+            self.unnamed.remove(&slot);
+        }
+        for staged in sweep.staged {
+            let slot = staged.slot;
+            if let Some(path) = staged.new {
+                self.slots.insert(path, slot);
+            }
+            if let Some((metadata, named)) = staged.labels {
+                if let Some(metadata) = metadata {
+                    write_labels(slot, metadata);
+                }
+                self.ids.insert(slot, staged.id);
+                self.set_named(slot, named);
+            }
             // Missing/failed reads are absent, never zero or a previous value
             // wearing the new sweep's window. Optional fields vary by kernel.
-            reading.publish(slot);
+            staged.reading.publish(slot);
         }
-        Ok(count)
     }
+}
+
+/// A sweep's reads, staged for [`State::publish`].
+struct Sweep {
+    /// Cgroups with any file read.
+    count: usize,
+    /// The paths and slots of cgroups that are gone.
+    removed: Vec<(PathBuf, usize)>,
+    staged: Vec<Staged>,
+}
+
+/// One cgroup's reading and where it goes.
+struct Staged {
+    slot: usize,
+    id: u64,
+    /// The cgroup's path, when it takes a slot this sweep.
+    new: Option<PathBuf>,
+    /// When the slot is labelled this sweep, what `slot_labels` gave.
+    labels: Option<(Option<HashMap<String, String>>, bool)>,
+    reading: Reading,
 }
 
 /// One cgroup's files, each `None` when its read or parse failed.
@@ -383,11 +445,18 @@ fn memory_name(relative: &Path) -> String {
     crate::agent::bpf::cgroup_path_name(relative)
 }
 
-/// Label `slot` with the cgroup's `name`, its `path` under the cgroupfs root,
-/// and its kernel cgroup `id`, which stays the same across agent restarts,
-/// plus a Kubernetes pod's or container's names (`kubernetes`). False when
-/// one of those names is not known yet.
-fn label_slot(slot: usize, relative: &Path, id: u64) -> bool {
+/// The labels for a slot whose current labels are `old`: the cgroup's `name`,
+/// its `path` under the cgroupfs root, and its kernel cgroup `id`, which stays
+/// the same across agent restarts, plus a Kubernetes pod's or container's
+/// names (`kubernetes`, which reads files, so a sweep calls this before it
+/// takes the group's write lock). The labels are `None` when the slot keeps
+/// the ones it has. The flag is false when one of those names is not known
+/// yet.
+fn slot_labels(
+    old: Option<HashMap<String, String>>,
+    relative: &Path,
+    id: u64,
+) -> (Option<HashMap<String, String>>, bool) {
     let base = std::collections::BTreeMap::from([
         ("id".to_string(), id.to_string()),
         ("name".to_string(), memory_name(relative)),
@@ -400,23 +469,25 @@ fn label_slot(slot: usize, relative: &Path, id: u64) -> bool {
     // A cgroup still waiting for its names is asked again each sweep; write
     // only when its labels changed, and never take back the names this
     // cgroup already has (its pod's logs are removed after the pod is gone).
-    let old = CGROUP_MEMORY_USAGE.load_metadata(slot);
     if let Some(old) = old.as_ref().filter(|o| o.get("id") == base.get("id")) {
         if crate::agent::kubernetes::loses_names(|k| old.contains_key(k), &labels) {
-            return true;
+            return (None, true);
         }
     }
     let metadata: HashMap<String, String> = labels.into_iter().collect();
     if old.as_ref() == Some(&metadata) {
-        return named;
+        return (None, named);
     }
+    (Some(metadata), named)
+}
+
+fn write_labels(slot: usize, metadata: HashMap<String, String>) {
     for metric in GAUGES.iter().chain(CGROUP_MEMORY_STAT.iter()) {
         metric.set_metadata(slot, metadata.clone());
     }
     for metric in CGROUP_MEMORY_EVENTS {
         metric.set_metadata(slot, metadata.clone());
     }
-    named
 }
 
 /// The gauges with one column each.
@@ -585,6 +656,52 @@ mod tests {
         assert_eq!(
             memory_name(Path::new(&long)),
             format!("/{}", "x".repeat(63))
+        );
+    }
+
+    /// The sweep reads cgroupfs before it takes the group's write lock, so a
+    /// frame built while it reads can copy the group. `memory.current` is a
+    /// FIFO here: the sweep blocks reading it until the test writes, and the
+    /// test can open it for writing only once the sweep has opened it.
+    #[test]
+    fn a_sweep_reads_before_it_takes_the_groups_lock() {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        let _registry = clean_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let group = dir.path().join("group");
+        std::fs::create_dir(&group).unwrap();
+        let fifo = group.join("memory.current");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let root = dir.path().to_path_buf();
+        let sweep = std::thread::spawn(move || State::default().sweep(&root));
+        // A nonblocking open for writing fails until a reader has the FIFO
+        // open, so this returns once the sweep is reading it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut writer = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&fifo)
+            {
+                Ok(writer) => break writer,
+                Err(_) if Instant::now() < deadline && !sweep.is_finished() => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("the sweep never opened memory.current: {e}"),
+            }
+        };
+        let readable = CGROUP_MEMORY_ACQ.try_snapshot_read().is_some();
+        let revision = CGROUP_MEMORY_ACQ.snapshot_revision();
+        writer.write_all(b"4096").unwrap();
+        drop(writer);
+        assert_eq!(sweep.join().unwrap().unwrap(), 1);
+        assert!(readable, "the sweep held the write lock while it read");
+        assert!(
+            revision.is_some(),
+            "the sweep began a revision while it read"
         );
     }
 
