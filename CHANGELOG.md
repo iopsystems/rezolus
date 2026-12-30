@@ -438,6 +438,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The `tcp_mib` metrics say they cover only the agent's network
+  namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
+  so on Linux they leave out connections in other network namespaces, such as
+  those of containers that have their own. Each description now says so, and
+  `docs/metrics.md` lists which TCP samplers cover every namespace. The values
+  are unchanged. (#1742)
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
