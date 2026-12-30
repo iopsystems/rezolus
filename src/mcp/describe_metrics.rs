@@ -1,6 +1,9 @@
 use metriken_query::MetricsSource;
 use metriken_storage::{is_internal_label, is_storage_key};
 
+/// The per-CPU busy-fraction example, which the test also checks the value of.
+const PER_CPU_EXAMPLE: &str = "sum by (id) (irate(cpu_usage[1m])) / 1e9";
+
 /// The example queries `describe-metrics` prints, by heading: each is
 /// `(query, what it shows)`. Every one must run as written: a counter
 /// (`cpu_usage` among them) only under `rate()`/`irate()`, since the engine
@@ -34,10 +37,8 @@ const QUERY_EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "Block I/O ops/sec grouped by operation",
             ),
             (
-                "sum by (id) (irate(cpu_usage[1m])) / 1e9",
-                "Busy cores per CPU (0 to 1; one interval can read a tick above 1). \
-                 In a recording of several hosts, group by the host label too: \
-                 sum by (id, host) or sum by (id, node)",
+                PER_CPU_EXAMPLE,
+                "Busy fraction of each CPU (0 to 1; see the note below)",
             ),
             (
                 "sum(irate(cpu_usage[1m])) / 1e9",
@@ -69,6 +70,16 @@ const QUERY_EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ),
         ],
     ),
+];
+
+/// Aggregation and filtering patterns `describe-metrics` prints after the
+/// examples. These are templates over placeholder names, so they do not run.
+const AGGREGATION: &[(&str, &str)] = &[
+    ("sum(gauge_metric)", "Sum across all series"),
+    ("avg(gauge_metric)", "Average across all series"),
+    ("max(gauge_metric)", "Maximum value across all series"),
+    ("metric{label=\"value\"}", "Filter by label value"),
+    ("sum by (label) (metric)", "Aggregate by label"),
 ];
 
 /// Format metrics description for display
@@ -259,21 +270,20 @@ pub fn format_metrics_description(
         "Use the 'rezolus mcp query <file> <query>' command to execute these queries.\n\n",
     );
 
-    for (heading, examples) in QUERY_EXAMPLES {
+    let groups = QUERY_EXAMPLES.iter().chain(std::iter::once(&(
+        "Aggregation and filtering:",
+        AGGREGATION,
+    )));
+    for (heading, examples) in groups {
         output.push_str(heading);
         output.push('\n');
+        // Line up the descriptions within the group.
+        let width = examples.iter().map(|(q, _)| q.len()).max().unwrap_or(0);
         for (query, what) in *examples {
-            output.push_str(&format!("  {query:<34} - {what}\n"));
+            output.push_str(&format!("  {query:<width$} - {what}\n"));
         }
         output.push('\n');
     }
-
-    output.push_str("Aggregation and filtering:\n");
-    output.push_str("  sum(gauge_metric)                  - Sum across all series\n");
-    output.push_str("  avg(gauge_metric)                  - Average across all series\n");
-    output.push_str("  max(gauge_metric)                  - Maximum value across all series\n");
-    output.push_str("  metric{label=\"value\"}             - Filter by label value\n");
-    output.push_str("  sum by (label) (metric)            - Aggregate by label\n\n");
 
     output.push_str(
         "Note: Counter metrics track cumulative values, so use irate() to get per-second rates.\n",
@@ -281,6 +291,16 @@ pub fn format_metrics_description(
     output
         .push_str("      Gauges can be queried directly as they represent point-in-time values.\n");
     output.push_str("      Histograms require histogram_quantile() to extract percentiles.\n");
+    output.push_str(
+        "      A per-CPU cpu_usage rate over one interval can read a tick or a few (1/HZ s\n      \
+         each) above 1: ticks are sometimes counted an interval late, and an earlier\n      \
+         interval reads low by as much. Average over more intervals.\n",
+    );
+    output.push_str(
+        "      When a query reads several hosts, a per-CPU query must also group by the\n      \
+         label that tells them apart, or it adds the same CPU id of different hosts:\n      \
+         sum by (id, host) (...), or sum by (id, node) (...).\n",
+    );
 
     output
 }
@@ -316,53 +336,59 @@ mod tests {
         assert!(text.contains("Gauge histograms: 1"), "{text}");
     }
 
-    /// Every example query runs as written on a recording that holds
-    /// `cpu_usage` (a counter) and `cpu_cores` (a gauge): none queries a
-    /// counter as a gauge, which the engine refuses. A query over metrics the
-    /// fixture lacks is refused as such and skipped.
+    /// Every example query runs as written on the demo recording, which holds
+    /// every metric they name, and returns at least one series with a finite
+    /// point: none queries a counter as a gauge (the engine refuses a bare
+    /// counter), and none names a metric the agent does not produce. The
+    /// per-CPU example reads each CPU's busy fraction, between 0 and 1 but
+    /// for a few late scheduler ticks.
     #[test]
     fn every_example_query_runs() {
-        use ::rez::fixtures::{one_run, Recording};
-        use metriken_query::MetricsSource;
+        use metriken_query::{MetricsSource, QueryResult};
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("cpu.dendro");
-        one_run(
+        let path = dir.path().join("demo.dendro");
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/site/viewer/data/demo.dendro"),
             &path,
-            &[Recording {
-                labels: &[("source", "rezolus")],
-                cpus: 2,
-                busy_ns: 500_000_000,
-                ..Default::default()
-            }],
-        );
+        )
+        .unwrap();
         let readers = crate::rez_reader::RezReader::open_recordings(
             &path,
-            metriken_storage::BufferPool::new(8 << 20),
+            metriken_storage::BufferPool::new(64 << 20),
         )
         .unwrap();
         let reader = &readers[0].1;
         let (start, end) = reader.time_range().unwrap();
-        let mut ran = Vec::new();
+        let mut per_cpu_checked = false;
         for (_, examples) in super::QUERY_EXAMPLES {
             for (query, _) in *examples {
-                match reader.query_range(query, start, end, 1.0) {
-                    Ok(_) => ran.push(*query),
-                    Err(e) if e.to_string().contains("references no metric present") => {}
-                    Err(e) => panic!("example {query:?} fails: {e}"),
+                let result = reader
+                    .query_range(query, start, end, 1.0)
+                    .unwrap_or_else(|e| panic!("example {query:?} fails: {e}"));
+                let QueryResult::Matrix { result, .. } = result else {
+                    panic!("example {query:?} is not a range of series: {result:?}");
+                };
+                let finite: Vec<f64> = result
+                    .iter()
+                    .flat_map(|s| s.values.iter().map(|(_, v)| *v))
+                    .filter(|v| v.is_finite())
+                    .collect();
+                assert!(!finite.is_empty(), "example {query:?} has no point");
+                if *query == super::PER_CPU_EXAMPLE {
+                    // demo.dendro: 8 CPUs at HZ=250, and late ticks of up to
+                    // 3 x 4 ms on one CPU.
+                    assert_eq!(result.len(), 8, "{query}");
+                    let max = finite.iter().cloned().fold(f64::MIN, f64::max);
+                    let min = finite.iter().cloned().fold(f64::MAX, f64::min);
+                    assert!(min >= 0.0, "{query}: {min}");
+                    assert!(
+                        max > 1.0 && max < 1.0 + 3.0 * 0.004 + 1e-6,
+                        "{query}: {max}"
+                    );
+                    per_cpu_checked = true;
                 }
             }
         }
-        // The examples over the fixture's metrics ran, not only skipped.
-        assert!(ran.contains(&"cpu_cores"), "{ran:?}");
-        assert!(
-            ran.iter().filter(|q| q.contains("cpu_usage")).count() >= 2,
-            "{ran:?}"
-        );
-        // The per-CPU example reads each CPU's busy fraction.
-        let text = super::format_metrics_description(reader, &[], &[], false);
-        assert!(
-            text.contains("sum by (id) (irate(cpu_usage[1m]))"),
-            "{text}"
-        );
+        assert!(per_cpu_checked, "the per-CPU example is not in the table");
     }
 }
