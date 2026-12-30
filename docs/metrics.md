@@ -694,12 +694,12 @@ A tick is not always counted in the interval it fired in. One interval can
 hold a tick that belongs to an earlier one, so a per-CPU rate over one
 interval, such as `sum by (id) (irate(cpu_usage[1m])) / 1e9`, can read above
 1.0 on a busy CPU: usually by one tick (1/HZ s: 1 ms at HZ=1000, 4 ms at
-HZ=250, 10 ms at HZ=100), and by up to 5 ticks in the recordings examined
-(50 ms at HZ=100). Earlier intervals on that CPU, usually the one before, read
-low by as much. No softirq time was found counted twice. Average over more
-intervals (`rate(cpu_usage[1m])`, or a coarser step) rather than clamping each
-point at 1.0: a clamp removes CPU time the counter holds, so sums and averages
-over a range read low.
+HZ=250, 10 ms at HZ=100), and occasionally by several (5 ticks, 50 ms at
+HZ=100, is the most seen). Earlier intervals on that CPU, usually the one
+before, read low by as much. Average over more intervals
+(`rate(cpu_usage[1m])`, or a coarser step) rather than clamping each point at
+1.0: a clamp removes CPU time the counter holds, so sums and averages over a
+range read low.
 
 The sampler accounts CPU per task in every configuration: the per-CPU and
 per-cgroup deltas are computed from each thread's `utime`/`stime` whether

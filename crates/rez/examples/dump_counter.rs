@@ -9,8 +9,8 @@
 //! Output is tab-separated: `labels ts_ns win_begin_ns win_end_ns value`
 //! (`-` for a row with no window). `labels` is the recording's labels, each
 //! prefixed `rec.` (`rec.source=rezolus`), then the series' own labels; the
-//! `key=value` matchers select on the series' labels only. Opening an archive can write to it, so
-//! give it a copy.
+//! `key=value` matchers select on the series' labels only. It exits 1 when no
+//! row matches. Opening an archive can write to it, so give it a copy.
 
 use metriken_storage::{ArchiveReader, BufferPool, CounterValues, Labels};
 use std::collections::BTreeMap;
@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let pool = BufferPool::new(64 << 20);
+    let mut printed = false;
     for (rec_labels, reader) in ArchiveReader::open_read_groups(path, pool)? {
         for table in reader.owners_of(std::slice::from_ref(metric)) {
             let Some(tr) = table.reader() else { continue };
@@ -68,9 +69,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map(|w| format!("{}\t{}", w[i].0, w[i].1))
                         .unwrap_or_else(|| "-\t-".to_string());
                     println!("{name}\t{ts}\t{w}\t{v}");
+                    printed = true;
                 }
             }
         }
+    }
+    if !printed {
+        return Err(format!("no counter rows match {metric}").into());
     }
     Ok(())
 }

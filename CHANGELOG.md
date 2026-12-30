@@ -515,7 +515,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
 - **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
   Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
-  the query engine refuses, since `cpu_usage` is a counter. They now name
+  the query engine refuses, since `cpu_usage` is a counter, and
+  `memory_size`, which no sampler produces. They now name
   `cpu_cores`, `memory_total` and `memory_available`, and a per-CPU example,
   `sum by (id) (irate(cpu_usage[1m])) / 1e9`, is among the counter queries.
   The histogram example names `tcp_size{direction="receive"}` instead of
@@ -528,7 +529,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   telemetry page say so; average over more intervals rather than clamping.
   The upgrade page says that a combined 5.x parquet file (`parquet combine`,
   or `record` with several endpoints and parquet output) has every row
-  timestamp rounded to the interval, while a 5.x `.rez` does not, so a
+  timestamp rounded to the interval, unlike a `.rez` written by 5.x
+  `record`, so a
   recording converted from such a parquet file has rates off by the
   difference between the real and the stored spacing, and uncertainty bands
   that are not bounds. The MCP skill says to group a per-CPU query by every

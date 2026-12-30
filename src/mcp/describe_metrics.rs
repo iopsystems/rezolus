@@ -267,7 +267,8 @@ pub fn format_metrics_description(
     output.push_str("\n\nCOMMON QUERY PATTERNS:\n");
     output.push_str("----------------------\n");
     output.push_str(
-        "Use the 'rezolus mcp query <file> <query>' command to execute these queries.\n\n",
+        "Use the 'rezolus mcp query <file> <query>' command to execute these queries.\n\
+         An example whose metric is not listed above fails on this recording.\n\n",
     );
 
     let groups = QUERY_EXAMPLES.iter().chain(std::iter::once(&(
@@ -359,9 +360,16 @@ mod tests {
         .unwrap();
         let reader = &readers[0].1;
         let (start, end) = reader.time_range().unwrap();
+        let text = super::format_metrics_description(reader, &[], &[], false);
         let mut per_cpu_checked = false;
         for (_, examples) in super::QUERY_EXAMPLES {
-            for (query, _) in *examples {
+            for (query, what) in *examples {
+                assert!(
+                    text.lines().any(|l| {
+                        l.trim_start().starts_with(query) && l.ends_with(&format!(" - {what}"))
+                    }),
+                    "example {query:?} is not printed"
+                );
                 let result = reader
                     .query_range(query, start, end, 1.0)
                     .unwrap_or_else(|e| panic!("example {query:?} fails: {e}"));
