@@ -202,20 +202,25 @@ fn recordings_with_identical_labels_are_named_by_position() {
     let path = archive(
         dir.path(),
         &[
-            host("h1", &[("source", "rezolus"), ("sampler_status", STATUS)]),
             host("h1", &[("source", "rezolus")]),
+            host("h1", &[("source", "rezolus"), ("sampler_status", STATUS)]),
         ],
     );
     let out = describe(&path);
     assert!(
-        out.contains("- [host=h1, source=rezolus (position 0)] cpu_usage: pmu_limited"),
+        out.contains("- [host=h1, source=rezolus (position 1)] cpu_usage: pmu_limited"),
         "{out}"
     );
     assert!(
         out.contains(
             "- no sampler status in these recordings, so nothing is said of their health: \
-             [host=h1, source=rezolus (position 1)]"
+             [host=h1, source=rezolus (position 0)]"
         ),
         "{out}"
+    );
+    let m = metrics(&path);
+    assert!(
+        m.contains("Sampler health [host=h1, source=rezolus (position 1)]: cpu_usage pmu_limited"),
+        "{m}"
     );
 }

@@ -441,9 +441,9 @@ Its limits:
 - After a restart, when the hook gives no usable reply within its attempts
   (neither `/status` nor `/` answers, or the reply takes longer than the
   scrape timeout), the recorder writes the restart's entry without it, and
-  the previous process's `sampler_status` still stands. When `/` answers and
-  `/status` does not, the key is cleared and `/status` is not asked again,
-  at a restart or at the first connect.
+  the previous process's `sampler_status` still stands. When `/status` fails
+  without hanging (a 503, for example) and `/` answers, the key is cleared
+  and `/status` is not asked again, at a restart or at the first connect.
 
 `mcp describe-recording` prints it as a `Sampler Health` section: every
 sampler that is not active and healthy, with its state and reason, and the
@@ -451,7 +451,9 @@ samplers disabled by configuration on a line of their own, since turning a
 sampler off is not a fault. In a combined read each line names its
 recording, and the recordings without the key are named on a line of their
 own; a recording whose labels another recording also has is named with its
-position in the archive. `mcp describe-metrics` prints a `Sampler health`
+position in `describe-recording`'s list (the one `recording combine --ab`
+takes), which is not its `__recording__` value when an earlier recording
+holds several sources. `mcp describe-metrics` prints a `Sampler health`
 line under each metric of such a sampler, saying its values may be
 unmeasured or stale, found through the tables that hold the metric (a table
 keyed `<sampler>/<group>`); a metric of a table the agent did not attribute
