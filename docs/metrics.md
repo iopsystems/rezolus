@@ -2009,16 +2009,24 @@ host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, the `NEIGH_*` reasons, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for the kernels this list holds on | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
 | `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
 | `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
 | `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
 
 `network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
 or later, where the tracepoint carries a drop reason; on an older kernel it
-stays at zero. The program compares the reason with the numbers Linux 5.19 to
-6.1 use. Other kernels number the reasons differently, so there `network_drop`
-misses some of the listed reasons and counts some that are not listed.
+stays at zero. The reasons are matched by name against the running kernel; one
+the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
+`TCP_CSUM` and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and
+`IP_INNOROUTES`; 7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with
+no socket to receive it, TCP sequence checks and netfilter drops, are not
+counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
+qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
+`TC_INGRESS` and `TC_EGRESS`. On Linux 6.14 to 7.0 some qdiscs, `fq_codel` among
+them, report queue overflow and congestion drops as `QDISC_OVERLIMIT` and
+`QDISC_CONGESTED`, which are not counted.
+
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
 veth and a bridge to a NIC is counted at each device.

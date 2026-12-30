@@ -460,6 +460,23 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`network_drop` counts the drop reasons it names on every kernel that
+  reports one (Linux 5.17 and later).** It compared the `kfree_skb`
+  tracepoint's reason with the numbers in the kernel headers Rezolus is
+  built against, but the kernel inserts new drop reasons in the middle of
+  the list, so the numbers differ between releases, and between updates of
+  one stable release. The counts were right on Linux 5.19 to 6.1. On 5.17,
+  5.18 and 6.2 and later `network_drop` counted some reasons it does not name
+  and missed some that it does. From 6.2 it counted packets arriving with no
+  socket to receive them, and missed drops that depend on the exact kernel: on
+  6.12.111, for example, a full CPU backlog, IP checksum errors and failed
+  neighbour resolution. Each reason is now looked up in
+  the running kernel's own list, so on those kernels `network_drop` changes:
+  it is lower where ordinary events were counted and higher where drops were
+  missed. A reason the running kernel does not define is not counted (Linux
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
+  metric's description no longer mentions policy enforcement: firewall drops
+  were never among the reasons it names.
 - **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
   interval is no longer than the stream's.** A sweep held the group's lock
   while it read cgroupfs, and the agent builds each stream frame just after
