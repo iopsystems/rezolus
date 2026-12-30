@@ -47,12 +47,12 @@ struct {
 // A chain of comparisons rather than a table: a case label must be a
 // compile-time constant, and a table indexed by reason would have to be built
 // at run time from the relocated values, with a bounds check and a map or
-// global load per event and an initialization race to reason about. After
-// libbpf resolves the exists checks to constants the verifier removes them
-// (privileged load), leaving two instructions per counted reason, straight
-// line, with nothing for the verifier to track.
-#define REASON_IS(reason, value)                                                \
-    (bpf_core_enum_value_exists(enum skb_drop_reason, value) &&                \
+// global load per event and an initialization race to reason about. The chain
+// is straight-line code with nothing for the verifier to track: four
+// instructions per counted reason (load the exists result, test it, load the
+// value, compare).
+#define REASON_IS(reason, value)                                                                   \
+    (bpf_core_enum_value_exists(enum skb_drop_reason, value) &&                                    \
      (reason) == bpf_core_enum_value(enum skb_drop_reason, value))
 
 static __always_inline int counted_reason(u32 reason) {
@@ -69,37 +69,59 @@ static __always_inline int counted_reason(u32 reason) {
         return 0;
 
     // device/hardware issues
-    if (REASON_IS(reason, SKB_DROP_REASON_DEV_HDR) ||
-        REASON_IS(reason, SKB_DROP_REASON_DEV_READY) ||
-        REASON_IS(reason, SKB_DROP_REASON_FULL_RING) ||
+    if (REASON_IS(reason, SKB_DROP_REASON_DEV_HDR))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_DEV_READY))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_FULL_RING))
+        return 1;
 
-        // memory/resource exhaustion
-        REASON_IS(reason, SKB_DROP_REASON_NOMEM) ||
-        REASON_IS(reason, SKB_DROP_REASON_SOCKET_RCVBUFF) ||
-        REASON_IS(reason, SKB_DROP_REASON_PROTO_MEM) ||
-        REASON_IS(reason, SKB_DROP_REASON_CPU_BACKLOG) ||
-        REASON_IS(reason, SKB_DROP_REASON_QDISC_DROP) ||
+    // memory/resource exhaustion
+    if (REASON_IS(reason, SKB_DROP_REASON_NOMEM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_SOCKET_RCVBUFF))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_PROTO_MEM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_CPU_BACKLOG))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_QDISC_DROP))
+        return 1;
 
-        // checksum/corruption errors
-        REASON_IS(reason, SKB_DROP_REASON_IP_CSUM) ||
-        REASON_IS(reason, SKB_DROP_REASON_TCP_CSUM) ||
-        REASON_IS(reason, SKB_DROP_REASON_UDP_CSUM) ||
-        REASON_IS(reason, SKB_DROP_REASON_ICMP_CSUM) ||
-        REASON_IS(reason, SKB_DROP_REASON_SKB_CSUM) ||
+    // checksum/corruption errors
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_TCP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_UDP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_ICMP_CSUM))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_SKB_CSUM))
+        return 1;
 
-        // size/format issues
-        REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_BIG) ||
-        REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_SMALL) ||
-        REASON_IS(reason, SKB_DROP_REASON_HDR_TRUNC) ||
-        REASON_IS(reason, SKB_DROP_REASON_IP_INHDR) ||
+    // size/format issues
+    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_BIG))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_SMALL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_HDR_TRUNC))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_INHDR))
+        return 1;
 
-        // network infrastructure issues
-        REASON_IS(reason, SKB_DROP_REASON_NEIGH_CREATEFAIL) ||
-        REASON_IS(reason, SKB_DROP_REASON_NEIGH_FAILED) ||
-        REASON_IS(reason, SKB_DROP_REASON_NEIGH_QUEUEFULL) ||
-        REASON_IS(reason, SKB_DROP_REASON_NEIGH_DEAD) ||
-        REASON_IS(reason, SKB_DROP_REASON_IP_OUTNOROUTES) ||
-        REASON_IS(reason, SKB_DROP_REASON_IP_INNOROUTES))
+    // network infrastructure issues
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_CREATEFAIL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_FAILED))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_QUEUEFULL))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_DEAD))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_OUTNOROUTES))
+        return 1;
+    if (REASON_IS(reason, SKB_DROP_REASON_IP_INNOROUTES))
         return 1;
 
     return 0;
