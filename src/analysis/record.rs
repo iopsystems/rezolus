@@ -46,7 +46,7 @@
 /// those in its smoothing window that pass. `magnitude` is computed from the
 /// smoothed value there, so it can be below the detection threshold.
 /// v10: on a quantile of a histogram scraped from Prometheus (recorded with
-/// its `_count` and `_sum` counters), that floor is 3 of the `le` bounds the
+/// its `_count` and `_sum` counters), that floor is 2 of the `le` bounds the
 /// histogram's observations reached in the recording, not 3 bucket widths.
 pub const RECORD_SCHEMA_VERSION: u32 = 10;
 

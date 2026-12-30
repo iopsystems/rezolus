@@ -585,11 +585,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   of it. On a quantile of a histogram scraped from Prometheus (recognized by
   the `_count` and `_sum` counters recorded beside it), the recorder's bucket
   is about 1% wide around each `le` bound, so the floor counts bounds
-  instead: a sample must be at least 3 bounds from its neighbours. Only the
+  instead: a sample must be at least 2 bounds from its neighbours, so a
+  quantile that hops between two adjacent bounds is not listed. Only the
   bounds that the histogram's observations reached somewhere in the
   recording count: a jump is not counted as crossing a bound that no
-  observation reached. A sample that no longer passes can still be part of a
-  LevelShift. The sweep prints counts by kind. `extract-features` records
+  observation reached, and a histogram whose observations reached two or
+  fewer bounds never has a PointOutlier or Combined on its quantiles. A
+  scraped histogram recorded without both counters keeps the floor of 3
+  bucket widths, so its hops between bounds are still listed. A sample that
+  no longer passes can still be part of a LevelShift: on such a quantile a
+  sustained step that was listed as Combined is listed as a LevelShift. The sweep prints counts by kind. `extract-features` records
   are schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
