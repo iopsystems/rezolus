@@ -33,7 +33,7 @@ pub static CLOCK_MAXIMUM_ERROR: LazyGauge = LazyGauge::new(Gauge::default);
 
 #[metric(
     name = "clock_estimated_error",
-    description = "The time daemon's estimated error of the system clock (adjtimex esterror). The kernel holds 16 s at boot and after a clock step, until a daemon sets a value. It does not change if the daemon stops",
+    description = "The time daemon's estimated error of the system clock (adjtimex esterror). The kernel holds 16 s at boot and after a clock step, until a daemon sets a value. It does not change if the daemon stops. systemd-timesyncd always writes 0, which is not an estimate",
     metadata = { unit = "nanoseconds", acq_group = "clock_sync_adjtimex" }
 )]
 pub static CLOCK_ESTIMATED_ERROR: LazyGauge = LazyGauge::new(Gauge::default);

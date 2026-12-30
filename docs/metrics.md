@@ -299,9 +299,11 @@ What these do not cover:
   metadata` prints the latest difference between them on its `clock` line
   (`latest offset`), where such a step shows. A recording still being
   written shows no offset until its first segment is sealed.
-- The kernel knows only what the time daemon tells it. `maxerror` is the
-  daemon's own bound plus 500 µs for each second since it last wrote one, so
-  it is no better than the daemon's estimate.
+- The kernel knows only what the time daemon tells it. `maxerror` is what the
+  daemon last wrote plus 500 µs for each second since, so it is no better than
+  the daemon's estimate. systemd-timesyncd writes 0 to both fields at each
+  update, so with it `clock_maximum_error` shows only the time since the last
+  update, and a `clock_estimated_error` of 0 is not an estimate.
 - 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
   daemon has written since boot or since the last clock step, the clock can
   be off by any amount and `maxerror` still reads 16 s. A daemon that reports
@@ -310,8 +312,10 @@ What these do not cover:
   estimate.
 - A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
   passes 16 s, up to 8.9 hours after the daemon's last update. A
-  `clock_maximum_error` that keeps rising by 500 µs per second and never
-  drops back shows it sooner.
+  `clock_maximum_error` that rises by 500 µs per second for longer than the
+  daemon's longest poll interval, without dropping back, shows it sooner. A
+  running daemon also lets it rise between updates; systemd-timesyncd polls at
+  most every 2048 s by default, which is about 1 s of growth.
 - chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
   (clearing it would let the kernel copy the time to the RTC), while it still
   writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
