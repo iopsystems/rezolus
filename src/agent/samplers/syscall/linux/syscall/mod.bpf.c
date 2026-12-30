@@ -65,9 +65,9 @@ struct {
 
 // counters for syscalls
 // 0 - other
-// 1..16 - grouped syscalls defined in userspace in the `syscall_lut` map
-// 17..COUNTER_GROUP_WIDTH - padding: a bank is a whole number of cachelines
-//                           (17 counters round up to 24), matching the
+// 1..17 - grouped syscalls defined in userspace in the `syscall_lut` map
+// 18..COUNTER_GROUP_WIDTH - padding: a bank is a whole number of cachelines
+//                           (18 counters round up to 24), matching the
 //                           userspace `Counters` layout in bpf/counters.rs
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -236,6 +236,14 @@ struct {
     __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
 } sync_latency SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+} transfer_latency SEC(".maps");
+
 /*
  * per-cgroup counters
  */
@@ -376,6 +384,14 @@ struct {
     __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_syscall_sync SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_transfer SEC(".maps");
+
 // `btf` is a compile-time constant from each program below: the tp_btf
 // program reads the task group through a BTF task pointer, the raw_tp one
 // through bpf_probe_read_kernel() (see current_task_group() in cgroup.h).
@@ -434,6 +450,7 @@ static __always_inline void count_syscall(long id, bool btf) {
                 cgroup_zero(&cgroup_syscall_timer, cgroup_id);
                 cgroup_zero(&cgroup_syscall_event, cgroup_id);
                 cgroup_zero(&cgroup_syscall_sync, cgroup_id);
+                cgroup_zero(&cgroup_syscall_transfer, cgroup_id);
             }
 
             switch (group) {
@@ -484,6 +501,9 @@ static __always_inline void count_syscall(long id, bool btf) {
                 break;
             case 16:
                 cgroup_incr(&cgroup_syscall_sync, cgroup_id);
+                break;
+            case 17:
+                cgroup_incr(&cgroup_syscall_transfer, cgroup_id);
                 break;
             default:
                 cgroup_incr(&cgroup_syscall_other, cgroup_id);
@@ -611,6 +631,9 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, bool btf) {
         break;
     case 16:
         histogram_incr(&sync_latency, HISTOGRAM_POWER, lat);
+        break;
+    case 17:
+        histogram_incr(&transfer_latency, HISTOGRAM_POWER, lat);
         break;
     default:
         histogram_incr(&other_latency, HISTOGRAM_POWER, lat);

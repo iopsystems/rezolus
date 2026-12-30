@@ -23,7 +23,7 @@ pub static EVENTS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
 // `CGROUP_TLB_FLUSH_*` counters below share this ONE group: they are all
 // the `cgroup_cpu_tlb_flush` metric family (distinguished by the `reason`
 // label, backed by five separate BPF maps) — like-entities collapse per
-// principle 18, the same rule syscall_latency's 16 op-class histograms and
+// principle 18, the same rule syscall_latency's op-class histograms and
 // this sampler's own per-CPU `TLB_FLUSH_*` breakdown (via `cpu_counters`,
 // `EVENTS_ACQ` above) already apply.
 pub static CGROUP_EVENTS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
