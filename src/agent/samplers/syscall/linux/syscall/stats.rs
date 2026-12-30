@@ -745,4 +745,95 @@ mod op_class_tests {
             .collect();
         assert_eq!(bpf_switch("cgroup_incr(&"), expect);
     }
+
+    /// `CLONE_GROUP`, the class whose returns of 0 the sys_exit program
+    /// leaves out, is the index of `clone`, and the filter is in place.
+    /// Nothing else ties the define to the class order: with the wrong
+    /// number, every successful exec's latency (or no child's return) would
+    /// be dropped, and every other test would pass.
+    #[test]
+    fn bpf_clone_group_is_the_clone_class() {
+        let source = include_str!("mod.bpf.c");
+        let group: usize = source
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("#define CLONE_GROUP "))
+            .expect("mod.bpf.c defines CLONE_GROUP")
+            .trim()
+            .parse()
+            .expect("a numeric CLONE_GROUP");
+        assert_eq!(OPS[group], "clone", "CLONE_GROUP is {group}");
+
+        // The filter returns before the latency switch.
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let filter = lines
+            .iter()
+            .position(|l| *l == "if (group == CLONE_GROUP && ret == 0) {")
+            .expect("account_sys_exit leaves out a new task's return");
+        assert_eq!(lines[filter + 1], "return 0;");
+        let switch = lines[filter..]
+            .iter()
+            .position(|l| *l == "switch (group) {")
+            .expect("the latency switch follows the filter");
+        assert!(lines[filter..filter + switch]
+            .iter()
+            .all(|l| !l.contains("histogram_incr")));
+
+        // `ret` is sys_exit's second argument in both programs.
+        assert_eq!(
+            source
+                .matches("account_sys_exit((struct pt_regs*)ctx[0], (long)ctx[1], ")
+                .count(),
+            2
+        );
+    }
+
+    /// Every per-cgroup map the switch increments is zeroed when a cgroup is
+    /// first seen, and nothing else is.
+    #[test]
+    fn bpf_cgroup_maps_are_zeroed() {
+        let mut zeroed: Vec<&str> = include_str!("mod.bpf.c")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("cgroup_zero(&"))
+            .map(|rest| rest.split(',').next().unwrap())
+            .collect();
+        zeroed.sort_unstable();
+        let mut expect: Vec<&str> = CGROUP_COUNTERS.iter().map(|(map, _)| *map).collect();
+        expect.sort_unstable();
+        assert_eq!(zeroed, expect);
+    }
+
+    /// The `SkelExt::map` arms in mod.rs, as (name, field) pairs.
+    fn skel_map_arms() -> Vec<(String, String)> {
+        include_str!("mod.rs")
+            .lines()
+            .filter_map(|l| {
+                let (name, field) = l.trim().split_once(" => &self.maps.")?;
+                let name = name.strip_prefix('"')?.strip_suffix('"')?;
+                let field = field.strip_suffix(',')?;
+                Some((name.to_string(), field.to_string()))
+            })
+            .collect()
+    }
+
+    /// `SkelExt::map` binds each name to the map of that name, and has an arm
+    /// for every counter and histogram map. A name bound to another class's
+    /// map compiles, and only a run on Linux would show its counts under the
+    /// wrong `op`.
+    #[test]
+    fn skel_map_binds_each_name_to_its_map() {
+        let arms = skel_map_arms();
+        for (name, field) in &arms {
+            assert_eq!(name, field, "SkelExt::map binds {name} to {field}");
+        }
+        for map in CGROUP_COUNTERS
+            .iter()
+            .map(|(m, _)| *m)
+            .chain(LATENCIES.iter().map(|(m, _)| *m))
+        {
+            assert!(
+                arms.iter().any(|(name, _)| name == map),
+                "SkelExt::map has no arm for {map}"
+            );
+        }
+    }
 }

@@ -138,17 +138,30 @@ mod tests {
 
     const CLONE: &[&str] = &["clone", "clone3", "fork", "vfork"];
 
-    /// The process-control calls that stay in class 11 now that exec and
-    /// task creation have classes of their own.
+    /// Class 11, process control: what stays after exec and task creation
+    /// moved to classes of their own. `waitpid` is in neither the x86_64 nor
+    /// the aarch64 table.
     const PROCESS: &[&str] = &[
         "exit",
         "exit_group",
         "wait4",
         "waitid",
+        "waitpid",
         "kill",
         "tkill",
         "tgkill",
         "ptrace",
+        "prctl",
+        "setpgid",
+        "getpgid",
+        "setpriority",
+        "getpriority",
+        "sched_setaffinity",
+        "sched_getaffinity",
+        "sched_setscheduler",
+        "sched_getscheduler",
+        "sched_setparam",
+        "sched_getparam",
     ];
 
     /// Every syscall of `class` that an architecture has maps to `group`, and
@@ -256,31 +269,29 @@ mod tests {
         );
     }
 
-    /// The process-control calls that did not move stay in class 11, on
-    /// both architectures.
+    /// The process-control calls that did not move are all of class 11 on
+    /// both architectures, and nothing else is.
     #[test]
     fn process_group_keeps_the_rest() {
-        for (arch, name) in [
-            (
-                "x86_64",
-                syscall_numbers::x86_64::sys_call_name as fn(i64) -> Option<&'static str>,
-            ),
-            ("aarch64", syscall_numbers::aarch64::sys_call_name),
-        ] {
-            let lut = lut_from(name);
-            let mut found: Vec<&str> = Vec::new();
-            for (id, g) in lut.iter().enumerate() {
-                let Some(n) = name(id as i64) else { continue };
-                if PROCESS.contains(&n) {
-                    assert_eq!(*g, 11, "{arch}: {n} (id {id}) is not in process");
-                    found.push(n);
-                }
-            }
-            found.sort_unstable();
-            let mut expect = PROCESS.to_vec();
-            expect.sort_unstable();
-            assert_eq!(found, expect, "{arch}: process syscalls in the table");
-        }
+        let expect: Vec<&str> = PROCESS
+            .iter()
+            .copied()
+            .filter(|n| *n != "waitpid")
+            .collect();
+        check_class(
+            "x86_64",
+            syscall_numbers::x86_64::sys_call_name,
+            PROCESS,
+            11,
+            &expect,
+        );
+        check_class(
+            "aarch64",
+            syscall_numbers::aarch64::sys_call_name,
+            PROCESS,
+            11,
+            &expect,
+        );
     }
 
     #[test]

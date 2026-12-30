@@ -2528,8 +2528,9 @@ The `exec` class is `execve` and `execveat`, and the `clone` class is the
 calls that create a task: `clone`, `clone3`, `fork` and `vfork`. aarch64 has
 only `clone` and `clone3`, and glibc's `fork()` and `pthread_create()` call
 `clone` or `clone3` on both architectures, so `clone` counts threads as well
-as processes. A call is counted when it enters, so both counters count
-attempts, failed or not. `process` keeps the rest of process control: `exit`,
+as processes. A call is counted when it enters, so both counters count every
+attempt that seccomp lets through, failed or not; a call seccomp rejects is
+not counted. `process` keeps the rest of process control: `exit`,
 `exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
 the process-group and priority calls, and the scheduler-policy calls.
 
@@ -2538,31 +2539,49 @@ matched by thread id. For `exec` that is:
 
 - a failed exec: the time until the error is returned;
 - a successful exec: the time to replace the program, until the thread returns
-  into the new one. On aarch64 kernels before 6.0 the return from a successful
-  exec carries no syscall number and is not recorded;
+  into the new one. On an aarch64 kernel without the change that keeps the
+  syscall number across exec (in mainline from 6.0, and in the stable
+  releases 5.4.211, 5.10.137, 5.15.61, 5.18.18 and 5.19.2 and later in each
+  series), that return carries no syscall number and is not recorded;
+- a successful exec, on x86_64, of a 32-bit program by a 64-bit process:
+  counted as `exec`, but the kernel reports its return with the 32-bit
+  `execve` number, which is `munmap` in the 64-bit table, so the latency is
+  recorded under `memory`. An x32 program's is recorded under `other`;
 - an exec from a thread other than the process's first: not recorded, as a
   rule. The thread takes the first thread's id, and its return finds no entry
-  under that id.
+  under that id. If the first thread had called `exit` (not `exit_group`)
+  before, its entry is still there, and the exec is recorded with a latency
+  timed from that `exit`, which can be of any length;
+- on x86_64, a program the kernel starts itself (a usermode helper, such as
+  `modprobe` or a core dump pipe): the new task returns from its exec without
+  having entered one, and is recorded under `exec` when its thread id holds an
+  entry an earlier thread with that id left unmatched, with a latency of any
+  length. aarch64 kernels do not trace that return.
+
+So the `exec` latencies can hold rare values of any length.
 
 For `clone` the latency is the caller's: the time to create the task, which
 for a `fork` includes copying the page tables. A `vfork`, or a `clone` or
 `clone3` with `CLONE_VFORK` as `posix_spawn()` makes, returns only when the
 child has called exec or exited, so its latency includes the child's run until
-then. The new task also returns from the call, with 0, but it never entered it,
-and that return is not recorded.
+then. The new task also returns from the call, with 0, but it never entered
+it. That return is not recorded: on x86_64 the agent leaves it out, and
+aarch64 kernels do not trace it.
 
-Agents before 6.0.0-alpha.218 count `execve`, `execveat`, `clone`, `fork` and
+Agents before 6.0.0-alpha.219 count `execve`, `execveat`, `clone`, `fork` and
 `vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
 lower than in a recording from an earlier agent. To compare the counts with
 such a recording, compare the sum of `process`, `exec`, `clone` and `other`
 with its sum of `process` and `other` (and `transfer` with its `other`, for an
 agent before 6.0.0-alpha.217); `clone3` cannot be told apart from the other
 task-creation calls. For `syscall_latency`, merge the histograms the same way
-before taking a quantile, since quantiles do not add. Earlier agents also
-recorded the new task's return from a task-creation call under `process`,
+before taking a quantile, since quantiles do not add. On x86_64, earlier
+agents also recorded the new task's return from a task-creation call, under
+`process` for `clone`, `fork` and `vfork` and under `other` for `clone3`,
 timed from whatever entry its thread id last left unmatched (often the `exit`
-of the previous thread with that id), so their `process` latencies can hold
-values of any length that no class now records.
+of the previous thread with that id), so their `process` and `other`
+latencies can hold values of any length that this agent does not record.
+aarch64 kernels do not trace that return.
 
 ## TCP
 

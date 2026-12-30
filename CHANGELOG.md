@@ -418,11 +418,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
-- **`syscall_latency` no longer records a new task's return from `clone` or
-  `fork`.** The new task returns from the call without having entered it, so
-  its latency was timed from whatever entry its thread id had left unmatched,
-  such as the `exit` of an earlier thread with that id, and could be of any
-  length. Earlier agents recorded it under `op="process"`.
+- **`syscall_latency` no longer records a new task's return from the call
+  that created it.** The new task returns from `clone`, `clone3`, `fork` or
+  `vfork` without having entered it, so its latency was timed from whatever
+  entry its thread id had left unmatched, such as the `exit` of an earlier
+  thread with that id, and could be of any length. On x86_64, earlier agents
+  recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
+  `op="other"` for `clone3`. aarch64 kernels do not trace that return.
 
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
@@ -1207,7 +1209,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   read. `op="process"` falls by the calls that moved, and `op="other"` by
   `clone3`, which `pthread_create()` tries first in recent glibc. To compare
   with a recording from an earlier agent, compare the sum of `process`,
-  `exec`, `clone` and `other` with its sum of `process` and `other`; for
+  `exec`, `clone` and `other` (and `transfer`, for an agent before
+  6.0.0-alpha.217) with its sum of `process` and `other`; for
   `syscall_latency`, merge the histograms before taking a quantile. The
   Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
   what their latencies hold. (#1585)
