@@ -464,11 +464,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   reports one (Linux 5.17 and later).** It compared the `kfree_skb`
   tracepoint's reason with the numbers in the kernel headers Rezolus is
   built against, but the kernel inserts new drop reasons in the middle of
-  the list, so the numbers differ between releases. The counts were right on
-  Linux 5.19 to 6.1. On 5.17, 5.18 and 6.2 and later `network_drop` counted
-  some reasons it does not name and missed some that it does. From 6.2 it
-  counted packets arriving with no socket to receive them, and missed TCP
-  checksum errors and a full CPU backlog. Each reason is now looked up in
+  the list, so the numbers differ between releases, and between updates of
+  one stable release. The counts were right on Linux 5.19 to 6.1. On 5.17,
+  5.18 and 6.2 and later `network_drop` counted some reasons it does not name
+  and missed some that it does. From 6.2 it counted packets arriving with no
+  socket to receive them, and missed drops that depend on the exact kernel: on
+  6.12.111, for example, a full CPU backlog, IP checksum errors and failed
+  neighbour resolution. Each reason is now looked up in
   the running kernel's own list, so on those kernels `network_drop` changes:
   it is lower where ordinary events were counted and higher where drops were
   missed. A reason the running kernel does not define is not counted (Linux

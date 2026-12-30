@@ -32,9 +32,9 @@ struct {
 // Compare the tracepoint's reason with the running kernel's value of each
 // counted SKB_DROP_REASON_*, relocated by CO-RE. The constants in the bundled
 // vmlinux.h are not usable here: the kernel inserts new reasons in the middle
-// of enum skb_drop_reason, so the numbers differ between releases (NO_SOCKET
-// is 2 in v6.1 and 3 in v6.12; CPU_BACKLOG is 46 in v6.1, 56 in v6.12 and 66
-// in v7.4), and a switch on them counts other reasons on most kernels.
+// of enum skb_drop_reason, so the numbers differ between releases, and within
+// a stable series too (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111
+// and 66 in v7.4), and a switch on them counts other reasons on most kernels.
 //
 // Each comparison is guarded by bpf_core_enum_value_exists: a kernel whose
 // enum lacks a value (v5.17 and v5.18 lack several; v7.4 has no HDR_TRUNC)
