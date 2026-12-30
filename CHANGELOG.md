@@ -32,6 +32,26 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The agent's `systeminfo` records the host's block devices as `storage`:
+  per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
+  model, serial, firmware revision, namespace id, capacity, logical and
+  physical block size, rotational, I/O scheduler, `nr_requests`,
+  `max_sectors_kb`, partitions with their sizes, and mount points, read from
+  sysfs with no extra capability (Linux only); a device-mapper device's name
+  and the devices a dm or md device is built on; at most 16 mounts of a
+  filesystem's root per device or partition, with a count of the rest. Loop,
+  RAM disk and zram devices are left out. Hidden devices (the per-path disks
+  of a native NVMe multipath namespace) are left out too, as `lsblk` does. A
+  field sysfs does not give is left out. The agent waits at most one second
+  for the inventory, so a stuck disk does not hold up the rest of the system
+  summary; past that, the summary has no `storage` and the agent logs a
+  warning. `storage` puts drive serial numbers, mount paths and device-mapper
+  names in recordings and in the agent's `/systeminfo` response. Mount paths
+  and device-mapper names can contain user, container or volume names, and a
+  dm-crypt name can contain the volume's UUID. The viewer's System Info page
+  shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
+  block; a recording without the field opens as before, with neither.
+  (#1293)
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
@@ -418,6 +438,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The `tcp_mib` metrics say they cover only the agent's network
+  namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
+  so on Linux they leave out connections in other network namespaces, such as
+  those of containers that have their own. Each description now says so, and
+  `docs/metrics.md` lists which TCP samplers cover every namespace. The values
+  are unchanged. (#1742)
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
