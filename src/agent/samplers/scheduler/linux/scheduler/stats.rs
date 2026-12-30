@@ -280,3 +280,29 @@ static TASK_CREATE_ACQ_REG: &'static AcquisitionGroup = &TASK_CREATE_ACQ;
     metadata = { unit = "tasks", acq_group = "scheduler_task_create" }
 )]
 pub static TASK_CREATE: CounterGroup = CounterGroup::new(MAX_CPUS);
+
+#[cfg(test)]
+mod tests {
+    /// `task_create` is counted in sched_wakeup_new, once per new task, at
+    /// the offset its counter group reads.
+    #[test]
+    fn bpf_source_counts_each_new_task() {
+        let source = include_str!("mod.bpf.c");
+        for text in [
+            "#define TASK_CREATE 0\n",
+            "} task_create SEC(\".maps\");\n",
+            concat!(
+                "static __always_inline int account__sched_wakeup_new(u64* ctx, bool btf) {\n",
+                "    /* TP_PROTO(struct task_struct *p) */\n",
+                "    struct task_struct* p = (void*)ctx[0];\n",
+                "    u32 pid = BTF_READ(btf, p, pid);\n",
+                "\n",
+                "    u32 cpu = bpf_get_smp_processor_id();\n",
+                "    if (cpu < MAX_CPUS)\n",
+                "        array_incr(&task_create, COUNTER_GROUP_WIDTH * cpu + TASK_CREATE);\n",
+            ),
+        ] {
+            assert!(source.contains(text), "mod.bpf.c lacks {text:?}");
+        }
+    }
+}

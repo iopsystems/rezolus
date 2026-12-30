@@ -584,8 +584,8 @@ When the process ends by `exit_group` or by a fatal signal, the cause is that
 group exit's code. Otherwise, on kernels 6.1 and later, it is the code of the
 last thread to start exiting, and on older kernels the group leader's code.
 On those older kernels one window is left: a leader that has begun exiting
-but not yet stored its exit code, when another thread's exit ends the process,
-is read as `exit_zero`.
+but not yet stored its exit code is read as `exit_zero` if another thread
+counts the exit in that interval.
 
 A process whose thread execs from outside the group leader keeps its process:
 the old leader exits while the exec'ing thread lives on, and neither that exit
@@ -599,14 +599,18 @@ counts them, so the two do not pair up for kernel threads either.
 Every thread that exits after the process's last live thread has gone reads
 the process as ended. On kernels whose BTF shows `sched_process_exit` with a
 `group_dead` argument (mainline 6.16 and later), the kernel names the one
-exit that ended the process. Elsewhere, including any kernel without BTF, the
-threads that read the process as ended each insert it into a table, and only
-the insert that succeeds counts it. The table keeps 32 entries per CPU and
-evicts the oldest of the CPU that added them, so a process is counted twice
-only if that CPU sees 32 further processes end before the process's other
-threads finish exiting, and not at all if the kernel cannot allocate the
-entry. Both paths give the same counts; the table costs a hash insert per
-process exit.
+exit that ended the process. Elsewhere, including any kernel without BTF, a
+thread that reads the process as ended while other threads of it remain
+inserts the process into a table, and only the insert that succeeds counts
+it; a thread that reads it as ended and is its last thread counts it only if
+it is not in the table, and inserts nothing, so a single-threaded process
+never touches the table. The table keeps 32 entries per CPU and evicts the
+oldest of the CPU that added them, several at a time, so a process is counted
+twice only if that CPU inserts about 28 further multithreaded processes'
+exits before the process's last thread finishes exiting, and not at all if
+the insert fails because no entry can be reclaimed. The counts differ only in
+that case. The table costs a hash operation for each thread that reads the
+process as ended, up to one per thread of a killed process.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`

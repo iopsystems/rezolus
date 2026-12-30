@@ -658,8 +658,9 @@ mod lifecycle_tests {
     }
 
     /// The checks around the mapping that decide what is counted: kernel
-    /// threads are skipped, only a group's last exit counts, once, and the
-    /// code is the one wait_task_zombie reports.
+    /// threads are skipped, only a group's last exit counts, once (by the
+    /// group's identity, inserted only while other threads remain), the code
+    /// is the one wait_task_zombie reports, and each exec is counted.
     #[test]
     fn bpf_source_counts_a_process_once_by_its_wait_status() {
         let source = include_str!("mod.bpf.c");
@@ -667,13 +668,35 @@ mod lifecycle_tests {
             "#define PF_KTHREAD 0x00200000\n",
             "#define SIGNAL_GROUP_EXIT 0x00000004\n",
             "    if (BPF_CORE_READ(task, flags) & PF_KTHREAD)\n        return;\n",
+            "    struct task_struct* task = (struct task_struct*)ctx[0];\n\n    count_exit(ctx, task, btf);\n",
+            "        group_dead = (bool)ctx[1];\n",
+            "        group_dead = BPF_CORE_READ(task, signal, live.counter) == 0;\n",
             "    if (!group_dead)\n        return;\n",
-            "        if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0)\n            return;\n",
+            "    if (!exit_group_dead_arg) {\n        struct exit_key key = {};\n",
+            "        key.tgid = BTF_READ(btf, task, tgid);\n",
+            "        key.start_time = BPF_CORE_READ(task, group_leader, start_time);\n",
+            concat!(
+                "        if (BPF_CORE_READ(task, signal, nr_threads) == 1) {\n",
+                "            // Every other thread is released, so any that read live as 0\n",
+                "            // has inserted.\n",
+                "            if (bpf_map_lookup_elem(&exit_counted, &key))\n",
+                "                return;\n",
+                "        } else if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0) {\n",
+                "            return;\n",
+                "        }\n",
+            ),
             "    u32 code = (signal_flags & SIGNAL_GROUP_EXIT)\n                   ? BPF_CORE_READ(task, signal, group_exit_code)\n                   : BPF_CORE_READ(task, group_leader, exit_code);\n",
             "    u32 cause = exit_cause(code);\n",
             "array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + cause);",
             "cgroup_count_exit(cgroup_id, cause);",
             "array_incr(&lifecycle, LIFECYCLE_GROUP_WIDTH * cpu + EXEC_OFFSET);",
+            concat!(
+                "    if (cgroup_attribution) {\n",
+                "        u32 cgroup_id = resolve_cgroup(task, btf);\n",
+                "        if (cgroup_id < MAX_CGROUPS)\n",
+                "            array_incr(&cgroup_exec, cgroup_id);\n",
+                "    }\n",
+            ),
         ] {
             assert!(source.contains(text), "mod.bpf.c lacks {text:?}");
         }

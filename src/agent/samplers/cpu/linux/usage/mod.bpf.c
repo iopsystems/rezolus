@@ -248,23 +248,35 @@ const volatile __u8 exit_group_dead_arg = 0;
  * signal->live, which do_exit decrements before this tracepoint: every thread
  * that reaches the tracepoint after the last decrement reads 0, and the
  * threads of a group killed together (a fatal signal, exit_group) reach it at
- * about the same time. So the exit is counted only by the thread whose
- * insert of the group's identity, its tgid and its leader's start time,
- * succeeds; the insert with BPF_NOEXIST is atomic, so of several threads
- * exactly one counts. With group_dead the map is not created.
+ * about the same time. So the exit is counted once by the group's identity,
+ * its tgid and its leader's start time:
+ *
+ * - A thread that reads live as 0 while signal->nr_threads is above 1 counts
+ *   only if its insert of the identity succeeds; the insert with BPF_NOEXIST
+ *   is atomic, so of several such threads exactly one counts.
+ * - A thread that reads nr_threads as 1 is the group's only thread left:
+ *   nr_threads falls in __exit_signal, when a thread is released, a zombie
+ *   leader still counts in it, and a thread is released after it passes this
+ *   tracepoint. Any other thread that read live as 0 has therefore already
+ *   inserted, so this one counts only if the identity is absent, and inserts
+ *   nothing. A single-threaded process never inserts.
+ *
+ * With group_dead the map is not created.
  *
  * A hash map, against principle 5: the key is a (tgid, start time) pair, and
  * an array slot taken by another group would count this one twice or not at
- * all. It is written only by a thread that reads signal->live as 0, a few
- * times per process exit, never on a scheduler or per-event path.
+ * all. It is written only by a multithreaded process's threads that read
+ * signal->live as 0, up to one hash operation per thread of a killed
+ * process, never on a scheduler or per-event path.
  *
  * LRU, with a list per CPU (BPF_F_NO_COMMON_LRU): an entry is needed only
  * while the group's other threads finish do_exit, and is evicted only by
  * later inserts on the CPU that made it. Userspace sets max_entries to
  * EXIT_DEDUP_PER_CPU per possible CPU. A group is counted twice only when
- * that CPU counts EXIT_DEDUP_PER_CPU other process exits before the group's
- * other threads reach this tracepoint; it is not counted when the insert
- * fails for want of memory.
+ * that CPU inserts for about EXIT_DEDUP_PER_CPU other multithreaded process
+ * exits (eviction frees several entries at a time) before the group's last
+ * thread reaches this tracepoint, and not at all if the insert fails because
+ * no entry can be reclaimed.
  */
 #define EXIT_DEDUP_PER_CPU 32
 
@@ -1080,8 +1092,9 @@ static __always_inline void retire_task(struct task_struct* task, bool btf, u32 
  * code, when the group's last thread enters do_exit, so it is always set by
  * the time the last thread reaches this tracepoint. Before 6.1, a group that
  * ends without a group exit is read from the leader's exit_code, which
- * do_exit stores after decrementing signal->live: a leader still between the
- * two when another thread's exit ends the group reads as exit_zero.
+ * do_exit stores after decrementing signal->live: a leader that has begun
+ * exiting but not yet stored its code is read as exit_zero if another thread
+ * counts the exit in that interval.
  *
  * A core dump before 5.17 sets SIGNAL_GROUP_COREDUMP in place of
  * SIGNAL_GROUP_EXIT while it runs, but the dumping thread is alive until it
@@ -1117,8 +1130,14 @@ static __always_inline void count_exit(u64* ctx, struct task_struct* task, bool 
         key.tgid = BTF_READ(btf, task, tgid);
         key.start_time = BPF_CORE_READ(task, group_leader, start_time);
         u8 one = 1;
-        if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0)
+        if (BPF_CORE_READ(task, signal, nr_threads) == 1) {
+            // Every other thread is released, so any that read live as 0
+            // has inserted.
+            if (bpf_map_lookup_elem(&exit_counted, &key))
+                return;
+        } else if (bpf_map_update_elem(&exit_counted, &key, &one, BPF_NOEXIST) != 0) {
             return;
+        }
     }
 
     u32 signal_flags = BPF_CORE_READ(task, signal, flags);
