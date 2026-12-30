@@ -193,6 +193,7 @@ capabilities the BPF samplers need, as on the host.
 - [Syscall](#syscall)
   - [syscall](#syscall-1)
 - [TCP](#tcp)
+  - [Network namespace scope](#network-namespace-scope)
   - [tcp_connect_latency](#tcp_connect_latency)
   - [tcp_mib](#tcp_mib)
   - [tcp_packet_latency](#tcp_packet_latency)
@@ -2528,6 +2529,34 @@ calls for these, so they have a class of their own. Agents before
 
 Metrics related to TCP connections and performance.
 
+### Network namespace scope
+
+On Linux, TCP metrics come from two kinds of source, and they cover different
+parts of a host that runs workloads in their own network namespaces
+(containers):
+
+- **The agent's own network namespace only**: every `tcp_mib` metric. They are
+  read from `/proc/net/snmp` and `/proc/net/netstat`, and those files show
+  the counters of the network namespace of the process reading them. An agent
+  in the host namespace does not see connections, retransmissions, losses or
+  drops of a container that has its own namespace, and an agent in a container sees
+  only that container's. `tcp_established_connections`, for example, counts
+  the connections of the agent's namespace, not the host's.
+- **Every network namespace on the host**: the BPF samplers `tcp_connect_latency`,
+  `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit` and `tcp_traffic`.
+  Their programs attach to kernel functions and tracepoints that run for
+  every TCP socket (`tcp_v4_connect`, `tcp_v6_connect`, `inet_sock_set_state`,
+  `tcp_destroy_sock`, `tcp_probe`, `tcp_rcv_space_adjust`,
+  `tcp_rcv_established`, `tcp_retransmit_skb`, `tcp_sendmsg`,
+  `tcp_cleanup_rbuf`) and do not filter by namespace.
+
+So on a host with containers, `tcp_retransmit` (every namespace) can be far
+higher than `tcp_segments_retransmitted` (the agent's namespace), and
+`tcp_bytes` includes the traffic of connections that
+`tcp_established_connections` leaves out. They also count retransmissions differently; see the note under
+[tcp_mib](#tcp_mib). On macOS, which has no network namespaces, all of them
+cover the whole host.
+
 ### tcp_connect_latency
 
 Measures the time from `connect()` on a TCP socket to the end of its
@@ -2575,6 +2604,9 @@ the first segment received in `SYN_SENT`.
 |--------|-------------|----------|
 | `tcp_connect_latency` | Distribution of the time from `connect()` to the end of the handshake, in nanoseconds | `outcome`: `established`, `refused`, `timeout`, `error`, `aborted` |
 
+On Linux, covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_mib
 
 TCP counters the kernel keeps as SNMP MIBs, read from the `TcpExt` section of
@@ -2583,8 +2615,13 @@ These are counted by the kernel at each event site and are exposed only through
 those two files, so this sampler reads procfs rather than attaching probes.
 Each section is printed as a line of column names and a line of values; the
 columns vary by kernel version and are matched by name. A column the running
-kernel does not print leaves its metric absent rather than 0. The counts cover
-the agent's network namespace and include IPv4 and IPv6 together.
+kernel does not print leaves its metric absent rather than 0. The counts include
+IPv4 and IPv6 together.
+
+**Every metric in this table covers only the agent's own network namespace**:
+the two files show the counters of the network namespace of the process that
+reads them. Connections in other namespaces, such as containers', are not
+counted. See [Network namespace scope](#network-namespace-scope).
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -2648,6 +2685,9 @@ bottlenecks.
 |--------|-------------|----------|
 | `tcp_packet_latency` | Distribution of latency from a socket becoming readable until a userspace read | |
 
+On Linux, covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_receive
 
 Measures jitter and smoothed round trip time for TCP connections. These metrics
@@ -2661,6 +2701,9 @@ network latency conditions that affect all TCP-based communications.
 | `tcp_jitter` | Mean deviation of a TCP connection's round-trip time (mdev), sampled each time an established connection processes received data or ACKs | |
 | `tcp_srtt` | Smoothed round-trip time of a TCP connection, sampled each time an established connection processes received data or ACKs | |
 
+On Linux, covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_retransmit
 
 Counts TCP packet retransmissions. High retransmission rates may indicate
@@ -2670,6 +2713,9 @@ performance and efficiency.
 | Metric | Description | Metadata |
 |--------|-------------|----------|
 | `tcp_retransmit` | The number of TCP packets that were re-transmitted | |
+
+On Linux, covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 
@@ -2686,6 +2732,9 @@ behavior with network activity.
 | `tcp_bytes` | The number of bytes transferred over TCP | `direction={receive,transmit}` |
 | `tcp_packets` | The number of packets transferred over TCP | `direction={receive,transmit}` |
 | `tcp_size` | Distribution of the size of TCP packets | `direction={receive,transmit}` |
+
+On Linux, covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 
