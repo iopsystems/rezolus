@@ -194,6 +194,20 @@ pub static SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CPUS);
 )]
 pub static SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CPUS);
 
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "exec", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CPUS);
+
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "clone", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CPUS);
+
 /*
  * per-cgroup
  */
@@ -323,6 +337,20 @@ pub static CGROUP_SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
     metadata = { unit = "syscalls", op = "transfer", acq_group = "syscall_counts_cgroup" }
 )]
 pub static CGROUP_SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "exec", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "clone", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
 /*
  * latency
@@ -494,6 +522,22 @@ pub static SYSCALL_SYNC_LATENCY: RwLockCounterHistogram =
 pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
 
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "exec", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_EXEC_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "clone", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_CLONE_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
 /*
  * op-class tables
  */
@@ -503,7 +547,7 @@ pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
 
 /// The number of op classes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub const OP_CLASSES: usize = 18;
+pub const OP_CLASSES: usize = 20;
 
 /// The op classes in index order. An index is the group `syscall_lut()`
 /// gives a syscall, the counter's offset in a CPU's bank of the BPF
@@ -530,6 +574,8 @@ pub const OPS: [&str; OP_CLASSES] = [
     "event",
     "sync",
     "transfer",
+    "exec",
+    "clone",
 ];
 
 /// The per-CPU `syscall` counters, by index.
@@ -553,6 +599,8 @@ pub static COUNTERS: [&CounterGroup; OP_CLASSES] = [
     &SYSCALL_EVENT,
     &SYSCALL_SYNC,
     &SYSCALL_TRANSFER,
+    &SYSCALL_EXEC,
+    &SYSCALL_CLONE,
 ];
 
 /// The per-cgroup `cgroup_syscall` counters by index, each with its BPF map.
@@ -576,6 +624,8 @@ pub static CGROUP_COUNTERS: [(&str, &CounterGroup); OP_CLASSES] = [
     ("cgroup_syscall_event", &CGROUP_SYSCALL_EVENT),
     ("cgroup_syscall_sync", &CGROUP_SYSCALL_SYNC),
     ("cgroup_syscall_transfer", &CGROUP_SYSCALL_TRANSFER),
+    ("cgroup_syscall_exec", &CGROUP_SYSCALL_EXEC),
+    ("cgroup_syscall_clone", &CGROUP_SYSCALL_CLONE),
 ];
 
 /// The `syscall_latency` histograms by index, each with its BPF map.
@@ -599,6 +649,8 @@ pub static LATENCIES: [(&str, &RwLockCounterHistogram); OP_CLASSES] = [
     ("event_latency", &SYSCALL_EVENT_LATENCY),
     ("sync_latency", &SYSCALL_SYNC_LATENCY),
     ("transfer_latency", &SYSCALL_TRANSFER_LATENCY),
+    ("exec_latency", &SYSCALL_EXEC_LATENCY),
+    ("clone_latency", &SYSCALL_CLONE_LATENCY),
 ];
 
 #[cfg(test)]
@@ -692,5 +744,131 @@ mod op_class_tests {
             .map(|(i, (map, _))| (i, map.to_string()))
             .collect();
         assert_eq!(bpf_switch("cgroup_incr(&"), expect);
+    }
+
+    /// `CLONE_GROUP`, the class whose returns of 0 the sys_exit program
+    /// leaves out, is the index of `clone`, and the filter is in place.
+    /// Nothing else ties the define to the class order: with the wrong
+    /// number, every successful exec's latency (or no child's return) would
+    /// be dropped, and every other test would pass.
+    #[test]
+    fn bpf_clone_group_is_the_clone_class() {
+        let source = include_str!("mod.bpf.c");
+        let group: usize = source
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("#define CLONE_GROUP "))
+            .expect("mod.bpf.c defines CLONE_GROUP")
+            .trim()
+            .parse()
+            .expect("a numeric CLONE_GROUP");
+        assert_eq!(OPS[group], "clone", "CLONE_GROUP is {group}");
+
+        // The filter returns before the latency switch.
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let filter = lines
+            .iter()
+            .position(|l| *l == "if (group == CLONE_GROUP && ret == 0) {")
+            .expect("account_sys_exit leaves out a new task's return");
+        assert_eq!(lines[filter + 1], "return 0;");
+        let switch = lines[filter..]
+            .iter()
+            .position(|l| *l == "switch (group) {")
+            .expect("the latency switch follows the filter");
+        assert!(lines[filter..filter + switch]
+            .iter()
+            .all(|l| !l.contains("histogram_incr")));
+
+        // `ret` is sys_exit's second argument in both programs.
+        assert_eq!(
+            source
+                .matches("account_sys_exit((struct pt_regs*)ctx[0], (long)ctx[1], ")
+                .count(),
+            2
+        );
+    }
+
+    /// Every per-cgroup map the switch increments is zeroed when a cgroup is
+    /// first seen, and nothing else is.
+    #[test]
+    fn bpf_cgroup_maps_are_zeroed() {
+        let mut zeroed: Vec<&str> = include_str!("mod.bpf.c")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("cgroup_zero(&"))
+            .map(|rest| rest.split(',').next().unwrap())
+            .collect();
+        zeroed.sort_unstable();
+        let mut expect: Vec<&str> = CGROUP_COUNTERS.iter().map(|(map, _)| *map).collect();
+        expect.sort_unstable();
+        assert_eq!(zeroed, expect);
+    }
+
+    /// `CGROUP_IDENTITY_GROUPS` in mod.rs lists every `CGROUP_COUNTERS`
+    /// group, and nothing else. A group left out still counts, but its series
+    /// carry no cgroup labels, and only a run on Linux would show it.
+    #[test]
+    fn cgroup_identity_lists_every_cgroup_counter() {
+        let source = include_str!("mod.rs");
+        let block = source
+            .split_once("static CGROUP_IDENTITY_GROUPS:")
+            .expect("mod.rs defines CGROUP_IDENTITY_GROUPS")
+            .1
+            .split_once("]];")
+            .expect("CGROUP_IDENTITY_GROUPS ends with ]];")
+            .0;
+        let mut listed: Vec<&str> = block
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
+            .collect();
+        listed.sort_unstable();
+
+        // The statics CGROUP_COUNTERS names, from its definition in this file.
+        let mut expect: Vec<&str> = include_str!("stats.rs")
+            .split_once("pub static CGROUP_COUNTERS:")
+            .expect("stats.rs defines CGROUP_COUNTERS")
+            .1
+            .split_once("];")
+            .expect("CGROUP_COUNTERS ends with ];")
+            .0
+            .lines()
+            .filter_map(|l| l.trim().split_once(", &")?.1.strip_suffix("),"))
+            .collect();
+        assert_eq!(expect.len(), CGROUP_COUNTERS.len());
+        expect.sort_unstable();
+        assert_eq!(listed, expect);
+    }
+
+    /// The `SkelExt::map` arms in mod.rs, as (name, field) pairs.
+    fn skel_map_arms() -> Vec<(String, String)> {
+        include_str!("mod.rs")
+            .lines()
+            .filter_map(|l| {
+                let (name, field) = l.trim().split_once(" => &self.maps.")?;
+                let name = name.strip_prefix('"')?.strip_suffix('"')?;
+                let field = field.strip_suffix(',')?;
+                Some((name.to_string(), field.to_string()))
+            })
+            .collect()
+    }
+
+    /// `SkelExt::map` binds each name to the map of that name, and has an arm
+    /// for every counter and histogram map. A name bound to another class's
+    /// map compiles, and only a run on Linux would show its counts under the
+    /// wrong `op`.
+    #[test]
+    fn skel_map_binds_each_name_to_its_map() {
+        let arms = skel_map_arms();
+        for (name, field) in &arms {
+            assert_eq!(name, field, "SkelExt::map binds {name} to {field}");
+        }
+        for map in CGROUP_COUNTERS
+            .iter()
+            .map(|(m, _)| *m)
+            .chain(LATENCIES.iter().map(|(m, _)| *m))
+        {
+            assert!(
+                arms.iter().any(|(name, _)| name == map),
+                "SkelExt::map has no arm for {map}"
+            );
+        }
     }
 }
