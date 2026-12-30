@@ -652,7 +652,8 @@ enforces, and that reviewers must protect:
   block-op types, per-CPU banks, drives) share their sweep's single group;
   different metric families keep their own groups even when read
   back-to-back. `cpu_usage` is three counter families = three groups;
-  `syscall_latency` is sixteen class-instances of one family = one group.
+  `syscall_latency` is one family with an instance per syscall class = one
+  group.
 - **Device-visit sweeps** (`gpu_amd_smi`, `gpu_nvidia`): a loop that visits
   each device once and issues several independently-fallible calls per
   visit is ONE group, even though those calls span metric families — the

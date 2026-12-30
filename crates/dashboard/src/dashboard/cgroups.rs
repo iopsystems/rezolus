@@ -419,6 +419,7 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
         "Yield",
         "Filesystem",
         "Sync",
+        "Transfer",
         "Memory",
         "Process",
         "Query",

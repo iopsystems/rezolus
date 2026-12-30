@@ -1208,6 +1208,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
+  as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`
+  and `syscall_latency`, so `op="other"` falls on hosts that make these
+  calls. To compare `other` with an earlier recording, add the `transfer`
+  counts to it; for `syscall_latency`, merge the two histograms before taking
+  a quantile, since quantiles do not add. The Syscall and cgroups sections
+  chart the new class. (#1143)
+
 - **The MCP `query` tool returns at most 200 points or buckets per matrix
   series by default.** A series of more than `points` points (default 200) comes back
   as at most that many `buckets` `{t, min, lo, median, hi, max}`, with

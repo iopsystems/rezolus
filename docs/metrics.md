@@ -2538,8 +2538,8 @@ system call usage.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}`, `id`: the CPU the syscall entered on |
-| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}`, `name`: the name of the cgroup | |
+| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `id`: the CPU the syscall entered on |
+| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `name`: the name of the cgroup | |
 
 The latency distributions track how long system calls take to complete,
 which can reveal performance issues in the kernel or resource contention.
@@ -2547,13 +2547,25 @@ High system call latencies may indicate system-level bottlenecks.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}` |
+| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}` |
 
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
 `filesystem` (metadata calls that usually complete from cache) and `memory`
 so that their latency, a device round trip, is visible on its own. The class
 table is `syscall_lut()` in `src/agent/samplers/syscall/linux/mod.rs`.
+
+The `transfer` class is the calls that move or duplicate data without a `read`
+into a user buffer and a `write` out of it. `sendfile` copies between two file
+descriptors inside the kernel. `copy_file_range` does the same between two
+files, and the filesystem may share extents or copy on the server instead.
+`splice` moves data between a pipe and another descriptor. `tee` duplicates a
+pipe's contents into a second pipe without consuming them. `vmsplice` maps
+user memory into a pipe, or fills user memory from one. `sendfile64`, a 32-bit
+ABI call, is in the class too, but neither the x86_64 nor the aarch64 syscall
+table has it. A server that switches to `sendfile` trades `read` and `write`
+calls for these, so they have a class of their own. Agents before
+6.0.0-alpha.217 count them as `other`.
 
 ## TCP
 
