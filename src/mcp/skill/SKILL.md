@@ -16,11 +16,23 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
 ## Workflow
 
 1. **`describe_recording`** first. It says what the file holds: source,
-   agent version, time range, duration, and, for a multi-recording archive,
+   agent version, time range, duration, the block devices the agent
+   recorded (model, serial, firmware, namespace, capacity, LBA size,
+   partitions, mounts), and, for a multi-recording archive,
    the list of recordings with the `recording` selector that picks each.
    A Known Errata section lists metrics that the recording's agent version
    recorded wrongly or without what is needed to read them; do not draw
    conclusions from those metrics without accounting for the erratum.
+   A Sampler Health section, when the recording has one, lists the samplers
+   that were failed, degraded, PMU-limited, PMU-starved or unsupported when
+   the recorder connected: the values of such a sampler may be unmeasured or
+   stale, so do not read its zeros as idle or its flat lines as steady.
+   Disabled samplers are listed apart; that is configuration, not a fault.
+   No section means the recording does not say, not that every sampler was
+   healthy. An archive listed for
+   selection shows none; describe each recording with a selector.
+   `describe_metrics` puts a `Sampler health` line under each metric of such
+   a sampler.
 2. **`describe_metrics`** before any query. Metric names, types and labels
    come from the recording, not from memory. A counter is queried with
    `irate(name[1m])` (the per-step rate; `rate(name[5m])` is the average

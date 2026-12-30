@@ -43,7 +43,7 @@ pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
 #[metric(
     name = "network_drop",
-    description = "Packets dropped anywhere in the network stack due to errors, resource exhaustion, or policy enforcement.",
+    description = "Packets freed with a drop reason that indicates a device error, resource exhaustion, a checksum error, a malformed packet, or a neighbour or route failure (23 reasons). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
     metadata = { unit = "packets", acq_group = "network_interfaces_counters" }
 )]
 pub static NETWORK_DROP: LazyCounter = LazyCounter::new(Counter::default);

@@ -26,7 +26,7 @@
   "result": {
     "tools": [
       {
-        "description": "Describe a Rezolus performance recording with version and duration information, and the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it",
+        "description": "Describe a Rezolus performance recording with version and duration information, the recorded block devices (model, serial, firmware, namespace, capacity, LBA size, partitions and mounts) when systeminfo has them, the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it, and, when the recording carries the agent's sampler status, every sampler that was not active and healthy when the recorder connected (the values of such a sampler may be unmeasured or stale)",
         "inputSchema": {
           "properties": {
             "parquet_file": {
@@ -82,7 +82,7 @@
         "name": "analyze_correlation"
       },
       {
-        "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects",
+        "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects, and, when the recording carries the agent's sampler status, a line under each metric of a sampler that was not active and healthy when the recorder connected",
         "inputSchema": {
           "properties": {
             "parquet_file": {

@@ -183,6 +183,16 @@ pub fn snap(ts: u64, counters: Vec<Counter>, gauges: Vec<Gauge>) -> Snapshot {
 /// `sampler`, one count at `value`: the state at `ts`, which a reader never
 /// differences.
 pub fn snap_gauge_histogram(ts: u64, name: &str, sampler: &str, value: u64) -> Snapshot {
+    snap_one_histogram(ts, name, sampler, value, true)
+}
+
+/// A V2 snapshot at `ts` holding one cumulative histogram named `name` in
+/// `sampler`, one count at `value`.
+pub fn snap_histogram(ts: u64, name: &str, sampler: &str, value: u64) -> Snapshot {
+    snap_one_histogram(ts, name, sampler, value, false)
+}
+
+fn snap_one_histogram(ts: u64, name: &str, sampler: &str, value: u64, gauge: bool) -> Snapshot {
     let mut h = ::histogram::Histogram::new(7, 64).unwrap();
     h.increment(value).unwrap();
     let hist = metriken_exposition::Histogram::new(
@@ -198,14 +208,19 @@ pub fn snap_gauge_histogram(ts: u64, name: &str, sampler: &str, value: u64) -> S
         ]),
     )
     .with_window(Some(Window::new(ts - 50_000_000, ts)));
+    let (histograms, gauge_histograms) = if gauge {
+        (Vec::new(), vec![hist])
+    } else {
+        (vec![hist], Vec::new())
+    };
     Snapshot::V2(SnapshotV2 {
         systemtime: SystemTime::UNIX_EPOCH + Duration::from_nanos(ts),
         duration: Duration::ZERO,
         metadata: HashMap::new(),
         counters: Vec::new(),
         gauges: Vec::new(),
-        histograms: Vec::new(),
-        gauge_histograms: vec![hist],
+        histograms,
+        gauge_histograms,
     })
 }
 

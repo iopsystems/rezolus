@@ -303,6 +303,11 @@ When a Rezolus agent's metadata routes do not answer within the timeout, its
 recording is added without what they give (`systeminfo`, `descriptions`, and
 the `host` from `/systeminfo`), and a warning says so.
 
+A recording of a Linux Rezolus agent identifies the host it came from: its
+`systeminfo` holds the hostname, network interface names, drive serial
+numbers, mount paths and device-mapper names. Consider this before sharing a
+recording.
+
 ### KPI templates
 
 The viewer shows a service's KPI section from the template its recording

@@ -32,6 +32,62 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
+  `clock_maximum_error` and `clock_estimated_error`, from one read-only
+  `adjtimex` call every 10 s (`interval`), so a recording shows the state of
+  the host's system clock at each reading: whether the kernel considers it
+  synchronized, and the kernel's error bounds for it (#1058). The gauges do
+  not describe the recording's own timestamps, which are the clock's reading
+  at agent start plus monotonic time: if the clock is stepped after the agent
+  starts, `clock_synchronized` can read 1 while the timestamps keep the
+  original error until the agent restarts. The bounds are only what
+  the time daemon told the kernel: with no daemon, and after a clock step
+  until the daemon writes again, both sit at 16 s, which means unknown. On a
+  chrony host without `rtcsync`, `clock_synchronized` reads 0 while the
+  maximum error stays small. A sandbox that refuses the call reports the
+  sampler unsupported. The viewer's Rezolus section has a Clock card.
+- The agent's `systeminfo` records the host's block devices as `storage`:
+  per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
+  model, serial, firmware revision, namespace id, capacity, logical and
+  physical block size, rotational, I/O scheduler, `nr_requests`,
+  `max_sectors_kb`, partitions with their sizes, and mount points, read from
+  sysfs with no extra capability (Linux only); a device-mapper device's name
+  and the devices a dm or md device is built on; at most 16 mounts of a
+  filesystem's root per device or partition, with a count of the rest. Loop,
+  RAM disk and zram devices are left out. Hidden devices (the per-path disks
+  of a native NVMe multipath namespace) are left out too, as `lsblk` does. A
+  field sysfs does not give is left out. The agent waits at most one second
+  for the inventory, so a stuck disk does not hold up the rest of the system
+  summary; past that, the summary has no `storage` and the agent logs a
+  warning. `storage` puts drive serial numbers, mount paths and device-mapper
+  names in recordings and in the agent's `/systeminfo` response. Mount paths
+  and device-mapper names can contain user, container or volume names, and a
+  dm-crypt name can contain the volume's UUID. The viewer's System Info page
+  shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
+  block; a recording without the field opens as before, with neither.
+  (#1293)
+- `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
+  sampler status into each agent recording's metadata, under the new key
+  `sampler_status`: every sampler's state and health from `/status`, with only
+  the BPF programs that did not attach as expected (neither `ok` nor
+  `not_applicable`), read when the recorder connects and again after the agent
+  restarts. A restarted agent whose `/status` has no `samplers` clears the old
+  process's status rather than leaving it standing. `rezolus mcp
+  describe-recording` and the MCP `describe_recording` tool print a Sampler
+  Health section listing each sampler that was failed, degraded, PMU-limited,
+  PMU-starved or unsupported, with the reason, and the samplers disabled by
+  configuration apart; in a combined read, each line names its recording, and
+  the recordings without a status are named. `rezolus mcp describe-metrics`
+  and the `describe_metrics` tool put a `Sampler health` line under each
+  metric of such a sampler. The mark says that the values may not be
+  measurements; it does not say which counters were not measured. It is a
+  snapshot taken at connect: a sampler that degrades later in the same agent
+  process is not shown. A recording without the key (older ones, Prometheus
+  scrapes) gets no section and no marks. An agent whose `/status` has no
+  `samplers` array is now identified by `/status` too, rather than by its `/`
+  banner, and recorded without the key. `recording upgrade` of a 5.x combined
+  parquet keeps a source's sampler status only when that source had one input,
+  since 5.x combine kept one input's status for all of them.
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
@@ -131,7 +187,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `exit_zero`, `exit_nonzero`, `sigkill`, `sigsegv`, `sigbus`, `sigabrt` or
   `signal_other`. Both are per CPU, and per cgroup as `cgroup_process_exec`
   and `cgroup_process_exit` unless `cgroup_attribution = false`. Kernel
-  threads are not counted as exits. `scheduler` counts new tasks, threads and
+  threads are not counted as exits. On kernel 7.0 the exit counts can miss
+  some of a burst of exits; `docs/metrics.md` gives the test and the likely
+  cause. `scheduler` counts new tasks, threads and
   processes together, kernel threads included, as `task_create`. With
   `cpu_usage` disabled the exec and exit counts are absent. The
   Scheduler section plots the three, and the Cgroups section plots Execs,
@@ -431,6 +489,68 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`network_drop` counts the drop reasons it names on every kernel that
+  reports one (Linux 5.17 and later).** It compared the `kfree_skb`
+  tracepoint's reason with the numbers in the kernel headers Rezolus is
+  built against, but the kernel inserts new drop reasons in the middle of
+  the list, so the numbers differ between releases, and between updates of
+  one stable release. The counts were right on Linux 5.19 to 6.1. On 5.17,
+  5.18 and 6.2 and later `network_drop` counted some reasons it does not name
+  and missed some that it does. From 6.2 it counted packets arriving with no
+  socket to receive them, and missed drops that depend on the exact kernel: on
+  6.12.111, for example, a full CPU backlog, IP checksum errors and failed
+  neighbour resolution. Each reason is now looked up in
+  the running kernel's own list, so on those kernels `network_drop` changes:
+  it is lower where ordinary events were counted and higher where drops were
+  missed. A reason the running kernel does not define is not counted (Linux
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
+  metric's description no longer mentions policy enforcement: firewall drops
+  were never among the reasons it names.
+- **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
+  interval is no longer than the stream's.** A sweep held the group's lock
+  while it read cgroupfs, and the agent builds each stream frame just after
+  it starts the sweep, so the frame usually found the group locked and sent
+  no row for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
+  `--interval 1s`, one 614 s recording held 2 sweep rows instead of about 614.
+  The default 60 s interval loses none at a stream interval well below 60 s,
+  because a later frame is built before the next sweep starts. The sweep now
+  reads unlocked and takes the lock only to publish what it read, so a frame
+  built while it reads carries the previous sweep. A sweep is still lost
+  when the next one publishes before a frame has copied it: when a sweep
+  that was still running at its frame is followed by one that finishes
+  before its frame, or when a frame that would have copied it is built
+  during the next publish. The tagged prereleases 6.0.0-alpha.179 and
+  alpha.201 hold the lock for the whole sweep.
+- **`syscall_latency` no longer records a new task's return from the call
+  that created it.** The new task returns from `clone`, `clone3`, `fork` or
+  `vfork` without having entered it, so its latency was timed from whatever
+  entry its thread id had left unmatched, such as the `exit` of an earlier
+  thread with that id, and could be of any length. On x86_64, earlier agents
+  recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
+  `op="other"` for `clone3`. aarch64 kernels do not trace that return.
+
+- **The `tcp_mib` metrics say they cover only the agent's network
+  namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
+  so on Linux they leave out connections in other network namespaces, such as
+  those of containers that have their own. Each description now says so, and
+  `docs/metrics.md` lists which TCP samplers cover every namespace. The values
+  are unchanged. (#1742)
+- **The Network page says which TCP charts cover only the agent's network
+  namespace.** On Linux the Retransmission & Loss Recovery, Delayed ACKs &
+  Autocorking, Receive Window and Receive Memory groups count only the
+  agent's network namespace, while Packet Drops and TCP Retransmits count
+  every namespace on the host; each group's description now says so. On a
+  host with containers, TCP Retransmits can be far higher than Segments
+  Retransmitted.
+- **`docs/metrics.md` describes the `network_interfaces` metrics the agent
+  produces.** It listed `network_carrier_changes`,
+  `network_receive_errors_crc` and three other metrics from
+  `/sys/class/net` that no sampler produces; it now lists `network_drop`,
+  `network_transmit_busy`, `network_transmit_complete` and
+  `network_transmit_timeout`, with the tracepoints and kprobes they come
+  from. `network_ethtool`'s section now says it sees only the interfaces in
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
@@ -474,9 +594,26 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   sorted on the anomaly count.
   The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
   before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
-  and never LOW. `extract-features` records are schema 8. PointOutliers and
-  Combined anomalies on histogram-quantile series can still be
-  over-reported. (#1743)
+  and never LOW. (#1743)
+- **`rezolus mcp detect-anomalies` lists fewer false point anomalies.** A
+  `histogram_quantile` is the upper edge of a bucket, so a quantile near an
+  edge alternates between adjacent buckets. 5.x and the 6.0 alphas listed
+  such samples as PointOutlier or Combined, and also samples equal to their
+  neighbours. On a histogram quantile (`histogram_quantile`,
+  `histogram_quantiles` or `histogram_percentiles`) that returns one series,
+  a sample must now be at least 3 bucket widths from its neighbours; a
+  bucket that holds one value has no width, so this floor does not apply to
+  exact buckets, nor to a query that returns several series (such as
+  `histogram_quantiles([0.9, 0.99], ...)`), whose series are summed. On any
+  series it must differ from them by more than rounding. Where detection
+  flags a smoothed sample whose own raw sample does not pass, the raw sample
+  that deviates most among those in its smoothing window that pass is listed
+  in its place. Its printed `Value` is still the smoothed one. Another spike
+  in the same window, even one as high, can go unlisted. On series without
+  the bucket floor, the samples beside a spike can still be listed instead
+  of it. Quantiles of histograms scraped from Prometheus can still be
+  over-reported. The sweep prints counts by kind. `extract-features` records
+  are schema 9. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
@@ -1207,6 +1344,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   last focal release; `install.sh` still installs it there, with a warning.
 
 ### Changed
+
+- `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
+  `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so a rate of exec attempts or of task creation can be
+  read. `op="process"` falls by the calls that moved, and `op="other"` by
+  `clone3`, which `pthread_create()` tries first in recent glibc. To compare
+  with a recording from an earlier agent, compare the sum of `process`,
+  `exec`, `clone` and `other` (and `transfer`, for a 5.x agent or one
+  before 6.0.0-alpha.217) with its sum of `process` and `other`; for
+  `syscall_latency`, merge the histograms before taking a quantile. The
+  Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
+  what their latencies hold. (#1585)
 
 - `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
   as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`

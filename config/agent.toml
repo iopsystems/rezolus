@@ -204,6 +204,13 @@ enabled = true
 # requests = false   # drop the operation, byte, size, error and requeue counts
 # latency = false    # drop the latency histograms
 
+# Whether the system clock is synchronized, and the kernel's maximum and
+# estimated error for it, from one read-only adjtimex call per `interval`
+# (default 10s). Needs no privilege; reports unsupported where a sandbox refuses
+# the call. Linux only. See docs/metrics.md#clock_sync.
+[samplers.clock_sync]
+# interval = "10s"
+
 # BPF sampler that collects CPU CFS bandwidth control and throttling stats,
 # and each cgroup's cpuset CPU count (`cgroup_cpuset_cpus`). The cpuset files
 # are read after an event that can change them, at most once per `interval`
@@ -510,7 +517,12 @@ enabled = false
 # /proc/net/snmp (Tcp): delayed ACKs, RTOs and loss recovery, zero-window
 # advertisements and drops, receive-memory pruning and drops, listen-queue
 # overflows, aborts, resets and established connections. One read of each file
-# per refresh. See docs/metrics.md#tcp_mib. On macOS, a subset from the
+# per refresh. On Linux these cover only the agent's own network namespace:
+# connections in other network namespaces, such as those of containers that
+# have their own, are not counted. The BPF TCP samplers (tcp_connect_latency,
+# tcp_packet_latency, tcp_receive, tcp_retransmit, tcp_traffic) cover every
+# network namespace. See docs/metrics.md#tcp_mib and
+# docs/metrics.md#network-namespace-scope. On macOS, a subset from the
 # net.inet.tcp.stats sysctl, as root; see docs/metrics.md#tcp-on-macos.
 [samplers.tcp_mib]
 

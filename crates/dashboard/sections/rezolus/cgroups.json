@@ -228,6 +228,14 @@
                       "lower": "process"
                     },
                     {
+                      "title": "Exec",
+                      "lower": "exec"
+                    },
+                    {
+                      "title": "Clone",
+                      "lower": "clone"
+                    },
+                    {
                       "title": "Query",
                       "lower": "query"
                     },
@@ -754,6 +762,14 @@
                     {
                       "title": "Process",
                       "lower": "process"
+                    },
+                    {
+                      "title": "Exec",
+                      "lower": "exec"
+                    },
+                    {
+                      "title": "Clone",
+                      "lower": "clone"
                     },
                     {
                       "title": "Query",

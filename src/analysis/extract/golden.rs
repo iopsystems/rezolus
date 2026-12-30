@@ -542,7 +542,7 @@ mod tests {
     /// means engine behavior changed — re-review the new capture before
     /// re-pasting; don't just make the test pass.
     const GOLDEN: &str = r#"{
-  "schema_version": 8,
+  "schema_version": 9,
   "context": {
     "source": "rezolus",
     "duration_s": 120.0,
@@ -554,6 +554,7 @@ mod tests {
       ],
       "subsystems_absent": [
         "blockio",
+        "clock_sync",
         "cpu_bandwidth",
         "cpu_branch",
         "cpu_cores",
