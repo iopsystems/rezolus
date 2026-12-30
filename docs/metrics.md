@@ -2017,9 +2017,10 @@ host-wide counters with no labels. Linux only.
 or later, where the tracepoint carries a drop reason; on an older kernel it
 stays at zero. The program compares the reason with the numbers Linux 5.19 to
 6.1 use. Other kernels number the reasons differently, so there `network_drop`
-misses some of the listed reasons and counts some that are not listed. `network_transmit_complete` and `network_transmit_busy` come
-from the `net:net_dev_xmit` tracepoint, on its return code. A packet sent
-through a veth and a bridge to a NIC is counted at each device.
+misses some of the listed reasons and counts some that are not listed.
+`network_transmit_complete` and `network_transmit_busy` come from the
+`net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
+veth and a bridge to a NIC is counted at each device.
 
 `network_transmit_timeout` comes from a kprobe on the timeout handler of each
 of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
