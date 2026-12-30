@@ -599,6 +599,15 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
         .map(|line| format!("\nAccelerator Driver: {line}"))
         .unwrap_or_default();
 
+    // A recording made before storage was recorded (or on macOS, where there
+    // is no sysfs to read it from) has none: the block is left out.
+    let storage = data
+        .metadata_get(crate::parquet_metadata::KEY_SYSTEMINFO)
+        .as_deref()
+        .and_then(storage_block)
+        .map(|block| format!("\n{block}"))
+        .unwrap_or_default();
+
     format!(
         "Recording Information\n\
          =====================\n\
@@ -607,7 +616,7 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
          Source: {}\n\
          Recording Duration: {} ({:.1} seconds)\n\
          Start Time: {} (epoch: {:.0})\n\
-         End Time: {} (epoch: {:.0}){}",
+         End Time: {} (epoch: {:.0}){}{}",
         file_path,
         version,
         ::dashboard::identity::display_source(data),
@@ -617,8 +626,102 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
         start_time,
         end_datetime,
         end_time,
-        accelerator
+        accelerator,
+        storage
     )
+}
+
+/// The block devices a recording's `systeminfo` lists, one line per device
+/// and an indented line per partition: what `nvme list` and `lsblk` show.
+///
+/// `None` when `systeminfo` has no `storage` (written before it was
+/// recorded, or on macOS) or is unparseable. A field the agent could not
+/// read is left out of its line rather than printed blank.
+fn storage_block(systeminfo_json: &str) -> Option<String> {
+    let info: systeminfo::SystemSummary = serde_json::from_str(systeminfo_json).ok()?;
+    if info.storage.is_empty() {
+        return None;
+    }
+
+    let mounts = |mounts: &[systeminfo::MountSummary]| -> Option<String> {
+        if mounts.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "mounted {}",
+            mounts
+                .iter()
+                .map(|m| match &m.fstype {
+                    Some(fs) => format!("{} ({fs})", m.mountpoint),
+                    None => m.mountpoint.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    };
+
+    let mut out = String::from("Storage:");
+    for d in &info.storage {
+        let lba = match (d.logical_block_size, d.physical_block_size) {
+            (Some(l), Some(p)) if l != p => Some(format!("LBA {l} B (physical {p} B)")),
+            (Some(l), _) => Some(format!("LBA {l} B")),
+            (None, Some(p)) => Some(format!("physical block {p} B")),
+            (None, None) => None,
+        };
+        let fields: Vec<String> = [
+            d.vendor.clone(),
+            d.model.clone(),
+            d.size_bytes.map(decimal_bytes),
+            d.nsid.map(|n| format!("nsid {n}")),
+            lba,
+            d.metadata_bytes.map(|m| format!("metadata {m} B")),
+            d.firmware.as_ref().map(|f| format!("firmware {f}")),
+            d.serial.as_ref().map(|s| format!("serial {s}")),
+            d.controller.as_ref().map(|c| format!("controller {c}")),
+            d.transport.clone(),
+            d.generic.as_ref().map(|g| format!("generic {g}")),
+            d.rotational
+                .map(|r| if r { "rotational" } else { "non-rotational" }.to_string()),
+            d.scheduler.as_ref().map(|s| format!("scheduler {s}")),
+            d.nr_requests.map(|n| format!("nr_requests {n}")),
+            d.max_sectors_kb.map(|k| format!("max_sectors_kb {k}")),
+            mounts(&d.mounts),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        out.push_str(&format!("\n  {}", d.name));
+        if !fields.is_empty() {
+            out.push_str(&format!(": {}", fields.join(", ")));
+        }
+        for p in &d.partitions {
+            let fields: Vec<String> = [p.size_bytes.map(decimal_bytes), mounts(&p.mounts)]
+                .into_iter()
+                .flatten()
+                .collect();
+            out.push_str(&format!("\n    {}", p.name));
+            if !fields.is_empty() {
+                out.push_str(&format!(": {}", fields.join(", ")));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A capacity in decimal units, as drive vendors and `nvme list` state it.
+fn decimal_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
 }
 
 /// The accelerator driver(s) a recording was taken against, read out of its
@@ -3234,6 +3337,62 @@ pub(crate) mod tests {
             accelerator_driver_line(json).as_deref(),
             Some("nvidia 570.86.15; amd 6.8.5")
         );
+    }
+
+    /// `describe_recording` lists the recorded block devices, with what
+    /// `nvme list` shows, and leaves out a field the agent could not read.
+    #[test]
+    fn storage_is_listed_from_systeminfo() {
+        let store = metriken_query::MemoryStore::builder()
+            .source("rezolus")
+            .sampling_interval_ms(1000)
+            .build();
+        store.set_metadata(
+            crate::parquet_metadata::KEY_SYSTEMINFO,
+            r#"{"os":"linux","storage":[
+                {"name":"nvme0n1","controller":"nvme0","generic":"ng0n1","transport":"pcie",
+                 "model":"Example NVMe SSD","serial":"EXAMPLE0001","firmware":"1.0.0","nsid":1,
+                 "size_bytes":4000787030016,"logical_block_size":4096,"physical_block_size":4096,
+                 "rotational":false,"scheduler":"none",
+                 "partitions":[{"name":"nvme0n1p1","number":1,"size_bytes":536870912,
+                                "mounts":[{"mountpoint":"/boot/efi","fstype":"vfat"}]}]},
+                {"name":"vdb","size_bytes":1073741824}
+            ]}"#,
+        );
+        let out = format_recording_info("run.dendro", &store);
+        assert!(out.contains("\nStorage:\n"), "{out}");
+        assert!(
+            out.contains(
+                "  nvme0n1: Example NVMe SSD, 4.00 TB, nsid 1, LBA 4096 B, firmware 1.0.0, \
+                 serial EXAMPLE0001, controller nvme0, pcie, generic ng0n1, non-rotational, \
+                 scheduler none\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("    nvme0n1p1: 536.87 MB, mounted /boot/efi (vfat)"),
+            "{out}"
+        );
+        assert!(out.ends_with("  vdb: 1.07 GB"), "{out}");
+    }
+
+    /// A recording made before storage was recorded still describes, with
+    /// no storage block.
+    #[test]
+    fn a_recording_without_storage_has_no_storage_block() {
+        let store = metriken_query::MemoryStore::builder()
+            .source("rezolus")
+            .sampling_interval_ms(1000)
+            .build();
+        store.set_metadata(
+            crate::parquet_metadata::KEY_SYSTEMINFO,
+            r#"{"os":"linux","kernel":"6.8.0","cpus":4}"#,
+        );
+        let out = format_recording_info("old.dendro", &store);
+        assert!(out.contains("Recording Information"), "{out}");
+        assert!(!out.contains("Storage"), "{out}");
+        assert_eq!(storage_block(r#"{"storage":[]}"#), None);
+        assert_eq!(storage_block("not json"), None);
     }
 
     #[test]
