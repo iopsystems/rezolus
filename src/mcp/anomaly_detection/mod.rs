@@ -510,6 +510,13 @@ pub fn detect_anomalies(
 
     let (timestamps, values, bands) = extract_time_series(&query_result, &query)?;
     let resolution = value_resolution(&query, &bands);
+    let ladder = exposition_ladder(
+        data,
+        &query,
+        (start_time, end_time, step),
+        &values,
+        &resolution,
+    );
 
     if values.is_empty() {
         // No data: surface valid labels to help diagnose an over-restrictive selector
@@ -560,7 +567,13 @@ pub fn detect_anomalies(
         return Err("Query returned no data points. The metric might not exist or label selectors filtered out all series.".into());
     }
 
-    analyze(&query, timestamps, values, resolution, step)
+    analyze(
+        &query,
+        timestamps,
+        values,
+        Quantization { resolution, ladder },
+        step,
+    )
 }
 
 /// Each value's resolution (`Samples::resolution`) from the bands of
@@ -578,6 +591,132 @@ fn value_resolution(query: &str, bands: &[Option<(f64, f64)>]) -> Vec<Option<f64
         .collect()
 }
 
+/// For a quantile of a histogram scraped from Prometheus
+/// (`exposition_histogram`), each value's position on the ladder of buckets
+/// the histogram holds observations in at any time in the recording: 0 for
+/// the lowest, 1 for the next, and so on (`Quantization::ladder`). Empty for
+/// any other query, and when the histogram's buckets cannot be read.
+///
+/// The recorder counts each `le` bound's observations in the histogram
+/// bucket holding that bound, a bucket about 1% wide, so the band a quantile
+/// carries (`resolution`) is that bucket, not the gap between bounds the
+/// quantile hops across. Only buckets holding a bound are ever occupied, so
+/// the occupied buckets are the bounds the histogram's observations reached
+/// in the recording, and a hop between two adjacent bounds is one rung. A
+/// bound that no observation reached is no rung, so a jump across it counts
+/// one rung fewer than it crosses.
+fn exposition_ladder(
+    data: &dyn MetricsSource,
+    query: &str,
+    (start, end, step): (f64, f64, f64),
+    values: &[f64],
+    resolution: &[Option<f64>],
+) -> Vec<f64> {
+    if resolution.len() != values.len() {
+        return Vec::new();
+    }
+    let Some((metric, selector)) = quantile_histogram_selector(query) else {
+        return Vec::new();
+    };
+    if !exposition_histogram(data, metric) {
+        return Vec::new();
+    }
+    let Ok(QueryResult::HistogramHeatmap { result, .. }) =
+        data.query_range(&format!("histogram_heatmap({selector})"), start, end, step)
+    else {
+        return Vec::new();
+    };
+    let mut occupied: Vec<f64> = result
+        .data
+        .iter()
+        .filter(|&&(_, _, count)| count > 0.0)
+        .filter_map(|&(_, bucket, _)| result.bucket_bounds.get(bucket).copied())
+        .collect();
+    occupied.sort_by(f64::total_cmp);
+    occupied.dedup();
+    values
+        .iter()
+        .zip(resolution)
+        .map(|(&value, band)| rung(&occupied, value, band.unwrap_or(0.0)))
+        .collect()
+}
+
+/// The position, among a histogram's `occupied` bucket upper edges in
+/// ascending order, of the bucket a quantile `value` fell in, `value` being
+/// the upper edge of a band `band` wide: how many occupied buckets end below
+/// the band.
+fn rung(occupied: &[f64], value: f64, band: f64) -> f64 {
+    occupied.partition_point(|&bound| bound < value - band) as f64
+}
+
+/// Whether histogram `metric` was scraped from Prometheus exposition: the
+/// text format exposes a histogram with `<metric>_count` and `<metric>_sum`
+/// samples beside its buckets, and the recorder keeps both as counters. A
+/// histogram a Rezolus agent or another streaming producer records has
+/// neither.
+fn exposition_histogram(data: &dyn MetricsSource, metric: &str) -> bool {
+    data.has_histogram(metric)
+        && data.has_counter(&format!("{metric}_count"))
+        && data.has_counter(&format!("{metric}_sum"))
+}
+
+/// The histogram argument of the quantile function `query` calls, when it
+/// is a plain selector (a metric name with an optional `{...}` matcher
+/// list): the metric's name and the selector as written. `None` for any
+/// other query, such as one that calls more than one function on the
+/// histogram or nests the quantile in another expression.
+fn quantile_histogram_selector(query: &str) -> Option<(&str, &str)> {
+    let query = query.trim();
+    let open = query.find('(')?;
+    if !QUANTILE_FUNCTIONS.contains(&query[..open].trim_end()) || !query.ends_with(')') {
+        return None;
+    }
+    let arguments = &query[open + 1..query.len() - 1];
+    // The second top-level argument: the quantile (or a list of them) comes
+    // first, and a stride may follow.
+    let mut depth = 0i32;
+    let mut starts = vec![0];
+    let mut ends = Vec::new();
+    let mut quoted = false;
+    for (i, c) in arguments.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                ends.push(i);
+                starts.push(i + 1);
+            }
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    ends.push(arguments.len());
+    let selector = arguments.get(*starts.get(1)?..*ends.get(1)?)?.trim();
+    let name_end = selector
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .unwrap_or(selector.len());
+    let name = &selector[..name_end];
+    let rest = selector[name_end..].trim_start();
+    let valid_name = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':');
+    let matchers = rest.is_empty() || (rest.starts_with('{') && rest.ends_with('}'));
+    (valid_name && matchers).then_some((name, selector))
+}
+
+/// The histogram quantile functions, whose band is the bucket the quantile
+/// fell in (`reports_quantile_buckets`).
+const QUANTILE_FUNCTIONS: [&str; 3] = [
+    "histogram_quantile",
+    "histogram_quantiles",
+    "histogram_percentiles",
+];
+
 /// Whether `query` calls a histogram quantile function: `histogram_quantile`,
 /// `histogram_quantiles` or `histogram_percentiles`, by name followed by its
 /// opening parenthesis (whitespace allowed between them), which a metric or
@@ -587,39 +726,54 @@ fn value_resolution(query: &str, bands: &[Option<(f64, f64)>]) -> Vec<Option<f64
 ///
 /// The band is inclusive, `[start, end]`, so its width is one unit short of
 /// the bucket's, and a bucket that holds one value has width 0 and sets no
-/// floor beyond rounding. On a histogram scraped from Prometheus the
-/// recorder puts each `le` bound in a bucket about 1% wide, so the band is
-/// that bucket, not the gap between bounds a quantile hops across.
+/// floor beyond rounding. On a histogram scraped from Prometheus the band is
+/// the recorder's bucket holding an `le` bound, not the gap between bounds,
+/// and `exposition_ladder` is used instead.
 fn reports_quantile_buckets(query: &str) -> bool {
-    const FUNCTIONS: [&str; 3] = [
-        "histogram_quantile",
-        "histogram_quantiles",
-        "histogram_percentiles",
-    ];
-    FUNCTIONS.iter().any(|name| {
+    QUANTILE_FUNCTIONS.iter().any(|name| {
         query
             .match_indices(name)
             .any(|(at, _)| query[at + name.len()..].trim_start().starts_with('('))
     })
 }
 
+/// How finely each value of a series is known, parallel to its values; each
+/// part is empty when the series has none.
+#[derive(Debug, Default)]
+struct Quantization {
+    /// See `Samples::resolution`.
+    resolution: Vec<Option<f64>>,
+    /// See `Samples::ladder`.
+    ladder: Vec<f64>,
+}
+
 /// The analyses of one extracted series, `values` at `timestamps`, sampled
-/// every `step` seconds. `resolution` is each value's resolution (see
-/// `Samples::resolution`), parallel to `values`, or empty when the series has
-/// none. Non-finite values are left out and counted.
+/// every `step` seconds, with each value's `quantization`. Non-finite values
+/// are left out and counted.
 fn analyze(
     query: &str,
     timestamps: Vec<f64>,
     values: Vec<f64>,
-    resolution: Vec<Option<f64>>,
+    quantization: Quantization,
     step: f64,
 ) -> Result<AnomalyDetectionResult, Box<dyn std::error::Error>> {
     let received = values.len();
     let infinite_points = values.iter().filter(|v| **v == f64::INFINITY).count();
     let finite: Vec<bool> = values.iter().map(|v| v.is_finite()).collect();
     let keep = |i: &usize| finite[*i];
-    let resolution: Vec<Option<f64>> = if resolution.len() == received {
-        (0..received).filter(keep).map(|i| resolution[i]).collect()
+    let resolution: Vec<Option<f64>> = if quantization.resolution.len() == received {
+        (0..received)
+            .filter(keep)
+            .map(|i| quantization.resolution[i])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let ladder: Vec<f64> = if quantization.ladder.len() == received {
+        (0..received)
+            .filter(keep)
+            .map(|i| quantization.ladder[i])
+            .collect()
     } else {
         Vec::new()
     };
@@ -693,6 +847,7 @@ fn analyze(
             analysed: analysis_values,
             raw: &values,
             resolution: &resolution,
+            ladder: &ladder,
             smoothing_window: if use_smoothed {
                 ((smoothing_window / step).round() as usize).max(1)
             } else {
@@ -924,13 +1079,20 @@ struct Samples<'a> {
     /// histogram quantile's bucket), `None` where it has none; empty when the
     /// series has no resolution.
     resolution: &'a [Option<f64>],
+    /// Per raw value, its rung on the ladder of a histogram's occupied
+    /// buckets (a quantile of a histogram scraped from Prometheus, see
+    /// `exposition_ladder`), where a hop between adjacent buckets is one
+    /// rung; empty for any other series. When present it is used instead of
+    /// `resolution`, whose band is not the bucket the quantile hops across.
+    ladder: &'a [f64],
     /// How many raw samples each analysed value averages (see
     /// `smoothing_span`); 1 when `analysed` is `raw`.
     smoothing_window: usize,
 }
 
-/// How many times its resolution (a histogram quantile's bucket width) a
-/// sample must deviate from its neighbourhood to be a point outlier.
+/// How many times its resolution (a histogram quantile's bucket width), or
+/// how many rungs of its ladder (`Samples::ladder`), a sample must deviate
+/// from its neighbourhood to be a point outlier.
 const QUANTIZATION_MIN_STEPS: f64 = 3.0;
 
 /// Combine analyses to identify high-confidence anomalies
@@ -947,6 +1109,7 @@ fn identify_anomalies(
         analysed: values,
         raw: raw_values,
         resolution,
+        ladder,
         smoothing_window,
     } = series;
     let mut anomalies = Vec::new();
@@ -1188,7 +1351,8 @@ fn identify_anomalies(
             // of the step only.
             let near_trend_change = near_trend_change_of(cusum, idx);
             let deviation = cusum::local_deviation(raw_values, idx, near_trend_change);
-            let own_stands_out = stands_out(raw_values, resolution, idx, near_trend_change);
+            let own_stands_out =
+                stands_out(raw_values, (resolution, ladder), idx, near_trend_change);
             let point_outlier = own_stands_out && mad.outliers.contains(&idx);
             if mad.outliers.contains(&idx) && !own_stands_out {
                 // The smoothed value is an outlier but the raw sample does not
@@ -1197,7 +1361,7 @@ fn identify_anomalies(
                 // the window is the sample itself.
                 if let Some(cause) = smoothing_span(idx, raw_values.len(), smoothing_window)
                     .map(|j| (j, near_trend_change_of(cusum, j)))
-                    .filter(|&(j, split)| stands_out(raw_values, resolution, j, split))
+                    .filter(|&(j, split)| stands_out(raw_values, (resolution, ladder), j, split))
                     .max_by(|&(a, sa), &(b, sb)| {
                         cusum::local_deviation(raw_values, a, sa)
                             .total_cmp(&cusum::local_deviation(raw_values, b, sb))
@@ -1309,13 +1473,24 @@ fn near_trend_change_of(cusum: &CusumAnalysis, idx: usize) -> Option<usize> {
 /// plateau's trimmed mean can differ from its samples in the last bits), and
 /// by at least QUANTIZATION_MIN_STEPS of the series' resolution there
 /// (`cusum::local_resolution`; a histogram quantile's bucket width, see
-/// `reports_quantile_buckets`). Only a sample that stands out is a point
-/// outlier.
-fn stands_out(raw: &[f64], resolution: &[Option<f64>], idx: usize, split: Option<usize>) -> bool {
+/// `reports_quantile_buckets`), or, when the series has a `ladder`, by at
+/// least QUANTIZATION_MIN_STEPS rungs of it, measured the same way on the
+/// rungs. Only a sample that stands out is a point outlier.
+fn stands_out(
+    raw: &[f64],
+    (resolution, ladder): (&[Option<f64>], &[f64]),
+    idx: usize,
+    split: Option<usize>,
+) -> bool {
     let deviation = cusum::local_deviation(raw, idx, split);
-    deviation > ROUNDING * cusum::local_magnitude(raw, idx, split)
-        && cusum::local_resolution(resolution, idx, split)
-            .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
+    if deviation <= ROUNDING * cusum::local_magnitude(raw, idx, split) {
+        return false;
+    }
+    if !ladder.is_empty() {
+        return cusum::local_deviation(ladder, idx, split) >= QUANTIZATION_MIN_STEPS;
+    }
+    cusum::local_resolution(resolution, idx, split)
+        .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
 }
 
 /// The relative size of a difference that is rounding, not a change.
@@ -1826,7 +2001,7 @@ mod tests {
 
     fn analyze_samples(values: Vec<f64>) -> AnomalyDetectionResult {
         let timestamps = (0..values.len()).map(|i| i as f64).collect();
-        analyze("test", timestamps, values, Vec::new(), 1.0).unwrap()
+        analyze("test", timestamps, values, Quantization::default(), 1.0).unwrap()
     }
 
     fn trend_indices(result: &AnomalyDetectionResult) -> Vec<usize> {
@@ -1931,6 +2106,7 @@ mod tests {
                 analysed: &result.values,
                 raw: &result.values,
                 resolution: &[],
+                ladder: &[],
                 smoothing_window: 1,
             },
             &result.mad_analysis,
@@ -2407,7 +2583,7 @@ mod tests {
     #[test]
     fn non_finite_values_are_left_out_of_the_analysis_and_counted() {
         let (timestamps, values) = series_with_infinities();
-        let result = analyze("q", timestamps, values, Vec::new(), 1.0).unwrap();
+        let result = analyze("q", timestamps, values, Quantization::default(), 1.0).unwrap();
         assert!(result.cusum_analysis.mean.is_finite(), "CUSUM mean");
         assert!(result.cusum_analysis.std_dev.is_finite(), "CUSUM std dev");
         if let Some(smoothed) = &result.smoothed_values {
@@ -2430,7 +2606,7 @@ mod tests {
             "q",
             vec![1.0, 2.0],
             vec![f64::INFINITY, f64::NAN],
-            Vec::new(),
+            Quantization::default(),
             1.0,
         )
         .err()
@@ -2475,7 +2651,11 @@ mod tests {
         resolution: Vec<Option<f64>>,
     ) -> AnomalyDetectionResult {
         let timestamps = (0..values.len()).map(|i| i as f64).collect();
-        analyze("test", timestamps, values, resolution, 1.0).unwrap()
+        let quantization = Quantization {
+            resolution,
+            ladder: Vec::new(),
+        };
+        analyze("test", timestamps, values, quantization, 1.0).unwrap()
     }
 
     fn point_outliers(result: &AnomalyDetectionResult) -> Vec<&Anomaly> {
@@ -2661,6 +2841,210 @@ mod tests {
         }
     }
 
+    /// The `le` bounds, in nanoseconds, of the histograms
+    /// `scraped_histograms` writes.
+    const LE_BOUNDS_NS: [u64; 8] = [
+        50_000_000,
+        75_000_000,
+        100_000_000,
+        150_000_000,
+        200_000_000,
+        300_000_000,
+        400_000_000,
+        500_000_000,
+    ];
+
+    /// A recording holding, as the recorder converts a Prometheus
+    /// histogram, two histograms whose observations land only on
+    /// `LE_BOUNDS_NS`: `scraped`, with the `scraped_count` and `scraped_sum`
+    /// counters the exposition format carries beside it, and `streamed`,
+    /// the same counts without them. Each tick adds eleven observations: six
+    /// at one of 75 ms or 100 ms and four at the other, so the median takes
+    /// the first, and one more on a bound from 150 ms up, so the tail
+    /// reaches every bound. When `hops`, the median is at 100 ms for runs of
+    /// three to six ticks at four places, else always at 75 ms; at `spike`, all
+    /// eleven land on 500 ms. The quantile's first point is the second
+    /// tick's, the first difference of the counts.
+    fn scraped_histograms(
+        path: &std::path::Path,
+        hops: bool,
+        spike: Option<usize>,
+    ) -> Vec<(BTreeMap<String, String>, crate::rez_reader::RezReader)> {
+        use ::rez::fixtures::{counter, map, snap, write_dendro, Finish, Source, ANCHOR};
+        let metadata = |name: &str| -> HashMap<String, String> {
+            [
+                ("metric", name),
+                ("sampler", "prometheus"),
+                ("grouping_power", "7"),
+                ("max_value_power", "64"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+        };
+        let mut cumulative = ::histogram::Histogram::new(7, 64).unwrap();
+        let (mut count, mut sum) = (0u64, 0u64);
+        let rows = (0..300)
+            .map(|i| {
+                let ts = ANCHOR + i as u64 * 1_000_000_000;
+                let window = Some(::rez::window::Window::new(ts - 50_000_000, ts));
+                let high = hops
+                    && [40..44, 97..100, 180..186, 240..245]
+                        .iter()
+                        .any(|run| run.contains(&i));
+                let tick: Vec<(u64, u64)> = if Some(i) == spike {
+                    vec![(LE_BOUNDS_NS[7], 11)]
+                } else {
+                    vec![
+                        (LE_BOUNDS_NS[1], if high { 4 } else { 6 }),
+                        (LE_BOUNDS_NS[2], if high { 6 } else { 4 }),
+                        (LE_BOUNDS_NS[3 + i % 5], 1),
+                    ]
+                };
+                for (bound, n) in tick {
+                    cumulative.add(bound, n).unwrap();
+                    count += n;
+                    sum += bound / 1_000_000 * n;
+                }
+                let mut snapshot = snap(
+                    ts,
+                    vec![
+                        counter("scraped_count", "prometheus", count, window),
+                        counter("scraped_sum", "prometheus", sum, window),
+                    ],
+                    Vec::new(),
+                );
+                let metriken_exposition::Snapshot::V2(v2) = &mut snapshot else {
+                    unreachable!()
+                };
+                for name in ["scraped", "streamed"] {
+                    v2.histograms.push(
+                        metriken_exposition::Histogram::new(
+                            name.to_string(),
+                            cumulative.clone(),
+                            metadata(name),
+                        )
+                        .with_window(window),
+                    );
+                }
+                (snapshot, ts)
+            })
+            .collect();
+        let source = Source {
+            labels: map(&[("source", "vllm")]),
+            metadata: map(&[]),
+            rows,
+        };
+        write_dendro(path, &[source], None, Finish::Finalized);
+        crate::rez_reader::RezReader::open_recordings(
+            path,
+            metriken_storage::BufferPool::new(8 << 20),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hops_between_scraped_bounds_are_not_point_outliers() {
+        let dir = tempfile::tempdir().unwrap();
+        let readers = scraped_histograms(&dir.path().join("hops.dendro"), true, None);
+        let reader = &readers[0].1;
+        // Without the exposition's companions the band, the recorder's 1%
+        // bucket, is all there is, and the hops between 75 ms and 100 ms are
+        // many of its widths.
+        let streamed = detect_anomalies(reader, "histogram_quantile(0.5, streamed)").unwrap();
+        assert!(
+            !point_outliers(&streamed).is_empty(),
+            "{}",
+            format_anomaly_detection_result(&streamed)
+        );
+        for query in [
+            "histogram_quantile(0.5, scraped)",
+            "histogram_quantiles([0.5], scraped{source=\"vllm\"})",
+            "histogram_percentiles([0.5], scraped)",
+        ] {
+            let scraped = detect_anomalies(reader, query).unwrap();
+            assert_eq!(streamed.values, scraped.values, "{query}");
+            let mut distinct = scraped.values.clone();
+            distinct.sort_by(f64::total_cmp);
+            distinct.dedup();
+            assert_eq!(distinct.len(), 2, "{query}: {distinct:?}");
+            assert!(
+                point_outliers(&scraped).is_empty(),
+                "{query}: {:?}",
+                point_outliers(&scraped)
+            );
+        }
+    }
+
+    #[test]
+    fn a_spike_across_scraped_bounds_is_reported() {
+        let at = (::rez::fixtures::ANCHOR / 1_000_000_000 + 150) as f64;
+        let dir = tempfile::tempdir().unwrap();
+        for hops in [true, false] {
+            let path = dir.path().join(format!("spike-{hops}.dendro"));
+            let readers = scraped_histograms(&path, hops, Some(150));
+            let result =
+                detect_anomalies(&readers[0].1, "histogram_quantile(0.5, scraped)").unwrap();
+            let mut distinct = result.values.clone();
+            distinct.sort_by(f64::total_cmp);
+            distinct.dedup();
+            // Without the hops the median takes two values, 75 ms and the
+            // spike's 500 ms: the gap between them is the spike, not a bucket.
+            assert_eq!(distinct.len(), if hops { 3 } else { 2 }, "{distinct:?}");
+            assert!(
+                point_outliers(&result).iter().any(|a| a.timestamp == at),
+                "hops {hops}: {:?}",
+                result.anomalies
+            );
+            assert!(
+                point_outliers(&result).iter().all(|a| a.timestamp == at),
+                "hops {hops}: {:?}",
+                result.anomalies
+            );
+        }
+    }
+
+    #[test]
+    fn a_scraped_histogram_is_found_by_its_selector() {
+        for (query, selector) in [
+            ("histogram_quantile(0.5, lat)", Some(("lat", "lat"))),
+            (
+                "histogram_quantile (0.9, lat{a=\"x,y\", b=~\"(c)\"})",
+                Some(("lat", "lat{a=\"x,y\", b=~\"(c)\"}")),
+            ),
+            (
+                "histogram_quantiles([0.5, 0.99], lat, 10s)",
+                Some(("lat", "lat")),
+            ),
+            (
+                "histogram_percentiles([0.5], ns:lat)",
+                Some(("ns:lat", "ns:lat")),
+            ),
+            // Anything but a plain selector as the histogram argument, or the
+            // quantile inside another expression, has no histogram to read.
+            ("histogram_quantile(0.5, rate(lat[1m]))", None),
+            ("sum(histogram_quantile(0.5, lat))", None),
+            ("histogram_quantile(0.5, lat) * 2", None),
+            ("histogram_quantile(0.5)", None),
+            ("histogram_mean(lat)", None),
+            ("sum(irate(lat_count[1m]))", None),
+        ] {
+            assert_eq!(quantile_histogram_selector(query), selector, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_rung_is_the_count_of_occupied_buckets_below_the_band() {
+        let occupied = [127.0, 1023.0, 4095.0];
+        // A bucket that holds one value has a band of width 0.
+        assert_eq!(rung(&occupied, 127.0, 0.0), 0.0);
+        assert_eq!(rung(&occupied, 1023.0, 7.0), 1.0);
+        assert_eq!(rung(&occupied, 4095.0, 31.0), 2.0);
+        // A value whose bucket was never occupied sits above those below it.
+        assert_eq!(rung(&occupied, 2047.0, 15.0), 2.0);
+        assert_eq!(rung(&[], 2047.0, 15.0), 0.0);
+    }
+
     #[test]
     fn resolution_stays_with_its_value_when_infinities_are_left_out() {
         // +Inf points (past the highest bucket) have no finite width; the
@@ -2737,6 +3121,7 @@ mod tests {
                 analysed: &result.values,
                 raw: &result.values,
                 resolution,
+                ladder: &[],
                 smoothing_window: 1,
             },
             &result.mad_analysis,
@@ -2869,6 +3254,7 @@ mod tests {
                 analysed: &analysed,
                 raw,
                 resolution,
+                ladder: &[],
                 smoothing_window: window,
             },
             &result.mad_analysis,
@@ -3015,9 +3401,9 @@ mod tests {
         let mut raw = vec![1000.0; 100];
         let resolution = vec![Some(80.0); 100];
         raw[50] = 1239.0;
-        assert!(!stands_out(&raw, &resolution, 50, None));
+        assert!(!stands_out(&raw, (&resolution, &[]), 50, None));
         raw[50] = 1240.0;
-        assert!(stands_out(&raw, &resolution, 50, None));
+        assert!(stands_out(&raw, (&resolution, &[]), 50, None));
     }
 
     #[test]
