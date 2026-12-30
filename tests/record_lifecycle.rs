@@ -3073,10 +3073,13 @@ fn a_producers_template_is_used_over_template_unless_overridden() {
     );
 }
 
-/// An agent's `/status` `samplers`: a degraded sampler (with one program
-/// that broke and one that attached), a PMU-limited one, a disabled one, a
-/// failed one and a healthy one.
+/// An agent's `/status` `samplers`: `fake` (the sampler of the fake agent's
+/// `fake/ops` table) degraded at runtime, a degraded sampler (with one
+/// program that broke and one that attached), a PMU-limited one, a disabled
+/// one, a failed one and a healthy one.
 const MIXED_SAMPLERS: &str = r#"[
+    {"name":"fake","state":"active","health":"degraded","runtime_degraded":[
+        {"condition":"stuck_sweep","reason":"sweep took 9s"}]},
     {"name":"blockio","state":"active","health":"degraded","programs":[
         {"name":"block_rq_complete","attached":false,"error":"permission denied",
          "label":"request completion","expected":true,"verdict":"broken"},
@@ -3148,15 +3151,20 @@ fn sampler_states(json: &str) -> std::collections::BTreeMap<String, String> {
 }
 
 fn describe_recording(path: &std::path::Path) -> String {
+    describe("describe-recording", path)
+}
+
+/// The output of `rezolus mcp <tool> <path>`; panics unless it exits 0.
+fn describe(tool: &str, path: &std::path::Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_rezolus"))
-        .args(["mcp", "describe-recording"])
+        .args(["mcp", tool])
         .arg(path)
         .output()
-        .expect("failed to run rezolus mcp describe-recording");
+        .expect("failed to run rezolus mcp");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         out.status.success(),
-        "describe-recording exits 0:\n{stdout}\n{}",
+        "{tool} exits 0:\n{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     stdout
@@ -3166,8 +3174,9 @@ fn describe_recording(path: &std::path::Path) -> String {
 /// recording's `sampler_status` metadata, every sampler with its state, a
 /// healthy program left out; `describe-recording` lists the degraded, the
 /// PMU-limited and the failed sampler with their reasons, and the disabled
-/// one as disabled by configuration. A recording of an agent whose `/status`
-/// says nothing gets no health section.
+/// one as disabled by configuration, and `describe-metrics` marks the metric
+/// of the degraded `fake` sampler's table. A recording of an agent whose
+/// `/status` says nothing gets no health section and no marks.
 #[test]
 fn an_agents_sampler_status_is_recorded_and_described() {
     let agent = spawn_fixture(
@@ -3223,6 +3232,18 @@ fn an_agents_sampler_status_is_recorded_and_described() {
         !text.contains("cpu_usage"),
         "a healthy sampler is not listed:\n{text}"
     );
+    assert!(
+        text.contains("- fake: active (degraded): stuck_sweep: sweep took 9s"),
+        "{text}"
+    );
+    // The streamed table is keyed `fake/ops`, so its sampler is `fake`.
+    let metrics = describe("describe-metrics", &output);
+    assert!(
+        metrics.contains(
+            "• fake_ops\n  Sampler health: fake active (degraded) when the recorder connected"
+        ),
+        "{metrics}"
+    );
 
     // An agent with no `/status`: identified by its banner, recorded, and
     // nothing said about health.
@@ -3234,6 +3255,10 @@ fn an_agents_sampler_status_is_recorded_and_described() {
     assert!(text.contains("Recording Information"), "{text}");
     assert!(!text.contains("Sampler Health"), "{text}");
     assert!(!text.contains("healthy"), "{text}");
+    assert!(
+        !describe("describe-metrics", &output).contains("Sampler health"),
+        "no marks without the key"
+    );
 }
 
 /// An agent restart that changes a sampler's state is recorded: the

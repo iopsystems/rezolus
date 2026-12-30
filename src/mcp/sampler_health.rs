@@ -58,7 +58,8 @@ pub(crate) fn health_of(
         let mut reasons: Vec<String> = owners
             .iter()
             .filter_map(|t| {
-                let sampler = t.sampler();
+                // A streamed table is keyed `<sampler>/<group>`.
+                let sampler = metriken_storage::table_sampler(t.sampler());
                 let reason = health.unhealthy.get(sampler)?;
                 Some(format!("{sampler} {reason}"))
             })
