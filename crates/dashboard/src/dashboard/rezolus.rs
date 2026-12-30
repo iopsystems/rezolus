@@ -101,4 +101,13 @@ mod tests {
             assert!(json.contains(&quoted), "no plot queries {query}");
         }
     }
+
+    #[test]
+    fn the_bpf_card_plots_recursion_misses_per_program() {
+        let store = MemoryStore::builder().sampling_interval_ms(1000).build();
+        let json = serde_json::to_string(&generate(&store, Vec::new())).unwrap();
+        let query = "sum by (sampler, program) (irate(rezolus_bpf_recursion_misses[5m]))";
+        let quoted = serde_json::to_string(query).unwrap();
+        assert!(json.contains(&quoted), "no plot queries {query}");
+    }
 }
