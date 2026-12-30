@@ -459,10 +459,10 @@ to a sampler (`unattributed/...`) is not marked.
 
 A recording without the key (a Prometheus scrape, another producer's stream,
 an agent whose `/status` has no `samplers` or did not answer, or a recording
-made before
-6.0.0-alpha.221, except one upgraded from a 5.x combined parquet with a single
-input of that source), or with a value that is not a non-empty array of
-objects, gets no section and no marks: absence says nothing about health.
+made before 6.0.0-alpha.222, except one upgraded from a 5.x combined parquet
+with a single input of that source), or with a value that is not a non-empty
+array of objects, gets no section and no marks: absence says nothing about
+health.
 
 A 5.x recorder wrote the agent's `/samplers` array, every program included,
 under `per_source_metadata.<source>.sampler_status` instead. `recording
