@@ -166,6 +166,12 @@ struct Fixture {
     /// Stamp every streamed row before the Unix epoch, which the recorder
     /// cannot read.
     before_epoch: bool,
+    /// Served at `/status`: the body before the agent restarts, and after.
+    /// Each is either a whole body (starting with `{`), served as is, or the
+    /// `samplers` array of an agent status carrying the epoch and version of
+    /// [`BEFORE_RESTART`] or [`AFTER_RESTART`], or [`STATUS_503`] for a 503.
+    /// A 404 when `None`.
+    status: Option<(&'static str, &'static str)>,
 }
 
 /// The fake agent's accept loop; see [`spawn_fake_agent`].
@@ -236,6 +242,35 @@ fn serve_agent(
                     }
                     std::thread::sleep(Duration::from_secs(60));
                     return;
+                } else if let (Some((before, after)), "/status") = (fixture.status, path.as_str()) {
+                    let restarted = matches!(streams, Streams::Restarts(_))
+                        && subscriptions.load(std::sync::atomic::Ordering::SeqCst) > 1;
+                    let (samplers, (epoch, version)) = if restarted {
+                        (after, AFTER_RESTART)
+                    } else {
+                        (before, BEFORE_RESTART)
+                    };
+                    if samplers == STATUS_503 {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\
+                              Connection: close\r\n\r\n",
+                        );
+                        return;
+                    }
+                    let body = if samplers.starts_with('{') {
+                        samplers.to_string()
+                    } else {
+                        format!(
+                            r#"{{"version":"{version}","producer_epoch":"{epoch}","uptime_seconds":1,"ttl_seconds":1,"samplers":{samplers}}}"#
+                        )
+                    };
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
                 } else if let (Some(body), "/systeminfo") = (fixture.systeminfo, path.as_str()) {
                     let head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
@@ -3044,4 +3079,346 @@ fn a_producers_template_is_used_over_template_unless_overridden() {
         !stderr.contains("KPI template its handshake sent"),
         "{stderr}"
     );
+}
+
+/// An agent's `/status` `samplers`: `fake` (the sampler of the fake agent's
+/// `fake/ops` table) degraded at runtime, a degraded sampler (with one
+/// program that broke and one that attached), a PMU-limited one, a disabled
+/// one, a failed one and a healthy one.
+const MIXED_SAMPLERS: &str = r#"[
+    {"name":"fake","state":"active","health":"degraded","runtime_degraded":[
+        {"condition":"stuck_sweep","reason":"sweep took 9s"}]},
+    {"name":"blockio","state":"active","health":"degraded","programs":[
+        {"name":"block_rq_complete","attached":false,"error":"permission denied",
+         "label":"request completion","expected":true,"verdict":"broken"},
+        {"name":"block_rq_insert","attached":true,"label":"request insert",
+         "expected":true,"verdict":"ok"}]},
+    {"name":"cpu_perf","state":"pmu_limited","cpus":4,"of":8,"health":"degraded"},
+    {"name":"cpu_usage","state":"active"},
+    {"name":"network_traffic","state":"disabled"},
+    {"name":"syscall","state":"failed","error":"failed to load BPF program"}
+]"#;
+
+/// A [`Fixture::status`] body that is served as a 503 with no body.
+const STATUS_503: &str = "503";
+
+/// [`MIXED_SAMPLERS`] after the agent restarted: `syscall` came up.
+const MIXED_SAMPLERS_RESTARTED: &str = r#"[
+    {"name":"blockio","state":"active","health":"degraded","programs":[
+        {"name":"block_rq_complete","attached":false,"error":"permission denied",
+         "label":"request completion","expected":true,"verdict":"broken"}]},
+    {"name":"cpu_perf","state":"pmu_limited","cpus":4,"of":8,"health":"degraded"},
+    {"name":"cpu_usage","state":"active"},
+    {"name":"network_traffic","state":"disabled"},
+    {"name":"syscall","state":"active"}
+]"#;
+
+/// Record `agent` for `duration` into `output`, and return stderr; panics
+/// unless the run exits 0.
+fn record_for(agent: u16, output: &std::path::Path, duration: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rezolus"))
+        .arg("record")
+        .arg("--url")
+        .arg(format!("http://127.0.0.1:{agent}"))
+        .arg("-o")
+        .arg(output)
+        .arg("--interval")
+        .arg("100ms")
+        .arg("--duration")
+        .arg(duration)
+        .output()
+        .expect("failed to run rezolus record");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "the run records (status {:?})\nstderr:\n{stderr}",
+        out.status.code()
+    );
+    stderr
+}
+
+/// The one source's metadata in `output`.
+fn only_source_metadata(output: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    use metriken_storage::Catalog;
+    let catalog = metriken_storage::DendroCatalog::open(output).expect("the archive opens");
+    let mut sources = catalog.sources().expect("the catalog reads");
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    sources.remove(0).metadata
+}
+
+/// Each sampler's `state` in a `sampler_status` value, by name.
+fn sampler_states(json: &str) -> std::collections::BTreeMap<String, String> {
+    let samplers: Vec<serde_json::Value> =
+        serde_json::from_str(json).expect("sampler_status is a JSON array");
+    samplers
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_string(),
+                s["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn describe_recording(path: &std::path::Path) -> String {
+    describe("describe-recording", path)
+}
+
+/// The output of `rezolus mcp <tool> <path>`; panics unless it exits 0.
+fn describe(tool: &str, path: &std::path::Path) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_rezolus"))
+        .args(["mcp", tool])
+        .arg(path)
+        .output()
+        .expect("failed to run rezolus mcp");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{tool} exits 0:\n{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout
+}
+
+/// The sampler status an agent's `/status` reports is written into the
+/// recording's `sampler_status` metadata, every sampler with its state, a
+/// healthy program left out; `describe-recording` lists the degraded, the
+/// PMU-limited and the failed sampler with their reasons, and the disabled
+/// one as disabled by configuration, and `describe-metrics` marks the metric
+/// of the degraded `fake` sampler's table. A recording of an agent whose
+/// `/status` says nothing gets no health section and no marks.
+#[test]
+fn an_agents_sampler_status_is_recorded_and_described() {
+    let agent = spawn_fixture(
+        Streams::Always,
+        Some(BEFORE_RESTART.1),
+        Names::Metriken,
+        Fixture {
+            status: Some((MIXED_SAMPLERS, MIXED_SAMPLERS)),
+            ..Fixture::default()
+        },
+    );
+    let dir = tempfile::tempdir().expect("failed to create a temp dir");
+    let output = dir.path().join("health.dendro");
+    record_for(agent, &output, "1s");
+
+    let metadata = only_source_metadata(&output);
+    let status = metadata
+        .get("sampler_status")
+        .unwrap_or_else(|| panic!("sampler_status recorded: {metadata:?}"));
+    let states = sampler_states(status);
+    for (name, state) in [
+        ("blockio", "active"),
+        ("cpu_perf", "pmu_limited"),
+        ("cpu_usage", "active"),
+        ("network_traffic", "disabled"),
+        ("syscall", "failed"),
+    ] {
+        assert_eq!(
+            states.get(name).map(String::as_str),
+            Some(state),
+            "{status}"
+        );
+    }
+    assert!(status.contains(r#""health":"degraded""#), "{status}");
+    assert!(status.contains("permission denied"), "{status}");
+    assert!(
+        !status.contains("block_rq_insert"),
+        "a program that attached is left out: {status}"
+    );
+
+    let text = describe_recording(&output);
+    for line in [
+        "Sampler Health",
+        "- blockio: active (degraded): request completion broken: permission denied",
+        "- cpu_perf: pmu_limited (degraded): running on 4 of 8 CPUs",
+        "- syscall: failed: failed to load BPF program",
+        "- disabled by configuration (not a fault): network_traffic",
+        "when the recorder connected",
+    ] {
+        assert!(text.contains(line), "{line:?} in:\n{text}");
+    }
+    assert!(
+        !text.contains("cpu_usage"),
+        "a healthy sampler is not listed:\n{text}"
+    );
+    assert!(
+        text.contains("- fake: active (degraded): stuck_sweep: sweep took 9s"),
+        "{text}"
+    );
+    // The streamed table is keyed `fake/ops`, so its sampler is `fake`.
+    let metrics = describe("describe-metrics", &output);
+    assert!(
+        metrics.contains(
+            "• fake_ops\n  Sampler health: fake active (degraded) when the recorder connected"
+        ),
+        "{metrics}"
+    );
+
+    // An agent with no `/status`: identified by its banner, recorded, and
+    // nothing said about health.
+    let agent = spawn_agent(Streams::Always, Some(BEFORE_RESTART.1));
+    let output = dir.path().join("no-status.dendro");
+    record_for(agent, &output, "1s");
+    assert!(!only_source_metadata(&output).contains_key("sampler_status"));
+    let text = describe_recording(&output);
+    assert!(text.contains("Recording Information"), "{text}");
+    assert!(!text.contains("Sampler Health"), "{text}");
+    assert!(!text.contains("healthy"), "{text}");
+    assert!(
+        !describe("describe-metrics", &output).contains("Sampler health"),
+        "no marks without the key"
+    );
+}
+
+/// An agent restart that changes a sampler's state is recorded: the
+/// recording's `sampler_status` is the restarted agent's, and the recorder
+/// layer keeps the one the recording opened with in its first entry.
+#[test]
+fn a_sampler_status_that_changes_across_an_agent_restart_is_recorded() {
+    let agent = spawn_fixture(
+        Streams::Restarts(5),
+        Some(BEFORE_RESTART.1),
+        Names::Metriken,
+        Fixture {
+            status: Some((MIXED_SAMPLERS, MIXED_SAMPLERS_RESTARTED)),
+            ..Fixture::default()
+        },
+    );
+    let dir = tempfile::tempdir().expect("failed to create a temp dir");
+    let output = dir.path().join("restart.dendro");
+    let stderr = record_for(agent, &output, "3s");
+    assert!(
+        stderr.contains("now records the agent restart"),
+        "the restart is written into the metadata:\n{stderr}"
+    );
+
+    let metadata = only_source_metadata(&output);
+    let now = sampler_states(&metadata["sampler_status"]);
+    assert_eq!(now["syscall"], "active", "{metadata:?}");
+    assert_eq!(now["cpu_perf"], "pmu_limited", "{metadata:?}");
+
+    let layers = metriken_storage::layers::Layers::read(&metadata)
+        .expect("the layers parse")
+        .expect("the recording has identity layers");
+    // The opening entry carries no epoch (the epoch entry beside it carries
+    // no metadata); the restart's entry carries the new epoch.
+    let syscall: Vec<(Option<String>, String)> = layers
+        .recorder
+        .entries
+        .iter()
+        .filter_map(|e| {
+            Some((
+                e.epoch.clone(),
+                sampler_states(e.metadata.get("sampler_status")?)["syscall"].clone(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        syscall,
+        vec![
+            (None, "failed".to_string()),
+            (Some(AFTER_RESTART.0.to_string()), "active".to_string()),
+        ]
+    );
+}
+
+/// An agent whose `/status` has no `samplers`, or does not parse, is still
+/// recorded, without `sampler_status`. With no `samplers`, `/status` still
+/// identifies it (its version is recorded).
+#[test]
+fn an_agent_whose_status_has_no_samplers_or_does_not_parse_is_recorded() {
+    let dir = tempfile::tempdir().expect("failed to create a temp dir");
+    // The version tells which route identified it: `/status`'s, or the `/`
+    // banner's (6.0.0).
+    for (name, body, version) in [
+        (
+            "no-samplers",
+            r#"{"version":"6.0.0-status","producer_epoch":"fake-epoch","uptime_seconds":1,"ttl_seconds":1}"#,
+            "6.0.0-status",
+        ),
+        ("garbage", "{not json", "6.0.0"),
+        ("unavailable", STATUS_503, "6.0.0"),
+    ] {
+        let agent = spawn_fixture(
+            Streams::Always,
+            Some(BEFORE_RESTART.1),
+            Names::Metriken,
+            Fixture {
+                status: Some((body, body)),
+                ..Fixture::default()
+            },
+        );
+        let output = dir.path().join(format!("{name}.dendro"));
+        record_for(agent, &output, "1s");
+        let metadata = only_source_metadata(&output);
+        assert!(
+            !metadata.contains_key("sampler_status"),
+            "{name}: {metadata:?}"
+        );
+        assert_eq!(
+            metadata.get("version").map(String::as_str),
+            Some(version),
+            "{name}: {metadata:?}"
+        );
+    }
+}
+
+/// A restarted agent whose `/status` has no `samplers`, or does not parse,
+/// leaves no `sampler_status`: the dead process's status is not shown as
+/// the new one's. The recorder layer's restart entry carries the key empty,
+/// which removes it from the layer.
+#[test]
+fn a_restart_without_a_sampler_status_clears_the_old_one() {
+    let no_samplers: &'static str = concat!(
+        r#"{"version":"6.0.1","producer_epoch":"fake-epoch-2","#,
+        r#""uptime_seconds":1,"ttl_seconds":1}"#
+    );
+    for (name, after) in [
+        ("no-samplers", no_samplers),
+        ("garbage", "{not json"),
+        ("unavailable", STATUS_503),
+    ] {
+        let agent = spawn_fixture(
+            Streams::Restarts(5),
+            Some(BEFORE_RESTART.1),
+            Names::Metriken,
+            Fixture {
+                status: Some((MIXED_SAMPLERS, after)),
+                ..Fixture::default()
+            },
+        );
+        let dir = tempfile::tempdir().expect("failed to create a temp dir");
+        let output = dir.path().join(format!("{name}.dendro"));
+        let stderr = record_for(agent, &output, "3s");
+        assert!(
+            stderr.contains("now records the agent restart"),
+            "{name}: the restart is written into the metadata:\n{stderr}"
+        );
+        let metadata = only_source_metadata(&output);
+        let layers = metriken_storage::layers::Layers::read(&metadata)
+            .expect("the layers parse")
+            .expect("the recording has identity layers");
+        let entries: Vec<Option<&str>> = layers
+            .recorder
+            .entries
+            .iter()
+            .filter(|e| !e.metadata.is_empty())
+            .map(|e| e.metadata.get("sampler_status").map(String::as_str))
+            .collect();
+        assert_eq!(entries.len(), 2, "{name}: {entries:?}");
+        assert!(
+            entries[0].is_some_and(|s| s.contains("syscall")),
+            "{name}: the opening entry has the first status: {entries:?}"
+        );
+        assert_eq!(entries[1], Some(""), "{name}: {entries:?}");
+        assert!(
+            !metadata.contains_key("sampler_status"),
+            "{name}: {metadata:?}"
+        );
+        let text = describe_recording(&output);
+        assert!(!text.contains("Sampler Health"), "{name}:\n{text}");
+        assert!(!text.contains("syscall"), "{name}:\n{text}");
+    }
 }
