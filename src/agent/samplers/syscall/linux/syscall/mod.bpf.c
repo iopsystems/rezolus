@@ -65,9 +65,9 @@ struct {
 
 // counters for syscalls
 // 0 - other
-// 1..17 - grouped syscalls defined in userspace in the `syscall_lut` map
-// 18..COUNTER_GROUP_WIDTH - padding: a bank is a whole number of cachelines
-//                           (18 counters round up to 24), matching the
+// 1..19 - grouped syscalls defined in userspace in the `syscall_lut` map
+// 20..COUNTER_GROUP_WIDTH - padding: a bank is a whole number of cachelines
+//                           (20 counters round up to 24), matching the
 //                           userspace `Counters` layout in bpf/counters.rs
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -244,6 +244,22 @@ struct {
     __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
 } transfer_latency SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+} exec_latency SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+} clone_latency SEC(".maps");
+
 /*
  * per-cgroup counters
  */
@@ -392,6 +408,22 @@ struct {
     __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_syscall_transfer SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_exec SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_clone SEC(".maps");
+
 // `btf` is a compile-time constant from each program below: the tp_btf
 // program reads the task group through a BTF task pointer, the raw_tp one
 // through bpf_probe_read_kernel() (see current_task_group() in cgroup.h).
@@ -451,6 +483,8 @@ static __always_inline void count_syscall(long id, bool btf) {
                 cgroup_zero(&cgroup_syscall_event, cgroup_id);
                 cgroup_zero(&cgroup_syscall_sync, cgroup_id);
                 cgroup_zero(&cgroup_syscall_transfer, cgroup_id);
+                cgroup_zero(&cgroup_syscall_exec, cgroup_id);
+                cgroup_zero(&cgroup_syscall_clone, cgroup_id);
             }
 
             switch (group) {
@@ -505,6 +539,12 @@ static __always_inline void count_syscall(long id, bool btf) {
             case 17:
                 cgroup_incr(&cgroup_syscall_transfer, cgroup_id);
                 break;
+            case 18:
+                cgroup_incr(&cgroup_syscall_exec, cgroup_id);
+                break;
+            case 19:
+                cgroup_incr(&cgroup_syscall_clone, cgroup_id);
+                break;
             default:
                 cgroup_incr(&cgroup_syscall_other, cgroup_id);
                 break;
@@ -547,7 +587,12 @@ static __always_inline long exit_syscall_nr(struct pt_regs* regs, bool btf) {
 #endif
 }
 
-static __always_inline int account_sys_exit(struct pt_regs* regs, bool btf) {
+// The class of the calls that create a task: `clone`, `clone3`, `fork` and
+// `vfork` (syscall_lut()).
+#define CLONE_GROUP 19
+
+// `ret` is the call's return value, sys_exit's second argument.
+static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool btf) {
     if (!latency) {
         return 0;
     }
@@ -581,6 +626,17 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, bool btf) {
         if (counter_offset && *counter_offset && *counter_offset < COUNTER_GROUP_WIDTH) {
             group = (u32)*counter_offset;
         }
+    }
+
+    // A new task's first exit is its return from the call that created it,
+    // with 0, where the caller gets the new task's id or an error. The new
+    // task never entered that call, so the stamp in its slot is not its own:
+    // it is the entry of a call that the slot's previous holder never
+    // returned from (an `exit` or `exit_group`, or the `execve` of a thread
+    // whose id the exec gave up), and would be recorded as a latency of any
+    // length. It was cleared above, so the task's next call is timed.
+    if (group == CLONE_GROUP && ret == 0) {
+        return 0;
     }
 
     switch (group) {
@@ -635,6 +691,12 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, bool btf) {
     case 17:
         histogram_incr(&transfer_latency, HISTOGRAM_POWER, lat);
         break;
+    case 18:
+        histogram_incr(&exec_latency, HISTOGRAM_POWER, lat);
+        break;
+    case 19:
+        histogram_incr(&clone_latency, HISTOGRAM_POWER, lat);
+        break;
     default:
         histogram_incr(&other_latency, HISTOGRAM_POWER, lat);
         break;
@@ -659,12 +721,12 @@ int sys_enter_raw(u64* ctx) {
 
 SEC("tp_btf/sys_exit")
 int sys_exit_btf(u64* ctx) {
-    return account_sys_exit((struct pt_regs*)ctx[0], true);
+    return account_sys_exit((struct pt_regs*)ctx[0], (long)ctx[1], true);
 }
 
 SEC("raw_tp/sys_exit")
 int sys_exit_raw(u64* ctx) {
-    return account_sys_exit((struct pt_regs*)ctx[0], false);
+    return account_sys_exit((struct pt_regs*)ctx[0], (long)ctx[1], false);
 }
 
 char LICENSE[] SEC("license") = "GPL";

@@ -418,6 +418,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`syscall_latency` no longer records a new task's return from `clone` or
+  `fork`.** The new task returns from the call without having entered it, so
+  its latency was timed from whatever entry its thread id had left unmatched,
+  such as the `exit` of an earlier thread with that id, and could be of any
+  length. Earlier agents recorded it under `op="process"`.
+
 - **hindsight uses less CPU.** Until this release hindsight ran a
   retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
   times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
@@ -1194,6 +1200,17 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   last focal release; `install.sh` still installs it there, with a warning.
 
 ### Changed
+
+- `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
+  `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so a rate of exec attempts or of task creation can be
+  read. `op="process"` falls by the calls that moved, and `op="other"` by
+  `clone3`, which `pthread_create()` tries first in recent glibc. To compare
+  with a recording from an earlier agent, compare the sum of `process`,
+  `exec`, `clone` and `other` with its sum of `process` and `other`; for
+  `syscall_latency`, merge the histograms before taking a quantile. The
+  Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
+  what their latencies hold. (#1585)
 
 - `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
   as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`

@@ -194,6 +194,20 @@ pub static SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CPUS);
 )]
 pub static SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CPUS);
 
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "exec", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CPUS);
+
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "clone", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CPUS);
+
 /*
  * per-cgroup
  */
@@ -323,6 +337,20 @@ pub static CGROUP_SYSCALL_SYNC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
     metadata = { unit = "syscalls", op = "transfer", acq_group = "syscall_counts_cgroup" }
 )]
 pub static CGROUP_SYSCALL_TRANSFER: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "exec", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "clone", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
 /*
  * latency
@@ -494,6 +522,22 @@ pub static SYSCALL_SYNC_LATENCY: RwLockCounterHistogram =
 pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
 
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "exec", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_EXEC_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "clone", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_CLONE_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
 /*
  * op-class tables
  */
@@ -503,7 +547,7 @@ pub static SYSCALL_TRANSFER_LATENCY: RwLockCounterHistogram =
 
 /// The number of op classes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub const OP_CLASSES: usize = 18;
+pub const OP_CLASSES: usize = 20;
 
 /// The op classes in index order. An index is the group `syscall_lut()`
 /// gives a syscall, the counter's offset in a CPU's bank of the BPF
@@ -530,6 +574,8 @@ pub const OPS: [&str; OP_CLASSES] = [
     "event",
     "sync",
     "transfer",
+    "exec",
+    "clone",
 ];
 
 /// The per-CPU `syscall` counters, by index.
@@ -553,6 +599,8 @@ pub static COUNTERS: [&CounterGroup; OP_CLASSES] = [
     &SYSCALL_EVENT,
     &SYSCALL_SYNC,
     &SYSCALL_TRANSFER,
+    &SYSCALL_EXEC,
+    &SYSCALL_CLONE,
 ];
 
 /// The per-cgroup `cgroup_syscall` counters by index, each with its BPF map.
@@ -576,6 +624,8 @@ pub static CGROUP_COUNTERS: [(&str, &CounterGroup); OP_CLASSES] = [
     ("cgroup_syscall_event", &CGROUP_SYSCALL_EVENT),
     ("cgroup_syscall_sync", &CGROUP_SYSCALL_SYNC),
     ("cgroup_syscall_transfer", &CGROUP_SYSCALL_TRANSFER),
+    ("cgroup_syscall_exec", &CGROUP_SYSCALL_EXEC),
+    ("cgroup_syscall_clone", &CGROUP_SYSCALL_CLONE),
 ];
 
 /// The `syscall_latency` histograms by index, each with its BPF map.
@@ -599,6 +649,8 @@ pub static LATENCIES: [(&str, &RwLockCounterHistogram); OP_CLASSES] = [
     ("event_latency", &SYSCALL_EVENT_LATENCY),
     ("sync_latency", &SYSCALL_SYNC_LATENCY),
     ("transfer_latency", &SYSCALL_TRANSFER_LATENCY),
+    ("exec_latency", &SYSCALL_EXEC_LATENCY),
+    ("clone_latency", &SYSCALL_CLONE_LATENCY),
 ];
 
 #[cfg(test)]

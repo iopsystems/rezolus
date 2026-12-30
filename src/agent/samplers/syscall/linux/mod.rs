@@ -61,11 +61,11 @@ fn syscall_group(syscall_name: &str) -> u64 {
         "mmap" | "munmap" | "mprotect" | "mremap" | "madvise" | "mincore" | "mlock" | "munlock"
         | "mlockall" | "munlockall" | "brk" | "sbrk" => 10,
 
-        // 11: Process control
-        "clone" | "fork" | "vfork" | "execve" | "execveat" | "exit" | "exit_group" | "wait4"
-        | "waitid" | "waitpid" | "kill" | "tkill" | "tgkill" | "ptrace" | "prctl" | "setpgid"
-        | "getpgid" | "setpriority" | "getpriority" | "sched_setaffinity" | "sched_getaffinity"
-        | "sched_setscheduler" | "sched_getscheduler" | "sched_setparam" | "sched_getparam" => 11,
+        // 11: Process control (exec is class 18, task creation class 19)
+        "exit" | "exit_group" | "wait4" | "waitid" | "waitpid" | "kill" | "tkill" | "tgkill"
+        | "ptrace" | "prctl" | "setpgid" | "getpgid" | "setpriority" | "getpriority"
+        | "sched_setaffinity" | "sched_getaffinity" | "sched_setscheduler"
+        | "sched_getscheduler" | "sched_setparam" | "sched_getparam" => 11,
 
         // 12: Resource query
         "getrusage" | "getrlimit" | "setrlimit" | "prlimit64" | "times" | "getpid" | "getppid"
@@ -106,6 +106,16 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // 32-bit ABI call, in neither the x86_64 nor the aarch64 table.
         "sendfile" | "sendfile64" | "splice" | "vmsplice" | "tee" | "copy_file_range" => 17,
 
+        // 18: Exec: replace the calling process's program. Split from
+        // process control (11) so that a rate of exec attempts can be read.
+        "execve" | "execveat" => 18,
+
+        // 19: Task creation: every call that creates a process or a thread.
+        // Split from process control (11) for the same reason. aarch64 has
+        // only `clone` and `clone3`; its C library makes `fork` and `vfork`
+        // from them.
+        "clone" | "clone3" | "fork" | "vfork" => 19,
+
         // no group defined for these syscalls
         _ => 0,
     }
@@ -124,54 +134,161 @@ mod tests {
         "copy_file_range",
     ];
 
-    /// Every transfer syscall an architecture has maps to group 17, and
-    /// nothing else does.
-    fn check_transfer(arch: &str, name: fn(i64) -> Option<&'static str>, expect: &[&str]) {
+    const EXEC: &[&str] = &["execve", "execveat"];
+
+    const CLONE: &[&str] = &["clone", "clone3", "fork", "vfork"];
+
+    /// The process-control calls that stay in class 11 now that exec and
+    /// task creation have classes of their own.
+    const PROCESS: &[&str] = &[
+        "exit",
+        "exit_group",
+        "wait4",
+        "waitid",
+        "kill",
+        "tkill",
+        "tgkill",
+        "ptrace",
+    ];
+
+    /// Every syscall of `class` that an architecture has maps to `group`, and
+    /// nothing else does; the ones found are `expect`.
+    fn check_class(
+        arch: &str,
+        name: fn(i64) -> Option<&'static str>,
+        class: &[&str],
+        group: u64,
+        expect: &[&str],
+    ) {
         let lut = lut_from(name);
         let mut found: Vec<&str> = Vec::new();
-        for (id, group) in lut.iter().enumerate() {
+        for (id, g) in lut.iter().enumerate() {
             let Some(n) = name(id as i64) else { continue };
-            if TRANSFER.contains(&n) {
-                assert_eq!(*group, 17, "{arch}: {n} (id {id}) is not in transfer");
+            if class.contains(&n) {
+                assert_eq!(*g, group, "{arch}: {n} (id {id}) is not in group {group}");
                 found.push(n);
             } else {
-                assert_ne!(*group, 17, "{arch}: {n} (id {id}) is in transfer");
+                assert_ne!(*g, group, "{arch}: {n} (id {id}) is in group {group}");
             }
         }
         found.sort_unstable();
         let mut expect = expect.to_vec();
         expect.sort_unstable();
-        assert_eq!(found, expect, "{arch}: transfer syscalls in the table");
+        assert_eq!(found, expect, "{arch}: group {group} syscalls in the table");
+    }
+
+    /// Every syscall of `class` that the native table has maps to `group`.
+    fn check_native(class: &[&str], group: u64) {
+        let lut = syscall_lut();
+        for n in class {
+            for (id, g) in lut.iter().enumerate() {
+                if syscall_numbers::native::sys_call_name(id as i64) == Some(n) {
+                    assert_eq!(*g, group, "{n} (id {id}) is not in group {group}");
+                }
+            }
+        }
     }
 
     #[test]
     fn transfer_group_x86_64() {
-        check_transfer(
+        check_class(
             "x86_64",
             syscall_numbers::x86_64::sys_call_name,
+            TRANSFER,
+            17,
             &["sendfile", "splice", "vmsplice", "tee", "copy_file_range"],
         );
     }
 
     #[test]
     fn transfer_group_aarch64() {
-        check_transfer(
+        check_class(
             "aarch64",
             syscall_numbers::aarch64::sys_call_name,
+            TRANSFER,
+            17,
             &["sendfile", "splice", "vmsplice", "tee", "copy_file_range"],
         );
     }
 
     #[test]
-    fn transfer_group_native() {
-        let lut = syscall_lut();
-        for n in TRANSFER {
-            for (id, group) in lut.iter().enumerate() {
-                if syscall_numbers::native::sys_call_name(id as i64) == Some(n) {
-                    assert_eq!(*group, 17, "{n} (id {id}) is not in transfer");
+    fn exec_group_x86_64() {
+        check_class(
+            "x86_64",
+            syscall_numbers::x86_64::sys_call_name,
+            EXEC,
+            18,
+            EXEC,
+        );
+    }
+
+    #[test]
+    fn exec_group_aarch64() {
+        check_class(
+            "aarch64",
+            syscall_numbers::aarch64::sys_call_name,
+            EXEC,
+            18,
+            EXEC,
+        );
+    }
+
+    #[test]
+    fn clone_group_x86_64() {
+        check_class(
+            "x86_64",
+            syscall_numbers::x86_64::sys_call_name,
+            CLONE,
+            19,
+            CLONE,
+        );
+    }
+
+    /// aarch64 has no `fork` or `vfork` syscall.
+    #[test]
+    fn clone_group_aarch64() {
+        check_class(
+            "aarch64",
+            syscall_numbers::aarch64::sys_call_name,
+            CLONE,
+            19,
+            &["clone", "clone3"],
+        );
+    }
+
+    /// The process-control calls that did not move stay in class 11, on
+    /// both architectures.
+    #[test]
+    fn process_group_keeps_the_rest() {
+        for (arch, name) in [
+            (
+                "x86_64",
+                syscall_numbers::x86_64::sys_call_name as fn(i64) -> Option<&'static str>,
+            ),
+            ("aarch64", syscall_numbers::aarch64::sys_call_name),
+        ] {
+            let lut = lut_from(name);
+            let mut found: Vec<&str> = Vec::new();
+            for (id, g) in lut.iter().enumerate() {
+                let Some(n) = name(id as i64) else { continue };
+                if PROCESS.contains(&n) {
+                    assert_eq!(*g, 11, "{arch}: {n} (id {id}) is not in process");
+                    found.push(n);
                 }
             }
+            found.sort_unstable();
+            let mut expect = PROCESS.to_vec();
+            expect.sort_unstable();
+            assert_eq!(found, expect, "{arch}: process syscalls in the table");
         }
+    }
+
+    #[test]
+    fn groups_native() {
+        check_native(TRANSFER, 17);
+        check_native(EXEC, 18);
+        check_native(CLONE, 19);
+        check_native(PROCESS, 11);
     }
 
     /// Every group the table names fits in the BPF program's bank of
@@ -180,6 +297,6 @@ mod tests {
     fn groups_fit_the_counter_bank() {
         let lut = syscall_lut();
         assert!(lut.iter().all(|g| *g < 24));
-        assert_eq!(lut.iter().max(), Some(&17));
+        assert_eq!(lut.iter().max(), Some(&19));
     }
 }

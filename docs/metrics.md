@@ -2495,8 +2495,8 @@ system call usage.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `id`: the CPU the syscall entered on |
-| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}`, `name`: the name of the cgroup | |
+| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `id`: the CPU the syscall entered on |
+| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `name`: the name of the cgroup | |
 
 The latency distributions track how long system calls take to complete,
 which can reveal performance issues in the kernel or resource contention.
@@ -2504,7 +2504,7 @@ High system call latencies may indicate system-level bottlenecks.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer}` |
+| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}` |
 
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
@@ -2523,6 +2523,46 @@ ABI call, is in the class too, but neither the x86_64 nor the aarch64 syscall
 table has it. A server that switches to `sendfile` trades `read` and `write`
 calls for these, so they have a class of their own. Agents before
 6.0.0-alpha.217 count them as `other`.
+
+The `exec` class is `execve` and `execveat`, and the `clone` class is the
+calls that create a task: `clone`, `clone3`, `fork` and `vfork`. aarch64 has
+only `clone` and `clone3`, and glibc's `fork()` and `pthread_create()` call
+`clone` or `clone3` on both architectures, so `clone` counts threads as well
+as processes. A call is counted when it enters, so both counters count
+attempts, failed or not. `process` keeps the rest of process control: `exit`,
+`exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
+the process-group and priority calls, and the scheduler-policy calls.
+
+A latency is the time from a thread's entry into a call to its return from it,
+matched by thread id. For `exec` that is:
+
+- a failed exec: the time until the error is returned;
+- a successful exec: the time to replace the program, until the thread returns
+  into the new one. On aarch64 kernels before 6.0 the return from a successful
+  exec carries no syscall number and is not recorded;
+- an exec from a thread other than the process's first: not recorded, as a
+  rule. The thread takes the first thread's id, and its return finds no entry
+  under that id.
+
+For `clone` the latency is the caller's: the time to create the task, which
+for a `fork` includes copying the page tables. A `vfork`, or a `clone` or
+`clone3` with `CLONE_VFORK` as `posix_spawn()` makes, returns only when the
+child has called exec or exited, so its latency includes the child's run until
+then. The new task also returns from the call, with 0, but it never entered it,
+and that return is not recorded.
+
+Agents before 6.0.0-alpha.218 count `execve`, `execveat`, `clone`, `fork` and
+`vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
+lower than in a recording from an earlier agent. To compare the counts with
+such a recording, compare the sum of `process`, `exec`, `clone` and `other`
+with its sum of `process` and `other` (and `transfer` with its `other`, for an
+agent before 6.0.0-alpha.217); `clone3` cannot be told apart from the other
+task-creation calls. For `syscall_latency`, merge the histograms the same way
+before taking a quantile, since quantiles do not add. Earlier agents also
+recorded the new task's return from a task-creation call under `process`,
+timed from whatever entry its thread id last left unmatched (often the `exit`
+of the previous thread with that id), so their `process` latencies can hold
+values of any length that no class now records.
 
 ## TCP
 
