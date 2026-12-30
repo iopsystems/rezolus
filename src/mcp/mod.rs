@@ -15,6 +15,7 @@ pub mod correlation;
 mod describe_metrics;
 mod install;
 mod link;
+mod sampler_health;
 mod server;
 mod window;
 
@@ -58,6 +59,10 @@ pub(crate) struct Opened {
     /// to each joined recording, by that recording's agent version. Only
     /// recordings with at least one finding are listed.
     pub errata: Vec<RecordingErrata>,
+    /// The sampler health of the recording, or of each joined recording,
+    /// from its `sampler_status` metadata; a recording without one is not
+    /// listed.
+    pub health: Vec<sampler_health::RecordingHealth>,
 }
 
 /// The errata ([`dashboard::errata`]) that apply to one recording.
@@ -331,6 +336,9 @@ pub(crate) fn open_source_with_pool_labeled(
         let errata = errata_of(&labels, &reader, rezolus_native)
             .into_iter()
             .collect();
+        let health = sampler_health::health_of(&labels, &reader)
+            .into_iter()
+            .collect();
         return Ok(Opened {
             labels,
             reader: std::sync::Arc::new(reader),
@@ -339,6 +347,7 @@ pub(crate) fn open_source_with_pool_labeled(
             combined: Vec::new(),
             combined_positions: Vec::new(),
             errata,
+            health,
         });
     }
 
@@ -358,6 +367,10 @@ pub(crate) fn open_source_with_pool_labeled(
             .iter()
             .filter_map(|(l, r)| errata_of(l, r, is_rezolus_recording(r)))
             .collect();
+        let health = recordings
+            .iter()
+            .filter_map(|(l, r)| sampler_health::health_of(l, r))
+            .collect();
         let (reader, _) = crate::rez_reader::RezReader::combine(recordings, filename);
         return Ok(Opened {
             labels: std::collections::BTreeMap::new(),
@@ -367,6 +380,7 @@ pub(crate) fn open_source_with_pool_labeled(
             combined: candidates,
             combined_positions: candidate_idx,
             errata,
+            health,
         });
     }
 
@@ -494,6 +508,9 @@ pub(crate) fn open_source_with_pool_labeled(
     let errata = errata_of(&labels, &reader, rezolus_native)
         .into_iter()
         .collect();
+    let health = sampler_health::health_of(&labels, &reader)
+        .into_iter()
+        .collect();
     Ok(Opened {
         labels,
         reader: std::sync::Arc::new(reader),
@@ -502,6 +519,7 @@ pub(crate) fn open_source_with_pool_labeled(
         combined: Vec::new(),
         combined_positions: Vec::new(),
         errata,
+        health,
     })
 }
 
@@ -909,7 +927,8 @@ pub(crate) fn describe_recording_output(
             Some(&opened.combined_positions),
             syntax,
             Some("Run any tool with one of the selectors above to read that recording alone."),
-        ) + &format_errata(&opened.errata, true)),
+        ) + &format_errata(&opened.errata, true)
+            + &sampler_health::format_health(&opened.health, true)),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
             // would otherwise print arm 0's metadata as though the file held
@@ -936,7 +955,8 @@ pub(crate) fn describe_recording_output(
             }
             Ok(
                 format_recording_info(file.to_str().unwrap_or("<unknown>"), opened.reader.as_ref())
-                    + &format_errata(&opened.errata, false),
+                    + &format_errata(&opened.errata, false)
+                    + &sampler_health::format_health(&opened.health, false),
             )
         }
         // With no selector, a multi-recording archive is LISTED rather than

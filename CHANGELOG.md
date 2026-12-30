@@ -52,6 +52,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
   block; a recording without the field opens as before, with neither.
   (#1293)
+- `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
+  sampler status into each agent recording's metadata, under the new key
+  `sampler_status`: every sampler's state and health from `/status`, with only
+  the BPF programs that did not attach as expected, read when the recorder
+  connects and again after the agent restarts. `rezolus mcp
+  describe-recording` and the MCP `describe_recording` tool print a Sampler
+  Health section listing each sampler that was failed, degraded, PMU-limited
+  or unsupported, with the reason, and the samplers disabled by configuration
+  apart, so a counter that reads zero because it was never measured can be
+  told from a real zero. It is a snapshot taken at connect: a sampler that
+  degrades later in the same agent process is not shown. A recording without
+  the key (older ones, Prometheus scrapes) gets no section. An agent whose
+  `/status` has no `samplers` array is now identified by `/status` too, rather
+  than by its `/` banner, and recorded without the key.
 - `rezolus recording filter --metrics` takes PromQL series selectors as well
   as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
   `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide

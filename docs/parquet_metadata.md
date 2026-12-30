@@ -406,6 +406,38 @@ own, `One series per phase. phase=flushing: ...`); for a Prometheus
 endpoint, the scrape's `# HELP` lines, first seen wins, written once a
 scrape brings a metric name not seen before. Not user-editable.
 
+### `sampler_status`
+
+JSON array with one object per sampler of the recorded Rezolus agent, in the
+shape of the `samplers` array of the agent's `/status`: `name`, `state`
+(`active`, `disabled`, `failed` with `error`, `pmu_limited` with `cpus` and
+`of`, `pmu_starved` with `wants` and `free`, `unsupported` with `reason`),
+`health` (`healthy`, `degraded`, `unsupported`, `failed`) where the agent
+reports one, `runtime_degraded` conditions, and `programs`. `programs` keeps
+only the BPF programs whose `verdict` is not `ok`, and is left out when none
+remain: a healthy program's entry says only that it attached. On a Linux host
+with every sampler enabled and healthy the array is about 2 KB this way,
+against about 26 KB for `/status`'s whole `samplers` array.
+
+**Set at record time** by `record`, `hindsight` and the live viewer, from the
+agent's `/status`, when the recorder connects and again after the agent
+restarts (each restart's recorder-layer entry carries the new process's array,
+and the recording's value is the newest). **It is a snapshot taken at
+connect:** a sampler that degrades, fails or recovers while the same agent
+process keeps running is not reflected. Not user-editable.
+
+`mcp describe-recording` prints it as a `Sampler Health` section: every
+sampler that is not active and healthy, with its state and reason, and the
+samplers disabled by configuration on a line of their own, since turning a
+sampler off is not a fault. A recording without the key (a Prometheus scrape,
+another producer's stream, an agent whose `/status` has no `samplers`, or a
+recording made before 6.0.0-alpha.220) gets no section: absence says nothing
+about health. `describe-metrics` does not mark the metrics of an unhealthy
+sampler; the reader has no metric-to-sampler mapping to do it with.
+
+A 5.x recorder wrote the agent's `/samplers` array, every program included,
+under `per_source_metadata.<source>.sampler_status` instead.
+
 ### `selection`
 
 JSON snapshot of a viewer's selection/filter state — what charts were

@@ -5,14 +5,14 @@
 //! Rezolus agent by `/status`, else the `/` banner every agent serves;
 //! wording the refusal of one that cannot stream; and fetching what an agent
 //! does not yet put in its handshake (`host` from `/systeminfo`, `version`,
-//! `systeminfo`, `descriptions`).
+//! `systeminfo`, `descriptions`, and `sampler_status` from `/status`).
 
 use std::collections::BTreeMap;
 
 use reqwest::{Client, Url};
 
 use super::RELEASE_5X;
-use crate::parquet_metadata::{KEY_DESCRIPTIONS, KEY_SYSTEMINFO, KEY_VERSION};
+use crate::parquet_metadata::{KEY_DESCRIPTIONS, KEY_SAMPLER_STATUS, KEY_SYSTEMINFO, KEY_VERSION};
 use ::dashboard::identity::REZOLUS;
 use metriken_recorder::{At, Enrich, Probe, StreamAnswer, Verdict};
 use metriken_storage::layers::PRODUCER_NAME;
@@ -89,6 +89,9 @@ pub(crate) enum Identified {
     Agent {
         version: Option<String>,
         epoch: Option<String>,
+        /// The `samplers` of `/status`, reduced by [`reduce_samplers`] and
+        /// serialized; `None` when `/status` gave no array.
+        samplers: Option<String>,
     },
     /// One of the two answered, and neither says it is an agent.
     Other,
@@ -104,12 +107,16 @@ pub(crate) async fn identify(client: &Client, base: &Url) -> Identified {
     let status = fetch(client, base, "/status").await;
     let status_answered = status.answered();
     if let Some(body) = status.body() {
-        if let Ok(status) = serde_json::from_str::<crate::agent::sampler_status::AgentStatus>(&body)
-        {
+        if let Ok(status) = serde_json::from_str::<StatusBody>(&body) {
             let epoch = (!status.producer_epoch.is_empty()).then_some(status.producer_epoch);
             let version = (!status.version.is_empty()).then_some(status.version);
             if version.is_some() || epoch.is_some() {
-                return Identified::Agent { version, epoch };
+                let samplers = status.samplers.and_then(reduce_samplers);
+                return Identified::Agent {
+                    version,
+                    epoch,
+                    samplers,
+                };
             }
         }
     }
@@ -119,6 +126,7 @@ pub(crate) async fn identify(client: &Client, base: &Url) -> Identified {
         return Identified::Agent {
             version: Some(version),
             epoch: None,
+            samplers: None,
         };
     }
     if status_answered || root_answered {
@@ -126,6 +134,62 @@ pub(crate) async fn identify(client: &Client, base: &Url) -> Identified {
     } else {
         Identified::Unanswered
     }
+}
+
+/// The parts of an agent's `/status` the hook reads. `uptime_seconds` and
+/// `ttl_seconds` are required, as in [`crate::agent::sampler_status::AgentStatus`],
+/// so another service's `/status` carrying a `version` is not taken for an
+/// agent's; `samplers` is not, so an agent whose `/status` lacks it, or
+/// carries one this build cannot read as an array, is still identified by
+/// it, and recorded without [`KEY_SAMPLER_STATUS`].
+#[derive(serde::Deserialize)]
+struct StatusBody {
+    version: String,
+    #[serde(default)]
+    producer_epoch: String,
+    #[allow(dead_code)]
+    uptime_seconds: u64,
+    #[allow(dead_code)]
+    ttl_seconds: u64,
+    #[serde(default)]
+    samplers: Option<serde_json::Value>,
+}
+
+/// The `samplers` array of `/status` as [`KEY_SAMPLER_STATUS`] stores it:
+/// every sampler, each with its `programs` reduced to those whose `verdict`
+/// is not `ok` (a program with no `verdict`, from an agent that predates it,
+/// is kept when it did not attach), and `programs` left out when none
+/// remain. A healthy program's entry says only that it attached, which the
+/// sampler's state and health already say, and it is most of the array's
+/// size on a Linux host. Read as JSON rather than as
+/// [`crate::agent::sampler_status::SamplerStatus`], so a sampler state this
+/// build does not know is kept, not dropped. `None` when `samplers` is not
+/// an array.
+pub(crate) fn reduce_samplers(samplers: serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let Value::Array(mut samplers) = samplers else {
+        return None;
+    };
+    for sampler in &mut samplers {
+        let Some(sampler) = sampler.as_object_mut() else {
+            continue;
+        };
+        let keep = |p: &Value| match p.get("verdict") {
+            Some(verdict) => verdict.as_str() != Some("ok"),
+            None => p.get("attached").and_then(Value::as_bool) != Some(true),
+        };
+        let empty = match sampler.get_mut("programs") {
+            Some(Value::Array(programs)) => {
+                programs.retain(keep);
+                programs.is_empty()
+            }
+            _ => false,
+        };
+        if empty {
+            sampler.remove("programs");
+        }
+    }
+    Some(Value::Array(samplers).to_string())
 }
 
 /// Pull the version out of the agent's root page, whose first line is
@@ -169,8 +233,9 @@ impl Probe for RezolusProbe {
 
     /// For a recognised agent: `host` (from `/systeminfo`'s hostname);
     /// metadata `producer_name` (`rezolus`), `producer_component` (`agent`)
-    /// and `version`, and `systeminfo` and `descriptions` where the agent
-    /// served them as JSON objects. The recorder gives the recording
+    /// and `version`, `systeminfo` and `descriptions` where the agent
+    /// served them as JSON objects, and `sampler_status` (reduced by
+    /// [`reduce_samplers`]) where its `/status` carried a `samplers` array. The recorder gives the recording
     /// `__producer__` from `producer_name`, so an agent whose handshake
     /// declares no producer identity is still read as the agent's. Nothing
     /// for an endpoint that `/status` or `/` answered without naming an
@@ -186,8 +251,12 @@ impl Probe for RezolusProbe {
         let mut metadata = BTreeMap::new();
         // Only an agent's routes are read: on anything else `/systeminfo`
         // and `/metrics/descriptions` are whatever its catch-all serves.
-        let (version, epoch) = match identified {
-            Identified::Agent { version, epoch } => (version, epoch),
+        let (version, epoch, samplers) = match identified {
+            Identified::Agent {
+                version,
+                epoch,
+                samplers,
+            } => (version, epoch, samplers),
             Identified::Other => {
                 return Enrich::Metadata {
                     epoch: None,
@@ -201,6 +270,9 @@ impl Probe for RezolusProbe {
         metadata.insert(PRODUCER_COMPONENT.to_string(), "agent".to_string());
         if let Some(version) = version {
             metadata.insert(KEY_VERSION.to_string(), version);
+        }
+        if let Some(samplers) = samplers {
+            metadata.insert(KEY_SAMPLER_STATUS.to_string(), samplers);
         }
         if let Some(json) = systeminfo.body().filter(|b| is_json_object(b)) {
             if let Some(host) = super::rez::host_from_systeminfo(&json) {
