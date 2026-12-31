@@ -29,102 +29,30 @@ struct {
  * rx/tx drop
  */
 
-// Compare the tracepoint's reason with the running kernel's value of each
-// counted SKB_DROP_REASON_*, relocated by CO-RE. The constants in the bundled
-// vmlinux.h are not usable here: the kernel inserts new reasons in the middle
-// of enum skb_drop_reason, so the numbers differ between releases, and within
-// a stable series too (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111
-// and 66 in v7.4), and a switch on them counts other reasons on most kernels.
+// Whether each core SKB_DROP_REASON_* value is counted: entry `v` is 1 when
+// the running kernel's value `v` is one of the reasons `network_drop` counts.
+// The agent fills it before load from the kernel's BTF, by name, from `enum
+// skb_drop_reason` (reasons.rs has the list and the reasons for it). Numbers
+// compiled in are not usable: the kernel inserts new reasons in the middle of
+// the enum, so values differ between releases and within a stable series
+// (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111 and 66 in v7.4).
 //
-// Each comparison is guarded by bpf_core_enum_value_exists: a kernel whose
-// enum lacks a value (v5.17 has 3 of the 23, v5.18 has 20; v7.4 has no HDR_TRUNC)
-// leaves bpf_core_enum_value unrelocatable, libbpf poisons the instruction,
-// and the verifier rejects the program unless the guard makes it unreachable.
-// That reason is then not counted. This relies on the value load staying
-// inside the exists branch; clang can hoist it out of a loop, so do not use
-// REASON_IS in one.
+// One byte per value rather than one bit: a lookup is then an add and a byte
+// load, with no shift and mask, and every path through the program is as
+// short as or shorter than the chain of CO-RE comparisons this replaced (an
+// uncounted reason 10 instructions instead of up to 102, a counted one 20
+// instead of 24 to 112). Core reasons number under 130 up to v7.4; a counted
+// reason whose value is not below DROP_REASONS is left out by the agent, with
+// a warning.
 //
-// A chain of comparisons rather than a table: a case label must be a
-// compile-time constant. A bitmap in .rodata, filled by the agent from the
-// kernel's BTF before load, would cost about 16 instructions per event instead
-// of about 100, but needs the enum read in userspace, from btf_path when that
-// is set. The chain costs four instructions per counted reason (load the
-// exists result, test it, load the value, compare).
-#define REASON_IS(reason, value)                                                                   \
-    (bpf_core_enum_value_exists(enum skb_drop_reason, value) &&                                    \
-     (reason) == bpf_core_enum_value(enum skb_drop_reason, value))
+// A reason with a subsystem in its upper 16 bits (SKB_DROP_REASON_SUBSYS_MASK,
+// from v6.4) is above DROP_REASONS and not counted. From v7.1 that includes
+// the qdisc subsystem's reasons (enum qdisc_drop_reason), which reach this
+// tracepoint only from a dequeue drop by an AQM qdisc under a software parent:
+// congestion signals, not counted here.
+#define DROP_REASONS 256
 
-static __always_inline int counted_reason(u32 reason) {
-    // From v6.4 a subsystem's reasons carry the subsystem in the upper bits
-    // (SKB_DROP_REASON_SUBSYS_MASK, 0xffff0000); every counted reason is a
-    // core reason below SKB_DROP_REASON_MAX, so a subsystem reason cannot
-    // equal one. Rejecting those up front only saves the comparisons.
-    if (reason & 0xffff0000)
-        return 0;
-
-    // The reason plain kfree_skb() passes. Not a drop this metric counts;
-    // checked first so that reason skips the chain.
-    if (REASON_IS(reason, SKB_DROP_REASON_NOT_SPECIFIED))
-        return 0;
-
-    // device/hardware issues
-    if (REASON_IS(reason, SKB_DROP_REASON_DEV_HDR))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_DEV_READY))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_FULL_RING))
-        return 1;
-
-    // memory/resource exhaustion
-    if (REASON_IS(reason, SKB_DROP_REASON_NOMEM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_SOCKET_RCVBUFF))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_PROTO_MEM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_CPU_BACKLOG))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_QDISC_DROP))
-        return 1;
-
-    // checksum/corruption errors
-    if (REASON_IS(reason, SKB_DROP_REASON_IP_CSUM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_TCP_CSUM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_UDP_CSUM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_ICMP_CSUM))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_SKB_CSUM))
-        return 1;
-
-    // size/format issues
-    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_BIG))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_PKT_TOO_SMALL))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_HDR_TRUNC))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_IP_INHDR))
-        return 1;
-
-    // network infrastructure issues
-    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_CREATEFAIL))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_FAILED))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_QUEUEFULL))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_NEIGH_DEAD))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_IP_OUTNOROUTES))
-        return 1;
-    if (REASON_IS(reason, SKB_DROP_REASON_IP_INNOROUTES))
-        return 1;
-
-    return 0;
-}
+const volatile u8 counted_reasons[DROP_REASONS] = {};
 
 SEC("tracepoint/skb/kfree_skb")
 int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
@@ -137,7 +65,7 @@ int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
     // net_dev_xmit reads args->rc; no bpf_probe_read_kernel call.
     u32 reason = ctx->reason;
 
-    if (!counted_reason(reason)) {
+    if (reason >= DROP_REASONS || !counted_reasons[reason]) {
         return 0;
     }
 

@@ -270,6 +270,28 @@ pub fn kernel_btf_tracepoint_arg_count(name: &str) -> Option<u32> {
     with_kernel_btf(|btf| btf.find(|index| index.tracepoints.get(name)))?.flatten()
 }
 
+/// The enumerators of `enum <name>`, as (name, value), from the BTF that
+/// libbpf relocates the sampler's programs against: the file at `btf_path`
+/// when the agent is configured with one, else the kernel's own
+/// (`btf__load_vmlinux_btf`, which looks where CO-RE does). `None` when that
+/// BTF cannot be read; an empty list when it has no such enum. An enum
+/// defined in a module is not looked for.
+///
+/// For a value a BPF program cannot take from CO-RE in constant time: a
+/// table indexed by an enum's values, which the agent fills before load.
+pub fn btf_enum_values(btf_path: Option<&str>, name: &str) -> Option<Vec<(String, i64)>> {
+    let btf = match btf_path {
+        Some(path) => RawBtf::parse(Path::new(path), None)?,
+        // SAFETY: no arguments; a null return is an error, and the object
+        // returned is owned here and freed by `RawBtf`'s drop.
+        None => RawBtf(std::ptr::NonNull::new(unsafe {
+            libbpf_sys::btf__load_vmlinux_btf()
+        })?),
+    };
+
+    Some(btf.enum_values(name))
+}
+
 /// The kernel BTF index the queries above share, built on first use.
 static KERNEL_BTF: std::sync::Mutex<Option<KernelBtf>> = std::sync::Mutex::new(None);
 
@@ -548,7 +570,6 @@ impl RawBtf {
 
     /// The id of the type named `name` of `kind` in this BTF, base included,
     /// or `None`. The tests check [`BtfIndex`] against this.
-    #[cfg(test)]
     fn find(&self, name: &str, kind: u32) -> Option<u32> {
         let cname = std::ffi::CString::new(name).ok()?;
 
@@ -572,6 +593,78 @@ impl RawBtf {
         self.tracepoint_arg_count_of(
             self.find(&format!("btf_trace_{name}"), libbpf_sys::BTF_KIND_TYPEDEF)?,
         )
+    }
+
+    /// The enumerators of the enum named `name` (`ENUM`, else `ENUM64`), in
+    /// the order the BTF lists them, or none when there is no such enum. A
+    /// value is read as signed when the type's kind flag says so, else as
+    /// unsigned; an `ENUM64` value above `i64::MAX` is left out.
+    fn enum_values(&self, name: &str) -> Vec<(String, i64)> {
+        let Some(id) = self
+            .find(name, libbpf_sys::BTF_KIND_ENUM)
+            .or_else(|| self.find(name, libbpf_sys::BTF_KIND_ENUM64))
+        else {
+            return Vec::new();
+        };
+
+        let ptr = self.0.as_ptr();
+        let mut values = Vec::new();
+
+        // SAFETY: `ptr` is a live BTF object and `id` one of its types. An
+        // ENUM's `vlen` `btf_enum` entries, or an ENUM64's `btf_enum64`
+        // entries, follow its `btf_type` in memory (`btf_enum()` and
+        // `btf_enum64()` in libbpf's btf.h); the name pointers are read
+        // before the object is freed.
+        unsafe {
+            let ty = libbpf_sys::btf__type_by_id(ptr, id);
+            if ty.is_null() {
+                return values;
+            }
+            let kind = btf_kind(&*ty);
+            let vlen = ((*ty).info & 0xffff) as usize;
+            let signed = (*ty).info >> 31 != 0;
+            let members = ty.add(1).cast::<u8>();
+
+            for i in 0..vlen {
+                let (name_off, value) = if kind == libbpf_sys::BTF_KIND_ENUM {
+                    let e = members
+                        .cast::<libbpf_sys::btf_enum>()
+                        .add(i)
+                        .read_unaligned();
+                    let value = if signed {
+                        i64::from(e.val)
+                    } else {
+                        i64::from(e.val as u32)
+                    };
+                    (e.name_off, Some(value))
+                } else {
+                    let e = members
+                        .cast::<libbpf_sys::btf_enum64>()
+                        .add(i)
+                        .read_unaligned();
+                    let raw = (u64::from(e.val_hi32) << 32) | u64::from(e.val_lo32);
+                    let value = if signed {
+                        Some(raw as i64)
+                    } else {
+                        i64::try_from(raw).ok()
+                    };
+                    (e.name_off, value)
+                };
+
+                let Some(value) = value else {
+                    continue;
+                };
+                let name = libbpf_sys::btf__name_by_offset(ptr, name_off);
+                if name.is_null() {
+                    continue;
+                }
+                if let Ok(name) = std::ffi::CStr::from_ptr(name).to_str() {
+                    values.push((name.to_string(), value));
+                }
+            }
+        }
+
+        values
     }
 
     /// The number of parameters of the function with type id `id`, from its
@@ -644,6 +737,136 @@ mod btf_tests {
     use super::{btf_kind, module_btf_paths, BtfIndex, KernelBtf, NameMap, RawBtf};
     use std::collections::HashMap;
     use std::path::Path;
+
+    /// Writes a BTF holding `enums`, each (enum name, is ENUM64, signed,
+    /// enumerators), in that order, to a file, and returns the file.
+    fn write_enums(enums: &[(&str, bool, bool, &[(&str, i64)])]) -> tempfile::NamedTempFile {
+        use std::ffi::CString;
+        use std::io::Write;
+
+        // SAFETY: `btf` is created here, written through libbpf's API only,
+        // and freed once below; the raw data is copied out before the free.
+        unsafe {
+            let btf = libbpf_sys::btf__new_empty();
+            assert!(!btf.is_null());
+            for (name, wide, signed, values) in enums {
+                let name = CString::new(*name).unwrap();
+                let id = if *wide {
+                    libbpf_sys::btf__add_enum64(btf, name.as_ptr(), 8, *signed)
+                } else {
+                    libbpf_sys::btf__add_enum(btf, name.as_ptr(), 4)
+                };
+                assert!(id > 0, "btf__add_enum: {id}");
+                for (value_name, value) in *values {
+                    let value_name = CString::new(*value_name).unwrap();
+                    let err = if *wide {
+                        libbpf_sys::btf__add_enum64_value(btf, value_name.as_ptr(), *value as u64)
+                    } else {
+                        libbpf_sys::btf__add_enum_value(btf, value_name.as_ptr(), *value)
+                    };
+                    assert_eq!(err, 0, "btf__add_enum_value");
+                }
+            }
+            let mut size = 0u32;
+            let data = libbpf_sys::btf__raw_data(btf, &mut size);
+            assert!(!data.is_null());
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), size as usize).to_vec();
+            libbpf_sys::btf__free(btf);
+
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&bytes).unwrap();
+            file
+        }
+    }
+
+    /// The enumerators come from the enum of that name, not from another
+    /// enum with the same enumerator names (BTF allows that: each enum is a
+    /// type of its own) or a name that only starts the same.
+    #[test]
+    fn enum_values_come_from_the_named_enum() {
+        let file = write_enums(&[
+            (
+                "skb_drop_reason_subsys",
+                false,
+                false,
+                &[("SKB_DROP_REASON_DEV_HDR", 1)],
+            ),
+            (
+                "skb_drop_reason_x",
+                false,
+                false,
+                &[("SKB_DROP_REASON_DEV_HDR", 2)],
+            ),
+            (
+                "skb_drop_reason",
+                false,
+                false,
+                &[
+                    ("SKB_NOT_DROPPED_YET", 0),
+                    ("SKB_DROP_REASON_DEV_HDR", 53),
+                    ("SKB_DROP_REASON_SUBSYS_MASK", 0xffff0000),
+                ],
+            ),
+            (
+                "qdisc_drop_reason",
+                false,
+                false,
+                &[("QDISC_DROP_OVERLIMIT", 0x30002)],
+            ),
+        ]);
+        let path = file.path().to_str().unwrap();
+
+        assert_eq!(
+            super::btf_enum_values(Some(path), "skb_drop_reason").unwrap(),
+            vec![
+                ("SKB_NOT_DROPPED_YET".to_string(), 0),
+                ("SKB_DROP_REASON_DEV_HDR".to_string(), 53),
+                // Unsigned: no kind flag.
+                ("SKB_DROP_REASON_SUBSYS_MASK".to_string(), 0xffff0000),
+            ]
+        );
+        assert_eq!(
+            super::btf_enum_values(Some(path), "skb_drop_reason_subsys").unwrap(),
+            vec![("SKB_DROP_REASON_DEV_HDR".to_string(), 1)]
+        );
+        assert!(super::btf_enum_values(Some(path), "no_such_enum")
+            .unwrap()
+            .is_empty());
+    }
+
+    /// An ENUM64 is read when there is no ENUM of the name, and either kind
+    /// is read as signed or unsigned by its kind flag.
+    #[test]
+    fn enum64_values_are_read() {
+        let file = write_enums(&[
+            ("unsigned_enum", true, false, &[("A", 3), ("B", -1)]),
+            ("signed_enum", true, true, &[("C", -2)]),
+            // libbpf sets the kind flag of an ENUM given a negative value.
+            ("signed_enum32", false, false, &[("D", -3)]),
+        ]);
+        let path = file.path().to_str().unwrap();
+
+        // B is u64::MAX, which does not fit an i64, and is left out.
+        assert_eq!(
+            super::btf_enum_values(Some(path), "unsigned_enum").unwrap(),
+            vec![("A".to_string(), 3)]
+        );
+        assert_eq!(
+            super::btf_enum_values(Some(path), "signed_enum").unwrap(),
+            vec![("C".to_string(), -2)]
+        );
+        assert_eq!(
+            super::btf_enum_values(Some(path), "signed_enum32").unwrap(),
+            vec![("D".to_string(), -3)]
+        );
+    }
+
+    /// A `btf_path` that is not BTF reads as no BTF, not as an empty enum.
+    #[test]
+    fn enum_values_of_a_file_that_is_not_btf_are_none() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(super::btf_enum_values(manifest.to_str(), "skb_drop_reason").is_none());
+    }
 
     /// A kernel without module BTF has no `/sys/kernel/btf/<module>` files;
     /// the scan must then contribute nothing, not fail.
