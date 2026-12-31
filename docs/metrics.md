@@ -1775,34 +1775,34 @@ What these metrics do not cover:
   An EDAC driver is often a module udev loads after the agent starts, so the
   sampler waits for a controller to register and starts when one does.
 - **Firmware-first servers.** Where firmware handles memory errors first
-  (GHES) and `ghes_edac` is not bound, they do not reach `ras:mc_event`, the
-  only tracepoint this sampler reads. On x86 the kernel passes an error that
-  has a physical address to the machine-check log (`mce:mce_record`).
-  `ras:arm_event` and `ras:non_standard_event` do not carry standard memory
-  error records. With `ghes_edac` bound, firmware-reported errors do reach
-  `ras:mc_event` and are counted.
-- **Corrected errors the kernel's collector holds back (x86).** A kernel
-  built with `CONFIG_RAS_CEC` runs the Corrected Errors Collector on the
+  (GHES), they reach `ras:mc_event`, the only tracepoint this sampler reads,
+  through an EDAC driver. With `ghes_edac` bound they are counted. Without it,
+  on x86 the kernel passes an error that has a physical address to the
+  machine-check log (`mce:mce_record`), where an EDAC driver that decodes
+  machine checks can still report it, unless the collector below holds it
+  back; any other error is not counted. `ras:arm_event` and
+  `ras:non_standard_event` do not carry standard memory error records.
+- **Corrected errors the kernel's collector holds back (x86).** A kernel built
+  with `CONFIG_RAS_CEC` runs the Corrected Errors Collector on the
   machine-check decode chain ahead of the EDAC drivers. It takes each
-  corrected DRAM error that has a usable address, counts it against its
-  4 KiB page, and marks it handled; Intel EDAC drivers that decode
-  machine checks (`skx_edac`, `i10nm_edac` and `sb_edac` among them) and AMD's
-  decoder (`edac_mce_amd`, which feeds
-  `amd64_edac`) then skip it, so `ras:mc_event` never fires for it. Only the
-  error that takes a page to the collector's action threshold is passed on,
-  and that page is soft-offlined. The threshold is 1023, so almost none is
-  counted, except on Intel since Linux 6.1, where it is 2: a page's first
-  corrected error is held back and its second counted (the page then goes
-  offline). `/sys/kernel/debug/ras/cec/action_threshold` has the running
-  kernel's value, and exists only where the collector runs. The collector ages its per-page counts every 24 hours. Such a host
-  shows an active sampler with few or no corrected errors while its DIMMs
-  correct errors; uncorrected errors, errors with no usable address, and
-  EDAC drivers that are not on the machine-check chain (chipset polling
-  drivers, `ghes_edac`, non-x86) are not affected. Boot with
-  `ras=cec_disable` to send every corrected error to the EDAC driver; on a
-  kernel also built with `CONFIG_RAS_CEC_DEBUG` (off by default), the
-  collector's own count is the `CEs:` line of
-  `/sys/kernel/debug/ras/cec/array`.
+  corrected DRAM error that has a usable address, counts it against its 4 KiB
+  page, and marks it handled; Intel EDAC drivers that decode machine checks
+  (`skx_edac`, `i10nm_edac` and `sb_edac` among them) and AMD's decoder
+  (`edac_mce_amd`, which feeds `amd64_edac`) then skip it, so `ras:mc_event`
+  never fires for it. Only the error that takes a page to the collector's
+  action threshold is passed on, and that page is soft-offlined. The threshold
+  is 1023, so almost none is counted, except on Intel since Linux 6.1, where
+  it is 2: a page's first corrected error is held back and its second counted
+  (the page then goes offline). `/sys/kernel/debug/ras/cec/action_threshold`
+  has the running kernel's value, and exists only where the collector runs.
+  The collector ages its per-page counts every 24 hours. Such a host shows an
+  active sampler with few or no corrected errors while its DIMMs correct
+  errors; uncorrected errors, errors with no usable address, and EDAC drivers
+  that are not on the machine-check chain (chipset polling drivers,
+  `ghes_edac`, non-x86) are not affected. Boot with `ras=cec_disable` to send
+  every corrected error to the EDAC driver; on a kernel also built with
+  `CONFIG_RAS_CEC_DEBUG` (off by default), the collector's own count is the
+  `CEs:` line of `/sys/kernel/debug/ras/cec/array`.
 - **Errors before the agent started.** The counters start at zero; the
   kernel's sysfs `ce_count`/`ue_count` cover the time since the driver loaded.
 - **Controllers registered later.** The sampler rescans sysfs at most once per
