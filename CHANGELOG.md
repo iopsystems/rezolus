@@ -489,6 +489,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A disabled PMU sampler no longer takes hardware counters, and reads
+  `disabled` in `rezolus status` and `/samplers`.** The agent shared out the
+  core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
+  checked which were enabled, so a disabled sampler could be granted counters
+  an enabled one then went without, and one that was not granted was reported
+  `pmu-starved` (counted as unsupported) instead of `disabled`. With three
+  free counters, enabling only `cpu_branch` refused it, because the disabled
+  `cpu_perf` had been given two of the three. The `core PMU budget ... core
+  demand` log line now counts enabled samplers only.
+
 - **`network_drop` counts the drop reasons it names on every kernel that
   reports one (Linux 5.17 and later).** It compared the `kfree_skb`
   tracepoint's reason with the numbers in the kernel headers Rezolus is

@@ -128,6 +128,8 @@ ttl = "10ms"
 # your investigation disagrees, e.g. someone chasing cache behaviour wanting
 # cpu_l3 to outrank cpu_perf. Samplers omitted from the list keep their default
 # rank behind the ones named, so a partial list cannot silently drop one.
+# Only enabled samplers take part: a disabled one claims no counters, whatever
+# its rank, and reads `disabled` in `rezolus status`.
 # pmu_priority = ["cpu_perf", "cpu_branch", "cpu_dtlb", "cpu_l3", "cpu_frequency"]
 
 # Enable host-wide BPF run-time statistics so `rezolus_bpf_run_time` and
