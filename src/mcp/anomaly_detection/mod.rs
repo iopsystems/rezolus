@@ -113,8 +113,8 @@ impl AnomalySeverity {
         //   a point only when that distance is more than rounding and, on a
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths,
         //   or on one of a histogram scraped from Prometheus LADDER_MIN_RUNGS
-        //   `le` bounds or LADDER_SPIKE_FACTOR times its neighbourhood
-        //   (`stands_out`), so no point scores 0. When its own raw sample
+        //   `le` bounds or LADDER_SPIKE_FACTOR times its neighbourhood's
+        //   floor (`stands_out`), so no point scores 0. When its own raw sample
         //   does not stand out, the raw samples in its smoothing window that
         //   do are compared, and the one that deviates most is listed
         //   instead. It is listed once, however many smoothed outliers name
@@ -1110,20 +1110,23 @@ const QUANTIZATION_MIN_STEPS: f64 = 3.0;
 
 /// How many rungs of its ladder (`Samples::ladder`) a sample must deviate
 /// from its neighbourhood to be a point outlier, unless it is at least
-/// LADDER_SPIKE_FACTOR times the neighbourhood's level. A series that hops
+/// LADDER_SPIKE_FACTOR times the neighbourhood's floor. A series that hops
 /// between two adjacent rungs deviates from the mean of any mix of them by
 /// at most one rung, so a hop never reaches 2. A sample one rung from its
 /// neighbourhood passes only by LADDER_SPIKE_FACTOR, and only upward.
 const LADDER_MIN_RUNGS: f64 = 2.0;
 
-/// How many times its neighbourhood's level (`cusum::local_level`) a sample
-/// of a series with a ladder must be to be a point outlier however few rungs
-/// it is from its neighbours: a spike to a bound with no reached bound
-/// between. A hop between two adjacent rungs passes only when the rungs are
-/// at least this far apart. Chosen on recordings of LLM inference servers:
-/// there, the samples under 2 rungs that it leaves out are at most 7.9 times
-/// their neighbourhood, and the samples of a real burst one rung up at least
-/// 18.5 times.
+/// How many times its neighbourhood's floor (`cusum::local_floor`, the 20th
+/// percentile) a sample of a series with a ladder must be to be a point
+/// outlier however few rungs it is from its neighbours: a rise to a bound
+/// with no reached bound between. A rise between two adjacent rungs passes
+/// only when the rungs are at least this far apart. The floor is not raised
+/// by a burst of up to 16 samples at an end of the series or beside a
+/// TrendChange, and up to 32 elsewhere, so each sample of such a burst is
+/// judged against the level outside it. A floor of 0 (the quantile at an
+/// `le="0"` bound) is no level to be a multiple of: there, only rungs count.
+/// Chosen on recordings of LLM inference servers, where the bursts one rung
+/// up were at least 18 times the level outside them.
 const LADDER_SPIKE_FACTOR: f64 = 10.0;
 
 /// Combine analyses to identify high-confidence anomalies
@@ -1508,8 +1511,8 @@ fn near_trend_change_of(cusum: &CusumAnalysis, idx: usize) -> Option<usize> {
 /// instead of the resolution: the sample stands out when it is at least
 /// LADDER_MIN_RUNGS rungs from its neighbourhood, measured the same way on
 /// the rungs, or at least LADDER_SPIKE_FACTOR times the neighbourhood's
-/// level (`cusum::local_level`). Only a sample that stands out is a point
-/// outlier.
+/// floor (`cusum::local_floor`), which a burst does not raise. Only a sample
+/// that stands out is a point outlier.
 fn stands_out(
     raw: &[f64],
     (resolution, ladder): (&[Option<f64>], &[f64]),
@@ -1522,8 +1525,8 @@ fn stands_out(
     }
     if !ladder.is_empty() {
         return cusum::local_deviation(ladder, idx, split) >= LADDER_MIN_RUNGS
-            || cusum::local_level(raw, idx, split)
-                .is_some_and(|level| level > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * level);
+            || cusum::local_floor(raw, idx, split)
+                .is_some_and(|floor| floor > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * floor);
     }
     cusum::local_resolution(resolution, idx, split)
         .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
@@ -1571,16 +1574,17 @@ fn format_score(score: f64) -> String {
     }
 }
 
-/// Format anomaly detection results for display
 /// How a quantile of a histogram scraped from Prometheus is judged
 /// (`stands_out`), as the output states it.
 pub fn le_bounds_rule() -> String {
     format!(
-        "point outliers are judged in le bounds: a sample must be {LADDER_MIN_RUNGS} reached \
-         bounds from its neighbours, or {LADDER_SPIKE_FACTOR} times their level"
+        "point outliers are judged in le bounds: a sample must be at least {LADDER_MIN_RUNGS} \
+         reached bounds from its neighbours, or, rising, at least {LADDER_SPIKE_FACTOR} times \
+         their 20th percentile"
     )
 }
 
+/// Format anomaly detection results for display
 pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> String {
     let mut output = String::new();
 
@@ -3295,7 +3299,7 @@ mod tests {
     }
 
     #[test]
-    fn the_size_test_is_upward_and_against_the_trimmed_level() {
+    fn the_size_test_is_upward_and_against_the_floor() {
         let ladder = {
             let mut ladder = vec![0.0; 100];
             ladder[50] = 1.0;
@@ -3306,16 +3310,85 @@ mod tests {
         assert!(stands_out(&raw, (&[], &ladder), 50, None));
         raw[50] = 9_000.0;
         assert!(!stands_out(&raw, (&[], &ladder), 50, None));
-        // The level is the neighbourhood's trimmed mean: a few neighbours as
-        // high as the spike do not raise it.
-        raw[50] = 10_000.0;
-        raw[45] = 10_000.0;
-        raw[55] = 10_000.0;
-        assert!(stands_out(&raw, (&[], &ladder), 50, None));
+        // The floor is the neighbourhood's 20th percentile: a burst of
+        // neighbours as high as the sample does not raise it, up to 32 of
+        // the 40 here, the sample included.
+        for burst in [3, 32] {
+            let mut raw = vec![1000.0; 100];
+            raw[50 - burst / 2..50 + (burst + 1) / 2].fill(10_000.0);
+            assert!(stands_out(&raw, (&[], &ladder), 50, None), "{burst}");
+        }
+        let mut raw = vec![1000.0; 100];
+        raw[34..67].fill(10_000.0);
+        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        // At the start of the series the neighbourhood is one-sided, 20
+        // samples, and the floor holds for a burst of up to 16.
+        for (burst, expected) in [(16, true), (17, false)] {
+            let mut raw = vec![1000.0; 100];
+            raw[..burst].fill(10_000.0);
+            let ladder: Vec<f64> = raw.iter().map(|&v| (v > 1000.0) as u8 as f64).collect();
+            assert_eq!(stands_out(&raw, (&[], &ladder), 0, None), expected, "{burst}");
+        }
         // Downward, a tenth of the level is not enough.
         let mut raw = vec![10_000.0; 100];
         raw[50] = 100.0;
         assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        // A floor of 0 is no level to be a multiple of: a rise from it one
+        // rung up is not listed by its size.
+        let mut raw = vec![0.0; 100];
+        raw[50] = 8192.0;
+        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+    }
+
+    /// A median at 32, with 16 reached below it, and bursts where every
+    /// observation lands on 8192, one rung up and 256 times the level: the
+    /// burst samples the quantile of the `scraped` histogram lists as point
+    /// outliers are those the `streamed` one lists, judged by bucket widths
+    /// alone, which every sample of such a burst passes; and it lists
+    /// nothing outside them.
+    fn assert_bursts_listed(name: &str, bursts: &[std::ops::Range<usize>]) {
+        let in_burst = |i: &usize| bursts.iter().any(|burst| burst.contains(i));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{name}.dendro"));
+        let readers = scraped_recording(&path, &["scraped_count", "scraped_sum"], |i| {
+            if in_burst(&i) {
+                vec![(8192, 10)]
+            } else {
+                vec![(16, 4), (32, 6)]
+            }
+        });
+        let anchor = (::rez::fixtures::ANCHOR / 1_000_000_000) as f64;
+        let listed = |histogram: &str| {
+            let query = format!("histogram_quantile(0.5, {histogram})");
+            let result = detect_anomalies(&readers[0].1, &query).unwrap();
+            let listed: Vec<usize> = point_outliers(&result)
+                .iter()
+                .map(|a| (a.timestamp - anchor) as usize)
+                .collect();
+            (result.le_bounds_reached, listed)
+        };
+        let (reached, scraped) = listed("scraped");
+        let (_, streamed) = listed("streamed");
+        assert_eq!(reached, Some(3), "{name}");
+        let streamed_in_burst: Vec<usize> = streamed.into_iter().filter(in_burst).collect();
+        assert!(!streamed_in_burst.is_empty(), "{name}");
+        assert_eq!(scraped, streamed_in_burst, "{name}");
+    }
+
+    #[test]
+    fn a_burst_one_reached_bound_up_at_the_start_is_reported() {
+        // The median's first point is the second tick's.
+        assert_bursts_listed("start", &[1..11]);
+    }
+
+    #[test]
+    fn a_burst_one_reached_bound_up_in_the_middle_is_reported() {
+        assert_bursts_listed("middle", &[140..155]);
+    }
+
+    #[test]
+    fn two_close_bursts_one_reached_bound_up_are_reported() {
+        assert_bursts_listed("two", &[100..106, 110..116]);
     }
 
     #[test]
