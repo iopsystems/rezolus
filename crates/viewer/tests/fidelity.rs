@@ -824,6 +824,26 @@ fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
             last: t0() + 30.0,
         }]
     );
+    // A view that ends before the series starts, or starts after it stops:
+    // the reason names the series' own first (last) sample, not the view's
+    // edge.
+    let f = fid(&r, "late_g", 100.0, 150.0, 1.0, None);
+    assert!(
+        f.degraded.contains(&Degraded::MissingBefore {
+            selector: "late_g".into(),
+            first: t0() + 182.0,
+        }),
+        "{f:?}"
+    );
+    assert_eq!(f.metrics[0].missing_before.unwrap().end, t0() + 150.0);
+    let f = fid(&r, "early_g", 100.0, 150.0, 1.0, None);
+    assert!(
+        f.degraded.contains(&Degraded::MissingAfter {
+            selector: "early_g".into(),
+            last: t0() + 30.0,
+        }),
+        "{f:?}"
+    );
     // A view of the part each has: faithful.
     assert_eq!(reasons(&fid(&r, "late_g", 200.0, 600.0, 1.0, None)), NONE);
     assert_eq!(reasons(&fid(&r, "early_g", 0.0, 30.0, 1.0, None)), NONE);

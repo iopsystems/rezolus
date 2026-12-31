@@ -384,6 +384,12 @@ pub fn fidelity(
             (evaluated, spacing)
         }
     };
+    // Each selector's first and last instant read, unclipped: where a late
+    // series starts and an early one stops, which may be outside the view.
+    let edges: Vec<(Option<f64>, Option<f64>)> = read
+        .iter()
+        .map(|(_, t)| (t.first().copied(), t.last().copied()))
+        .collect();
     let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
     let bucket = display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
     let heatmap = query.trim_start().starts_with("histogram_heatmap");
@@ -428,24 +434,22 @@ pub fn fidelity(
             });
         }
     }
-    for m in &metrics {
+    for (m, (first, last)) in metrics.iter().zip(&edges) {
         let Some(median) = m.median_interval else {
             continue;
         };
         let visible = GAP_FACTOR * median.max(plotted_step) + lead_rows(m.kind) * median;
-        if let Some(g) = m.missing_before.filter(|g| g.interval > visible) {
+        if let (Some(_), Some(first)) = (m.missing_before.filter(|g| g.interval > visible), first) {
             degraded.push(Degraded::MissingBefore {
                 selector: m.selector.clone(),
-                first: g.end,
+                first: *first,
             });
         }
-        if let Some(g) = m
-            .missing_after
-            .filter(|g| g.interval > GAP_FACTOR * median.max(plotted_step))
-        {
+        let visible = GAP_FACTOR * median.max(plotted_step);
+        if let (Some(_), Some(last)) = (m.missing_after.filter(|g| g.interval > visible), last) {
             degraded.push(Degraded::MissingAfter {
                 selector: m.selector.clone(),
-                last: g.start,
+                last: *last,
             });
         }
     }
