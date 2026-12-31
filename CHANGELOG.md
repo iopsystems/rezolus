@@ -32,22 +32,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
-- `mcp describe-recording` (and the MCP `describe_recording` tool) has a Clock
-  section when a recording's row timestamps are 100 ms or more off the wall
-  clock of the host that stamped them: the clock was stepped, or the host
-  suspended, after the agent started, and the timestamps keep that error until
-  the agent restarts, while `clock_sync` reads synchronized. It gives the
-  offset (wall clock minus timestamp), which is what to add to the recording's
-  timestamps before lining it up with another host's by time. It works on
-  recordings already made: it reads the offsets a `.dendro` keeps (`recording metadata`
-  prints the newest in its clock line; one upgraded from a v2 `.rez` or a
-  parquet file has none), and those of rows
-  not yet sealed and of a snapshot's copied live tail. A recording
-  without a step gets no section. Below 100 ms nothing is said: a time daemon
-  steps only past its own threshold (128 ms for ntpd, 1 s by chrony's usual
-  `makestep`), and on Linux, where the monotonic clock is slewed with the
-  wall clock, the offset moves between steps by no more than the microseconds
-  between the two clock reads.
+- `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
+  section when a recording's row timestamps and its host's wall clock disagree
+  by 100 ms or more, for example because the clock was stepped after the agent
+  started. It gives the offset and says how to correct for it before comparing
+  the recording with another host's by time. It works on existing recordings,
+  except those upgraded from parquet or a v2 `.rez`, which hold no offsets.
+  (#1058)
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of
