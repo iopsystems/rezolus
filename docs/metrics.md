@@ -1452,7 +1452,7 @@ whether an encoder exists either. Read a flat 0 on a part without the engine
 Each utilization is the percentage of NVML's own sampling period, which NVML
 chooses and reports with the value; it is recorded as
 `gpu_utilization_sampling_period`. It need not equal the sampling interval.
-When it is shorter, the reading covers only the end of each interval and a
+When it is shorter, the reading covers only part of each interval and a
 burst between two readings is missed; when it is longer, consecutive readings
 overlap and can repeat a value.
 
