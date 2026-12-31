@@ -3099,60 +3099,75 @@ reads on every run of every BPF program on the host, so it is off by default.
 
 #### Recursion misses
 
-The kernel keeps a recursion guard per program and per CPU. A run of a
-program that finds the guard already held on its CPU by another run of the
-same program is not run: the kernel skips it and adds one to that program's
-`recursion_misses`. The event that triggered the run is then missing from
-every metric the program updates. The kernel counts misses whether or not
-run-time statistics are on, and only on a miss, so the series costs nothing
-per event.
+The kernel skips a run of a BPF program when a recursion guard is already
+held on that CPU, and adds one to that program's `recursion_misses`. The
+event that triggered the run is then missing from every metric the program
+updates. The kernel counts misses whether or not run-time statistics are on,
+and only on a miss, so the series costs nothing per event.
 
-A run holds the guard from before the program starts until after it ends.
-Until Linux 6.19 a `tp_btf` or `raw_tp` program ran with preemption off, so
-the guard could be held twice on one CPU only by an interrupt arriving inside
-a run. That is rare, and the hooks Rezolus attaches to seldom fire from
-inside one of their own runs. Since then:
+There are two guards:
 
-- **From 7.0**, a tracepoint calls its programs with preemption on. A `tp_btf`
-  or `raw_tp` program at a hook called from preemptible code can be preempted
-  while it holds the guard, and every run of that program on that CPU is
-  skipped until the preempted task runs again, often milliseconds. On x86_64
-  and arm64, 7.0 can no longer be built or booted without kernel preemption,
-  so every such host is exposed.
-- **From 7.2**, the same holds for `sys_enter` and `sys_exit`, which until
-  7.1 disabled preemption around their programs themselves. These are the
-  `syscall` sampler's hooks, and the busiest Rezolus has.
-- **`fentry` and `fexit` programs** take the same guard with only migration
-  disabled, so on any kernel booted with preemption (`preempt=full`, `lazy`
-  or RT) they can be preempted while holding it, before 7.0 as well.
+- A `tp_btf`, `raw_tp`, `fentry` or `fexit` program has its own guard per
+  CPU, held from before a run of the program starts until after it ends. A
+  run is skipped when another run of the same program holds it.
+- A `kprobe` or classic `tracepoint` program checks one guard per CPU shared
+  by every program of those kinds (and perf event programs), Rezolus's or
+  not. A run is skipped when any of them is running on the CPU, as from an
+  interrupt, and also while a process on that CPU is inside a `bpf()` map
+  operation, which raises the same guard with only migration disabled.
+
+By attach type:
+
+- **`tp_btf` and `raw_tp`.** The per-program guard exists from Linux 6.1;
+  before that no run of these programs is skipped, and the series reads 0.
+  Through 6.19 a tracepoint runs its programs with preemption off, so the
+  guard can be found held only by a run that an interrupt arrived inside.
+  **From 7.0**, a tracepoint calls its programs with preemption on: a program
+  at a hook called from preemptible code can be preempted while it holds the
+  guard, and every run of that program on that CPU is skipped until the
+  preempted task runs again. On x86_64 and arm64, 7.0 can no longer be built
+  or booted without kernel preemption. On arm64 from 7.0 the guard is kept
+  per interrupt level. **From 7.2** the same holds for `sys_enter` and
+  `sys_exit`, which through 7.1 disable preemption around their programs
+  themselves. These are the `syscall` sampler's hooks.
+- **`fentry` and `fexit`** take their guard with only migration disabled, so
+  on any kernel booted with preemption (`preempt=full`, `lazy` or RT) they
+  can be preempted while holding it, before 7.0 as well.
 - Hooks called with a spinlock held, interrupts off or bottom halves off
   cannot be preempted on a non-RT kernel, so their programs do not skip this
   way: `sched_switch`, `sched_wakeup`, `tlb_flush`, `netif_receive_skb` and
   `net_dev_start_xmit` among them.
-- `kprobe` and classic `tracepoint` programs run with preemption off. They
-  are skipped only when another program of their kind (any `kprobe`, classic
-  `tracepoint` or perf event program, Rezolus's or not) is already running on
-  the CPU, as from an interrupt. Since 6.7 the kernel adds those skips to
-  `recursion_misses` too.
+- **`kprobe` and classic `tracepoint`** programs run with preemption off and
+  are skipped under the shared guard above. The kernel counts those skips
+  from 6.7 only; on an older kernel these programs have no series (see below).
 
 **What it counts.** Skipped runs of one program, not skipped events of one
 metric. A program can update several metrics, and one metric can be updated
 by several programs (an entry hook and an exit hook, or a `tp_btf` program
 and its `raw_tp` twin, of which only one is loaded). A skipped opener or
-closer of a latency pair loses that sample. To judge how much a metric lost,
-compare a program's misses with its runs (`rezolus_bpf_run_count`, with run
-statistics on) and read the sampler's code for what the program updates.
+closer of a latency pair loses that sample. `rezolus_bpf_run_count` is summed
+over a sampler's programs, so it does not give one program's miss rate:
+`bpftool prog show` lists each program's `run_cnt` (with run statistics on)
+and `recursion_misses` side by side. Read the sampler's code for what the
+program updates.
 
 **Labels.** One series per loaded program: `program` is the program's name
 in the sampler's BPF object (for example `sys_enter_btf`), and `sampler` the
 sampler. The number of series is the number of programs Rezolus loads, about
 a hundred with every sampler on.
 
-**When it is absent.** A program that is not loaded (its twin is, or config
-turned it off) has no series. Nor does a program whose information the agent
-could not read on a refresh, for that refresh, and on kernels older than 5.12,
-whose `bpf_prog_info` has no `recursion_misses`, no program has one. None of
-these is published as zero. The value is cumulative from the program's load,
-and the agent loads each program once; if the kernel ever reported a smaller
-value for the same program, the agent would count the new value as growth
-rather than go backwards.
+**When it is absent.** None of these is published as zero:
+
+- a program that is not loaded (its twin is, or config turned it off);
+- a program whose information the agent could not read on a refresh, for
+  that refresh;
+- every program on kernels older than 5.12, whose `bpf_prog_info` has no
+  `recursion_misses`;
+- `kprobe`, `kretprobe` and classic `tracepoint` programs on kernels older
+  than 6.7, or when the agent cannot read the kernel release.
+
+With `snapshot_format = "v2"` the agent also leaves out a group's entries at
+zero, so a program with no misses has no series there.
+
+The value is cumulative from the program's load, and the agent loads each
+program once. A reading below the previous one counts in full.

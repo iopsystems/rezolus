@@ -200,10 +200,20 @@ const RECURSION_MISSES_END: u32 = (std::mem::offset_of!(
 ) + std::mem::size_of::<u64>()) as u32;
 
 /// A program's `recursion_misses` from one `bpf_prog_get_info_by_fd` call:
-/// `None` when the call failed or the kernel's `bpf_prog_info` (its length
-/// `len`) ends before the field.
-fn recursion_misses_reading(ok: bool, len: u32, recursion_misses: u64) -> Option<u64> {
-    (ok && len >= RECURSION_MISSES_END).then_some(recursion_misses)
+/// `None` when the call failed, the kernel's `bpf_prog_info` (its length
+/// `len`) ends before the field, or the kernel (its `release`) does not count
+/// the skips of a program of this `prog_type`
+/// (`recursion_misses::misses_are_counted`).
+fn recursion_misses_reading(
+    ok: bool,
+    len: u32,
+    prog_type: u32,
+    release: Option<(u32, u32)>,
+    recursion_misses: u64,
+) -> Option<u64> {
+    (ok && len >= RECURSION_MISSES_END
+        && crate::agent::recursion_misses::misses_are_counted(prog_type, release))
+    .then_some(recursion_misses)
 }
 
 /// Whether a summed BPF run statistic is a reading to publish.
@@ -1382,6 +1392,9 @@ where
             let mut recursion_misses = crate::agent::recursion_misses::RecursionMisses::new(
                 self.prog_stats.recursion_misses,
             );
+            // Whether a kprobe or tracepoint program's misses are counted
+            // depends on the release; read it once.
+            let release = super::kernel_release();
             #[allow(clippy::type_complexity)]
             let mut prog_infos: Vec<(Option<(u64, u64)>, Option<u64>)> =
                 Vec::with_capacity(prog_names.len());
@@ -1450,7 +1463,13 @@ where
                     let ok = result == 0;
                     (
                         ok.then_some((info.run_time_ns, info.run_cnt)),
-                        recursion_misses_reading(ok, len, info.recursion_misses),
+                        recursion_misses_reading(
+                            ok,
+                            len,
+                            info.type_,
+                            release,
+                            info.recursion_misses,
+                        ),
                     )
                 }));
 
@@ -1849,23 +1868,68 @@ mod run_stat_tests {
     static PROGRAMS: AcquisitionGroup =
         AcquisitionGroup::new_slotted("run_stat_tests", "run_stat_tests_programs");
 
+    const TRACING: u32 = libbpf_sys::BPF_PROG_TYPE_TRACING;
+    const NEW: Option<(u32, u32)> = Some((7, 0));
+
     /// `recursion_misses` is a reading only when the call succeeded and the
     /// kernel's `bpf_prog_info` reaches the field (5.12+): a shorter length
     /// leaves the zero this agent initialized, which is not a reading.
     #[test]
     fn recursion_misses_needs_a_kernel_that_has_the_field() {
         let full = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
-        assert_eq!(recursion_misses_reading(true, full, 0), Some(0));
-        assert_eq!(recursion_misses_reading(true, full, 7), Some(7));
         assert_eq!(
-            recursion_misses_reading(true, RECURSION_MISSES_END, 7),
+            recursion_misses_reading(true, full, TRACING, NEW, 0),
+            Some(0)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, full, TRACING, NEW, 7),
             Some(7)
         );
         assert_eq!(
-            recursion_misses_reading(true, RECURSION_MISSES_END - 1, 0),
+            recursion_misses_reading(true, RECURSION_MISSES_END, TRACING, NEW, 7),
+            Some(7)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, RECURSION_MISSES_END - 1, TRACING, NEW, 0),
             None
         );
-        assert_eq!(recursion_misses_reading(false, full, 0), None);
+        assert_eq!(recursion_misses_reading(false, full, TRACING, NEW, 0), None);
+    }
+
+    /// A kprobe or classic tracepoint program's zero before 6.7 is not a
+    /// reading: `trace_call_bpf` does not count its skips there.
+    #[test]
+    fn recursion_misses_of_kprobes_need_6_7() {
+        let full = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
+        for prog_type in [
+            libbpf_sys::BPF_PROG_TYPE_KPROBE,
+            libbpf_sys::BPF_PROG_TYPE_TRACEPOINT,
+        ] {
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, Some((6, 6)), 0),
+                None
+            );
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, None, 0),
+                None
+            );
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, Some((6, 7)), 3),
+                Some(3)
+            );
+        }
+    }
+
+    /// The type numbers `recursion_misses` matches on, built on every
+    /// platform, are the kernel's.
+    #[test]
+    fn recursion_misses_type_numbers_are_the_kernels() {
+        use crate::agent::recursion_misses::{BPF_PROG_TYPE_KPROBE, BPF_PROG_TYPE_TRACEPOINT};
+        assert_eq!(BPF_PROG_TYPE_KPROBE, libbpf_sys::BPF_PROG_TYPE_KPROBE);
+        assert_eq!(
+            BPF_PROG_TYPE_TRACEPOINT,
+            libbpf_sys::BPF_PROG_TYPE_TRACEPOINT
+        );
     }
 
     /// Through `publish_run_stats`, as the sampler thread calls it: a total

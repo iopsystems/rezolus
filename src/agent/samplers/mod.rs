@@ -413,18 +413,6 @@ mod attribution_tests {
         }
     }
 
-    /// The invariant the archive's V3 group tables rest on
-    /// (metriken-storage's `wal::is_group_table_key`): a V1/V2 sampler table
-    /// key is never mistaken for a V3 acquisition-group table key
-    /// (`"<sampler>/<group>"`) because a plain sampler name never contains
-    /// `/`. Nothing but that naming convention keeps the two apart, so this
-    /// pins it against every name this binary can actually produce, the same
-    /// way
-    /// `acquisition_groups_have_unique_names_and_avoid_the_reserved_main_name`
-    /// pins the acquisition-group naming rule above. A future sampler named
-    /// with a `/` (there is no reason to, but nothing else stops it) would
-    /// silently misroute its table to the group decode path; this test turns
-    /// that into a loud failure instead.
     /// `rezolus_bpf_recursion_misses` has one slot per program of a BPF
     /// object, and a program past the last slot is not published. Counts the
     /// programs of every `mod.bpf.c` (each starts at a line `SEC("<attach>")`)
@@ -463,6 +451,18 @@ mod attribution_tests {
         }
     }
 
+    /// The invariant the archive's V3 group tables rest on
+    /// (metriken-storage's `wal::is_group_table_key`): a V1/V2 sampler table
+    /// key is never mistaken for a V3 acquisition-group table key
+    /// (`"<sampler>/<group>"`) because a plain sampler name never contains
+    /// `/`. Nothing but that naming convention keeps the two apart, so this
+    /// pins it against every name this binary can actually produce, the same
+    /// way
+    /// `acquisition_groups_have_unique_names_and_avoid_the_reserved_main_name`
+    /// pins the acquisition-group naming rule above. A future sampler named
+    /// with a `/` (there is no reason to, but nothing else stops it) would
+    /// silently misroute its table to the group decode path; this test turns
+    /// that into a loud failure instead.
     #[test]
     fn no_registered_sampler_name_contains_a_slash() {
         for entry in super::SAMPLERS {

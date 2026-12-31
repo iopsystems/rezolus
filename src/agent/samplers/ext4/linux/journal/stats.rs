@@ -92,7 +92,7 @@ static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
 
 #[metric(
     name = "rezolus_bpf_recursion_misses",
-    description = "The number of runs of a Rezolus BPF program that the kernel skipped because another run of the same program held its recursion guard on that CPU",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
     metadata = { sampler = "ext4_journal", acq_group = "ext4_journal_bpf_programs" }
 )]
 pub static BPF_RECURSION_MISSES: CounterGroup =

@@ -150,11 +150,12 @@ code can skip events this way, and `sys_enter` and `sys_exit` can from 7.2;
 `lazy` or RT), before 7.0 too. x86_64 and arm64 7.0 kernels are always
 preemptible. Hooks called with a spinlock held, interrupts off or bottom
 halves off (`sched_switch`, `sched_wakeup`, `tlb_flush`,
-`netif_receive_skb`) are not exposed on non-RT kernels. The agent publishes
+`netif_receive_skb`) are not exposed on non-RT kernels. `kprobe` and classic
+`tracepoint` programs are skipped instead while any program of those kinds,
+or a `bpf()` map operation, holds the CPU's shared guard. The agent publishes
 the skips per program as `rezolus_bpf_recursion_misses` (see
 `docs/metrics.md`, "BPF program statistics"); a sampler whose hot hook shows
-misses there undercounts, and the attach ordering above does not account for
-it.
+misses there undercounts.
 
 **How to apply.**
 - New samplers default to the highest-preference attach the target supports.

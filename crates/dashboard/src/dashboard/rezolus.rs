@@ -52,7 +52,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     );
     bpf.plot_promql(
         Plot::counter("BPF Recursion Misses", "bpf-recursion-misses", Unit::Rate)
-            .with_description("Runs of each BPF program that the kernel skipped because another run of the same program held its recursion guard on that CPU. The events of those runs are missing from the sampler's metrics. From Linux 7.0 a tp_btf or raw_tp program at a preemptible hook can skip runs this way (sys_enter and sys_exit from 7.2), and fentry/fexit programs on any preemptible kernel. Absent on kernels older than 5.12."),
+            .with_description("Runs of each BPF program that the kernel skipped because a recursion guard was already held on that CPU: for a tp_btf, raw_tp, fentry or fexit program, by a run of the same program; for a kprobe or tracepoint program, by any program of those kinds or a bpf() map operation. The events of those runs are missing from the sampler's metrics. From Linux 7.0 a tp_btf or raw_tp program at a preemptible hook can skip runs while a run of it is preempted (sys_enter and sys_exit from 7.2), and fentry/fexit programs on any preemptible kernel. Absent on kernels older than 5.12, and for kprobe and tracepoint programs on kernels older than 6.7."),
         "sum by (sampler, program) (irate(rezolus_bpf_recursion_misses[5m]))".to_string(),
     );
 
