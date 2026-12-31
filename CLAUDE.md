@@ -42,6 +42,9 @@ cargo run -p dashboard -- output_dir/   # write files to directory
 # Developer mode build (serves viewer assets from disk; the page reloads when one changes)
 cargo build --features developer-mode
 
+# Print a counter's stored rows from a COPY of an archive (PromQL refuses a bare counter)
+cargo run -p rez --example dump_counter -- copy.dendro cpu_usage id=0
+
 # Build the WASM viewer for the static site (outputs to site/viewer/pkg/,
 # and copies the metriken-charts chart assets into site/viewer/lib/)
 ./crates/viewer/build.sh
@@ -235,7 +238,11 @@ target/release/rezolus recording upgrade ab.parquet.ab.tar            # A/B tarb
 #   (src/parquet_tools/ab_tarball.rs; the tarball's aliases and category are not carried over)
 target/release/rezolus recording snapshot live.dendro -o incident.dendro   # complete copy of an archive still being written
 target/release/rezolus recording upgrade run.dendro   # a .dendro, in place: rewrite sealed segments' names indexes (schema 4 is copied into the current layout first; refused while open elsewhere)
-# A parquet upgraded to .dendro has no acquisition windows, so its recording is WINDOWLESS (no rate band).
+# A parquet upgraded to .dendro gets the window [timestamp, timestamp + duration] from its duration column (metriken-storage
+# to_dendro DurationWindows), so it has a rate band; one with no duration column is WINDOWLESS (no band). One upgraded from a
+# combined 5.x parquet file (parquet combine, or record with several endpoints and parquet output; a .rez written by 5.x
+# record was not rounded) has row timestamps rounded to the interval and one input's duration for every host: its rates
+# are off by the real minus the stored spacing and its band is not a bound.
 
 # MCP - AI analysis server or CLI commands
 # Status - agent health check (exits 1 if any sampler is degraded/failed/pmu-limited)
