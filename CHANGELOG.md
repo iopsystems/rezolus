@@ -723,9 +723,49 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   in its place. Its printed `Value` is still the smoothed one. Another spike
   in the same window, even one as high, can go unlisted. On series without
   the bucket floor, the samples beside a spike can still be listed instead
-  of it. Quantiles of histograms scraped from Prometheus can still be
-  over-reported. The sweep prints counts by kind. `extract-features` records
-  are schema 9. (#1743)
+  of it. On a quantile of a histogram scraped from Prometheus (recognized by
+  the `_count` and `_sum` counters recorded beside it) whose query returns
+  one series, the recorder's bucket is about 1% wide around each `le`
+  bound, so the floor counts bounds instead: a sample must be at least 2
+  bounds from its neighbours, or rise to at least 10 times their 20th
+  percentile and above a median: the lower of the whole series' median and
+  the median of the sample's stretch between trend changes. So a quantile
+  that hops between two adjacent bounds less than 10 times apart is not
+  listed, nor does a sample at or below that median beside a dip pass by
+  its size. Beside a dip several reached bounds deep, samples at the level
+  can still pass the 2-bound test and be listed: 7 of them after a dip of
+  12 samples to 10 bounds below the level. Beside a dip to a tenth of the
+  level or less, a hop above the median can still be listed. Each trend
+  change is moved to the step it marks before the stretch's median is
+  taken. A dip close to an end of the series, where a trend change is
+  placed at only one of its edges, can still have samples at the level
+  listed beside it: a dip of 12 samples that ends 8 samples before the end
+  lists 6 of those 8. A burst that ends shortly before a load to the same
+  level can be left out: a burst of 12 samples that ends 8 samples before
+  the load gets one trend change, at its start, and none of it is listed.
+  The 20th percentile is the level outside a burst of up to 16 samples at
+  an end of the series or beside a trend change, and up to 32 with at least
+  8 samples between it and either; in a longer burst the 20th percentile
+  rises with the burst. A sample is not above the median when half or more
+  of the samples, both in the series and in its stretch, are at its value or
+  higher; it is then listed only by the 2-bound test, however short each
+  burst is. The 2-bound test compares with the neighbours' trimmed mean,
+  which a long burst raises: a burst of less than 10 times the level that
+  fills much of the 20 samples either side can be listed only in part, or
+  not at all. Only the bounds that the histogram's observations reached
+  somewhere in the recording count: a jump is not counted as crossing a
+  bound that no observation reached. A fall to the next reached bound below
+  is not listed however far it falls, nor is a rise to the next reached
+  bound above to less than 10 times the level, nor a rise one bound up from
+  a level of 0 (an `le="0"` bound). When the selector matches several
+  histograms, such as two services exposing one name with different bounds,
+  the quantile is of their summed buckets, and the bounds counted are those
+  that either reached. The output says when a quantile was judged in bounds.
+  A quantile inside a larger expression (`histogram_quantile(0.5, X) *
+  1000`), and one of a scraped histogram recorded without both counters,
+  keep the floor of 3 bucket widths, so their hops between bounds are still
+  listed. The sweep prints counts by kind. `extract-features` records are
+  schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
