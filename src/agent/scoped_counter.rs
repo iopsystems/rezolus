@@ -81,7 +81,7 @@ use tracing::debug;
 /// The most counters one reopen pass opens. A package coming back on a
 /// 128-core part with four core C-state levels has 512 core counters to
 /// reopen, each a `perf_event_open`, which runs a function on the target CPU,
-/// and a `read`, all on the sampler's refresh. Bounding the pass bounds what
+/// an `ioctl` and a `read`, all on the sampler's refresh. Bounding the pass bounds what
 /// one refresh adds; those 512 are back within 16 refreshes. The counters
 /// left over are tried in the next pass, without waiting for the retry
 /// interval.
@@ -156,11 +156,12 @@ impl Scope {
     /// online CPU of its package, the two cannot be told apart, so the scope
     /// is the die: taking the package would, once the other die came back and
     /// this one went, reopen this counter on the other die's reader. The cost
-    /// falls on a per-package PMU whose package returns with only another die
-    /// online: the counter stays closed (a flat series) until a CPU of its
-    /// startup die is the package's reader. When the die holds fewer CPUs
-    /// than the package, another die is online without an entry, so the PMU
-    /// is per package. When the lists are unreadable, the die is taken.
+    /// falls on a per-package PMU: if a CPU of another die comes back first, it
+    /// is the package's reader, and the counter stays closed (a flat series)
+    /// until a CPU of its startup die is the reader. When the die holds fewer
+    /// CPUs than the package, another die is online without an entry, so the
+    /// PMU is per package. When the lists, or the ids of a cpumask entry, are
+    /// unreadable, the die is taken.
     pub fn package(
         cpu: usize,
         cpumask: &[usize],
@@ -175,15 +176,18 @@ impl Scope {
             return Scope::Cpu(cpu);
         };
 
-        let mates: Vec<Ids> = cpumask
-            .iter()
-            .filter_map(|&entry| ids(entry))
+        let entries: Vec<Option<Ids>> = cpumask.iter().map(|&entry| ids(entry)).collect();
+        // An entry going offline has no ids, so its package is not known.
+        let unread = entries.iter().any(Option::is_none);
+        let mates: Vec<Ids> = entries
+            .into_iter()
+            .flatten()
             .filter(|i| i.package == Some(package))
             .collect();
 
         if mates.len() <= 1 {
             return match me.die {
-                Some(die) if one_die(cpu) != Some(false) => Scope::Die { package, die },
+                Some(die) if unread || one_die(cpu) != Some(false) => Scope::Die { package, die },
                 _ => Scope::Package(package),
             };
         }
@@ -1295,6 +1299,18 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_with_unreadable_ids_at_startup_takes_the_die() {
+        // A per-die PMU, with die 1's reader going offline as it is read.
+        let fake = Fake::new();
+        two_dies(&fake);
+        fake.mask(PMU, "0,4");
+        fake.going_down(4);
+        let mut r = fake.reopener();
+        let mask = r.cpumask(PMU);
+        assert_eq!(r.package_scope(0, &mask), Scope::Die { package: 0, die: 0 });
+    }
+
+    #[test]
     fn unreadable_die_lists_take_the_die() {
         let fake = Fake::new();
         two_dies(&fake);
@@ -1442,6 +1458,27 @@ mod tests {
             false
         });
         assert_eq!(attempts, MAX_REOPENS_PER_REFRESH);
+    }
+
+    #[test]
+    fn a_pass_goes_on_from_the_start_of_the_list() {
+        let fake = Fake::new();
+        fake.mask(PMU, "3");
+        let mut r = fake.reopener();
+        let n = MAX_REOPENS_PER_REFRESH + 8;
+        let mut cs: Vec<_> = (0..n)
+            .map(|i| counter(i, Scope::Cpu(3), vec![s(100, 10, 10), s(100, 10, 10)]))
+            .collect();
+        cs[1..].iter_mut().for_each(retire);
+
+        // The first pass uses its budget on the counters after counter 0.
+        let t = Instant::now();
+        run_pass(&mut r, &mut cs, t, &mut |_| false);
+
+        // Counter 0 closes. The next pass starts behind it, and reaches it.
+        retire(&mut cs[0]);
+        run_pass(&mut r, &mut cs, t, &mut |i| i == 0);
+        assert!(!cs[0].is_closed());
     }
 
     #[test]
