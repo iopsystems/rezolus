@@ -879,6 +879,39 @@
     },
     {
       "when": {
+        "present": "memory_errors_corrected"
+      },
+      "then": [
+        {
+          "name": "Errors",
+          "id": "errors",
+          "subgroups": [
+            {
+              "name": "Memory Errors",
+              "description": "Memory errors the EDAC driver reported, per memory controller. A corrected rate that keeps rising is the usual early sign of a failing DIMM; uncorrected errors (including deferred and fatal) lost data. Absent where no EDAC driver is bound, and blind to errors firmware handles without forwarding them to EDAC.",
+              "plots": [
+                {
+                  "kind": "counter",
+                  "title": "Corrected",
+                  "id": "memory-errors-corrected",
+                  "unit": "count",
+                  "query": "sum by (controller) (irate(memory_errors_corrected[5m]))"
+                },
+                {
+                  "kind": "counter",
+                  "title": "Uncorrected",
+                  "id": "memory-errors-uncorrected",
+                  "unit": "count",
+                  "query": "sum by (controller) (irate(memory_errors_uncorrected[5m]))"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "when": {
         "present": "memory_numa_local"
       },
       "then": [

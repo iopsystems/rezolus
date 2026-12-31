@@ -178,6 +178,7 @@ capabilities the BPF samplers need, as on the host.
   - [gpu_apple](#gpu_apple)
 - [Memory](#memory)
   - [memory_cgroup](#memory_cgroup)
+  - [memory_edac](#memory_edac)
   - [memory_meminfo](#memory_meminfo)
   - [memory_pagecache](#memory_pagecache)
   - [memory_slabinfo](#memory_slabinfo)
@@ -1727,6 +1728,55 @@ See the [kernel memory controller documentation](https://docs.kernel.org/admin-g
 for precise accounting semantics. Sampling is not atomic across files, and
 kernel accounting may lag allocations; breakdowns need not exactly match
 `memory.current` at an instant.
+
+### memory_edac
+
+BPF sampler on the kernel's `ras:mc_event` tracepoint, which the EDAC core
+fires for every memory error a memory controller's EDAC driver reports.
+Counts errors per memory controller. Corrected-error counts that keep rising
+are the usual early sign of a failing DIMM, and a burst of them costs CPU time
+in the error handler. The program runs only when an error is reported, so the
+sampler costs nothing on a healthy host; it is on by default.
+
+Each report carries an error type and an error count; the sampler adds the
+count, as the kernel adds it to the controller's `ce_count` or `ue_count`.
+Types: `corrected` counts as corrected; `uncorrected`, `deferred` (AMD's
+poisoned-but-not-yet-consumed) and `fatal` count as uncorrected; `info`
+(a firmware informational record) is not counted, though the kernel's
+`ue_count` includes it. A fatal error may panic the host right after the
+event (`edac_mc_panic_on_ue`), in which case no recording sees it.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `memory_errors_corrected` | Memory errors ECC corrected, summed by each report's error count, since the agent started | `controller=mcN`, `controller_name` |
+| `memory_errors_uncorrected` | Memory errors ECC could not correct (uncorrected, deferred, fatal), since the agent started | `controller=mcN`, `controller_name` |
+
+`controller` is the controller's sysfs name (`/sys/devices/system/edac/mc/mcN`)
+and `controller_name` the driver's name for it (`mcN/mc_name`, for example
+`Skylake Socket#0 IMC#0`), when sysfs has one. The DIMM is not recorded: the
+event names it as a free-form string, and `edac-util` or the kernel log say
+which DIMM a controller's errors came from.
+
+What these metrics do not cover:
+
+- **No EDAC driver.** A host with no EDAC driver bound has no
+  `/sys/devices/system/edac/mc/mcN`, and the sampler reports itself
+  unsupported and publishes no series: an absent series means no source, not
+  zero errors. This is the usual case in a VM. The tracepoint exists on any
+  kernel built with `CONFIG_RAS`, driver or not, so its presence says nothing.
+  An EDAC driver is often a module udev loads after the agent starts, so the
+  sampler waits for a controller to register and starts when one does.
+- **Firmware-first servers.** Where firmware handles memory errors first
+  (GHES) without forwarding them to an EDAC driver, errors arrive through
+  other tracepoints (`ras:arm_event`, `ras:non_standard_event`, and on x86
+  `mce:mce_record`), which this sampler does not read. With `ghes_edac`
+  bound, firmware-reported errors do reach `ras:mc_event` and are counted.
+- **Errors before the agent started.** The counters start at zero; the
+  kernel's sysfs `ce_count`/`ue_count` cover the time since the driver loaded.
+- **Controllers registered later.** The sampler rescans sysfs at most once per
+  `interval` (default 60s), and at once when a controller it has not labelled
+  reports an error, so such a controller's series appear within a minute, or
+  with its first error.
 
 ### memory_meminfo
 

@@ -578,6 +578,7 @@ mod tests {
         "gpu_nvidia",
         "hw_sensors",
         "memory_cgroup",
+        "memory_edac",
         "memory_meminfo",
         "memory_pagecache",
         "memory_slabinfo",

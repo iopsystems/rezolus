@@ -82,8 +82,9 @@ pub static MAPS: [(&str, &CounterGroup); 2] = [
 /// The kernel's `enum hw_event_mc_err_type` (include/linux/edac.h): each
 /// enumerator, its value since Linux 4.x, and the counter slot an event of
 /// that type adds to (`None`: not counted). mod.bpf.c's `error_counter()`
-/// holds the same table; the tests below compare the two.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// holds the same table; the tests below compare the two. Only the tests read
+/// it: it is the reference the BPF program is checked against.
+#[allow(dead_code)]
 pub const ERROR_TYPES: [(&str, u32, Option<usize>); 5] = [
     ("CORRECTED", 0, Some(CORRECTED)),
     ("UNCORRECTED", 1, Some(UNCORRECTED)),
@@ -97,8 +98,9 @@ pub const ERROR_TYPES: [(&str, u32, Option<usize>); 5] = [
 /// `err_type` (numbered as in [`ERROR_TYPES`]) reporting `error_count`
 /// errors. `None` adds nothing: a type that is not counted, or a count that
 /// is not positive. This is the decision mod.bpf.c's `handle_mc_event()`
-/// makes, written out so it can be tested without an event.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// makes, written out so it can be tested without an event; only the tests
+/// call it.
+#[allow(dead_code)]
 pub fn counted(err_type: u32, error_count: i32) -> Option<(usize, u64)> {
     let slot = ERROR_TYPES
         .iter()

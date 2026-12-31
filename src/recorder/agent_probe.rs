@@ -418,6 +418,7 @@ mod tests {
             ("ext4_alloc", 20),
             ("ext4_journal", 30),
             ("ext4_ops", 8),
+            ("memory_edac", 2),
             ("memory_pagecache", 6),
             ("memory_writeback", 8),
             ("network_interfaces", 14),

@@ -441,6 +441,16 @@ enabled = false
 # written back. Filesystem-agnostic. See docs/metrics.md#memory_writeback.
 [samplers.memory_writeback]
 
+# BPF sampler on the ras:mc_event tracepoint: memory errors per EDAC memory
+# controller, corrected and uncorrected. Runs only when an error is reported.
+# A host with no EDAC driver bound (no /sys/devices/system/edac/mc/mcN, as in
+# most VMs) reports it unsupported, with no series, until a controller
+# registers. Rescans for controllers registered later at most once per
+# `interval` (default 60s). Errors firmware handles without an EDAC driver
+# are not seen. See docs/metrics.md#memory_edac.
+[samplers.memory_edac]
+# interval = "60s"
+
 # AWS Elastic Fabric Adapter (EFA) port and device counters from
 # /sys/class/infiniband: traffic, RDMA reads and writes, retransmits and
 # errors. Reports unsupported on a host with no EFA device. See

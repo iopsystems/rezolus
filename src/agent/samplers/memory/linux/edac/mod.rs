@@ -123,7 +123,7 @@ fn start(config: Arc<Config>) -> SamplerResult {
     .required_programs(&[(keep, LABEL)]);
 
     for (map, _) in &MAPS {
-        builder = builder.map_sweep(map, sweep);
+        builder = builder.map_sweep(*map, sweep);
     }
 
     Ok(Some(Box::new(builder.build()?)))

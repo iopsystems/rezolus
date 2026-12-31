@@ -32,6 +32,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `memory_edac`, a Linux sampler that counts memory errors per memory
+  controller from the kernel's `ras:mc_event` tracepoint:
+  `memory_errors_corrected` (corrected) and `memory_errors_uncorrected`
+  (uncorrected, deferred and fatal), labelled `controller` and
+  `controller_name`, with a Memory Errors chart on the Memory page. On by
+  default; its program runs only when an error is reported. A host with no
+  EDAC driver bound (most VMs) reports the sampler unsupported and publishes
+  no series, and starts it if a controller registers later. Errors that
+  firmware handles without an EDAC driver are not counted. (#1569)
+
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent

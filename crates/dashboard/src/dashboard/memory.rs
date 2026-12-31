@@ -519,6 +519,28 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
 
     view.group(usage);
 
+    if has_metric(data, "memory_errors_corrected") {
+        let mut errors = Group::new("Errors", "errors");
+
+        let edac = errors.subgroup("Memory Errors");
+        edac.describe(
+            "Memory errors the EDAC driver reported, per memory controller. A corrected rate \
+             that keeps rising is the usual early sign of a failing DIMM; uncorrected errors \
+             (including deferred and fatal) lost data. Absent where no EDAC driver is bound, \
+             and blind to errors firmware handles without forwarding them to EDAC.",
+        );
+        edac.plot_promql(
+            Plot::counter("Corrected", "memory-errors-corrected", Unit::Count),
+            "sum by (controller) (irate(memory_errors_corrected[5m]))".to_string(),
+        );
+        edac.plot_promql(
+            Plot::counter("Uncorrected", "memory-errors-uncorrected", Unit::Count),
+            "sum by (controller) (irate(memory_errors_uncorrected[5m]))".to_string(),
+        );
+
+        view.group(errors);
+    }
+
     if has_metric(data, "memory_numa_local") {
         let mut numa = Group::new("NUMA", "numa");
 
@@ -735,5 +757,19 @@ mod tests {
         assert!(j.contains("\"writeback_throttle_latency\""));
         assert!(j.contains("sum by (reason) (irate(writeback_runs[5m]))"));
         assert!(j.contains("sum(irate(writeback_pages_written[5m]))"));
+    }
+
+    #[test]
+    fn the_edac_sampler_adds_a_memory_errors_group() {
+        let view = generate(
+            &store_with(&["memory_total", "memory_errors_corrected"]),
+            vec![],
+        );
+        let j = json(&view);
+        assert!(j.contains("sum by (controller) (irate(memory_errors_corrected[5m]))"));
+        assert!(j.contains("sum by (controller) (irate(memory_errors_uncorrected[5m]))"));
+
+        let view = generate(&store_with(&["memory_total"]), vec![]);
+        assert!(!json(&view).contains("memory_errors"));
     }
 }
