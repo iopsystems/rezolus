@@ -692,10 +692,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   listed, nor is a sample at or below that median beside a dip. Beside a
   dip to a tenth of the level or less, a hop above the median can still be
   listed. Each trend change is moved to the step it marks before the
-  stretch's median is taken. A dip close to an end of the series, where no
-  trend change can be placed, can still have samples at the level listed
-  beside it: a dip of 12 samples that ends 8 samples before the end lists 6
-  of those 8. A burst that ends shortly before a load to the same level can
+  stretch's median is taken. A dip close to an end of the series, where a
+  trend change is placed at only one of its edges, can still have samples
+  at the level listed beside it: a dip of 12 samples that ends 8 samples
+  before the end lists 6 of those 8. A burst that ends shortly before a load to the same level can
   be left out: a burst of 12 samples that ends 8 samples before the load
   gets one trend change, at its start, and none of it is listed. The 20th
   percentile is the level outside a burst of up to 16 samples at an end of
