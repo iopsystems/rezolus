@@ -113,4 +113,5 @@ pub static NETWORK_QDISC_CONGESTION_DROP_STEP: LazyCounter = LazyCounter::new(Co
 /// Stands in for a `network_qdisc_congestion_drop` label the running kernel
 /// cannot supply, so that the BPF counter slots keep their positions. Not
 /// registered, and so never exported: the label is absent, not 0.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub static UNPUBLISHED: LazyCounter = LazyCounter::new(Counter::default);
