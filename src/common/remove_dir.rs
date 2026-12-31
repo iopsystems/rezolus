@@ -209,7 +209,9 @@ mod tests {
             return;
         }
         let run = |how: &str| {
-            let mut child = std::process::Command::new(std::env::current_exe().expect("this test"))
+            let (reader, writer) = std::io::pipe().expect("a pipe");
+            drop(reader);
+            let child = std::process::Command::new(std::env::current_exe().expect("this test"))
                 .args([
                     "--exact",
                     "--nocapture",
@@ -219,10 +221,9 @@ mod tests {
                 .env(CHILD, how)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
+                .stderr(writer)
                 .spawn()
                 .expect("the child test");
-            drop(child.stderr.take());
             let out = child.wait_with_output().expect("the child's exit");
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
             assert!(

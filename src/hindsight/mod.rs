@@ -606,12 +606,12 @@ fn on_signal(request: Request) {
         }
         (Request::Stop, false, _) => {
             // A second stop exits at once: `std::process::exit` runs no
-            // destructors, so the buffer directory and the staging directory
-            // of the capture in progress are removed here, and the
-            // line goes straight to stderr rather than through the log, whose
-            // flush in [`exit`] can wait up to about a second. Not
-            // `eprintln!`, which panics when stderr is closed, and the panic
-            // would end the process before the removals.
+            // destructors, so the buffer directory and the staging directories
+            // of the dumps in progress are removed here. The line goes
+            // straight to stderr rather than through the log, whose flush in
+            // [`exit`] can wait up to about a second, and not with
+            // `eprintln!`, which panics when stderr is closed: the panic would
+            // end the process before the removals.
             use std::io::Write as _;
             let _ = writeln!(std::io::stderr(), "second stop requested: exiting now");
             signals::remove_buffer_dir();
