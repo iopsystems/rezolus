@@ -2,6 +2,7 @@ const NAME: &str = "gpu_nvidia";
 
 use crate::agent::*;
 
+use metriken::GaugeGroup;
 use nvml_wrapper::enum_wrappers::device::*;
 use nvml_wrapper::enums::gpm::GpmMetricId;
 use nvml_wrapper::error::NvmlError;
@@ -10,12 +11,85 @@ use nvml_wrapper::Nvml;
 use tokio::sync::Mutex;
 
 mod stats;
+mod video;
 
 use stats::*;
+use video::Answer;
 
 const KB: i64 = 1024;
 const MB: i64 = 1024 * KB;
 const MHZ: i64 = 1_000_000;
+
+/// GaugeGroup's unset sentinel: a slot holding it is not published.
+const UNSET: i64 = i64::MIN;
+
+/// Set `metric`'s slot `id` to `value`, or leave it unpublished when there
+/// is none, so that a query which gave no value this time is absent from
+/// the snapshot rather than holding an earlier value.
+fn set_or_unset(metric: &GaugeGroup, id: usize, value: Option<i64>) {
+    metric.set(id, value.unwrap_or(UNSET));
+}
+
+fn utilization(info: nvml_wrapper::structs::device::UtilizationInfo) -> video::Utilization {
+    video::Utilization {
+        percent: info.utilization,
+        period_us: info.sampling_period,
+    }
+}
+
+fn encoder_stats(stats: nvml_wrapper::structs::device::EncoderStats) -> video::EncoderStats {
+    video::EncoderStats {
+        sessions: stats.session_count,
+        average_fps: stats.average_fps,
+        average_latency_us: stats.average_latency,
+    }
+}
+
+fn answer<T>(result: &Result<T, NvmlError>) -> Answer {
+    match result {
+        Ok(_) => Answer::Value,
+        Err(NvmlError::NotSupported) => Answer::NotSupported,
+        Err(NvmlError::FailedToLoadSymbol(_)) => Answer::NoSymbol,
+        Err(_) => Answer::Failed,
+    }
+}
+
+/// Call one of NVML's utilization queries that `nvml-wrapper` 0.12.1 binds
+/// (in `nvml-wrapper-sys`) but does not wrap: `nvmlDeviceGetJpgUtilization`
+/// or `nvmlDeviceGetOfaUtilization`. The wrapper resolves every symbol when
+/// NVML is loaded and keeps a missing one as an error, so a driver library
+/// without the function answers `FailedToLoadSymbol` and nothing is called.
+macro_rules! unwrapped_utilization {
+    ($nvml:expr, $device:expr, $symbol:ident) => {
+        nvml_wrapper::error::nvml_sym($nvml.lib().$symbol.as_ref()).and_then(|query| {
+            let mut percent: std::os::raw::c_uint = 0;
+            let mut period_us: std::os::raw::c_uint = 0;
+            // SAFETY: `query` was resolved from the loaded NVML library,
+            // which `$nvml` keeps loaded for the duration of the call, and
+            // its type is nvml.h's `nvmlReturn_t (nvmlDevice_t, unsigned int
+            // *utilization, unsigned int *samplingPeriodUs)`. The handle comes
+            // from a live `Device` of that same `Nvml`, and both out-pointers
+            // are to initialized locals that outlive the call. NVML writes
+            // only through them.
+            let code = unsafe { query($device.handle(), &mut percent, &mut period_us) };
+            nvml_wrapper::error::nvml_try(code).map(|()| video::Utilization { percent, period_us })
+        })
+    };
+}
+
+fn jpg_utilization(
+    nvml: &Nvml,
+    device: &nvml_wrapper::Device<'_>,
+) -> Result<video::Utilization, NvmlError> {
+    unwrapped_utilization!(nvml, device, nvmlDeviceGetJpgUtilization)
+}
+
+fn ofa_utilization(
+    nvml: &Nvml,
+    device: &nvml_wrapper::Device<'_>,
+) -> Result<video::Utilization, NvmlError> {
+    unwrapped_utilization!(nvml, device, nvmlDeviceGetOfaUtilization)
+}
 
 fn init(config: Arc<Config>) -> SamplerResult {
     // Zero FIRST — see the equivalent comment in the AMD sampler. Here the
@@ -74,9 +148,14 @@ impl Sampler for Nvidia {
 }
 
 /// The queries `refresh_nvml` makes that `device` answers with
-/// `NotSupported`, by name. GPM is reported separately. The PCIe queries
-/// are left out on a Tegra SoC, where the refresh does not make them.
-fn unsupported_queries(device: &nvml_wrapper::Device<'_>, tegra_soc: bool) -> Vec<&'static str> {
+/// `NotSupported`, by name, and the video-engine queries the driver library
+/// lacks. GPM is reported separately. The PCIe queries are left out on a
+/// Tegra SoC, where the refresh does not make them.
+fn unsupported_queries(
+    nvml: &Nvml,
+    device: &nvml_wrapper::Device<'_>,
+    tegra_soc: bool,
+) -> Vec<String> {
     fn check<T>(name: &'static str, result: Result<T, NvmlError>, out: &mut Vec<&'static str>) {
         if matches!(result, Err(NvmlError::NotSupported)) {
             out.push(name);
@@ -134,13 +213,37 @@ fn unsupported_queries(device: &nvml_wrapper::Device<'_>, tegra_soc: bool) -> Ve
         &mut out,
     );
     check("utilization_rates", device.utilization_rates(), &mut out);
+    let mut out: Vec<String> = out.into_iter().map(String::from).collect();
+    out.extend(video::unsupported_names(&[
+        (
+            video::ENCODER_UTILIZATION,
+            answer(&device.encoder_utilization()),
+        ),
+        (
+            video::DECODER_UTILIZATION,
+            answer(&device.decoder_utilization()),
+        ),
+        (
+            video::JPG_UTILIZATION,
+            answer(&jpg_utilization(nvml, device)),
+        ),
+        (
+            video::OFA_UTILIZATION,
+            answer(&ofa_utilization(nvml, device)),
+        ),
+        (video::ENCODER_STATS, answer(&device.encoder_stats())),
+    ]));
     out
 }
 
 /// The startup line for GPU `id`, or `None` when it supports every query
 /// and GPM.
-fn unsupported_summary(id: usize, unsupported: &[&str], gpm_unsupported: bool) -> Option<String> {
-    let mut names: Vec<&str> = unsupported.to_vec();
+fn unsupported_summary<S: AsRef<str>>(
+    id: usize,
+    unsupported: &[S],
+    gpm_unsupported: bool,
+) -> Option<String> {
+    let mut names: Vec<&str> = unsupported.iter().map(AsRef::as_ref).collect();
     if gpm_unsupported {
         names.push("gpm");
     }
@@ -199,7 +302,7 @@ impl NvidiaInner {
         // that error, not as unsupported.
         for id in 0..devices {
             if let Ok(device) = nvml.device_by_index(id as _) {
-                let unsupported = unsupported_queries(&device, tegra_soc);
+                let unsupported = unsupported_queries(&nvml, &device, tegra_soc);
                 let gpm = device.gpm_support();
                 let gpm_unsupported = matches!(gpm, Ok(false) | Err(NvmlError::NotSupported));
                 if let Err(e) = &gpm {
@@ -379,6 +482,50 @@ impl NvidiaInner {
                 }
 
                 /*
+                 * video engines
+                 */
+
+                // Five NVML calls per GPU. Each query that gives no value
+                // (NOT_SUPPORTED, a driver without the JPEG or optical-flow
+                // symbol, any other error) leaves its metrics absent for this
+                // sample; an engine that answered 0 is recorded as 0. See
+                // `video.rs` for the mapping and docs/metrics.md for what NVML
+                // cannot tell apart (an engine that does not exist but
+                // answers 0 looks idle).
+                for (reading, percent, period) in [
+                    (
+                        device.encoder_utilization().map(utilization),
+                        &GPU_ENCODER_UTILIZATION,
+                        &GPU_ENCODER_SAMPLING_PERIOD,
+                    ),
+                    (
+                        device.decoder_utilization().map(utilization),
+                        &GPU_DECODER_UTILIZATION,
+                        &GPU_DECODER_SAMPLING_PERIOD,
+                    ),
+                    (
+                        jpg_utilization(&self.nvml, &device),
+                        &GPU_JPG_UTILIZATION,
+                        &GPU_JPG_SAMPLING_PERIOD,
+                    ),
+                    (
+                        ofa_utilization(&self.nvml, &device),
+                        &GPU_OFA_UTILIZATION,
+                        &GPU_OFA_SAMPLING_PERIOD,
+                    ),
+                ] {
+                    let (p, s) = video::utilization_gauges(reading.ok());
+                    set_or_unset(percent, id, p);
+                    set_or_unset(period, id, s);
+                }
+
+                let [sessions, fps, latency] =
+                    video::encoder_stats_gauges(device.encoder_stats().map(encoder_stats).ok());
+                set_or_unset(&GPU_ENCODER_SESSIONS, id, sessions);
+                set_or_unset(&GPU_ENCODER_FPS_AVERAGE, id, fps);
+                set_or_unset(&GPU_ENCODER_LATENCY_AVERAGE, id, latency);
+
+                /*
                  * GPM metrics (Hopper+)
                  */
 
@@ -462,9 +609,9 @@ mod tests {
             Some("GPU 0 does not support: memory_info, clock_info(video), gpm")
         );
         assert_eq!(
-            unsupported_summary(1, &[], true).as_deref(),
+            unsupported_summary::<&str>(1, &[], true).as_deref(),
             Some("GPU 1 does not support: gpm")
         );
-        assert_eq!(unsupported_summary(2, &[], false), None);
+        assert_eq!(unsupported_summary::<&str>(2, &[], false), None);
     }
 }
