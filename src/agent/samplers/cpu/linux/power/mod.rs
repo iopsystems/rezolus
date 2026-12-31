@@ -32,13 +32,12 @@
 //!
 //! # cpumask
 //!
-//! Each PMU publishes a `cpumask` naming the CPUs permitted to read it, and
-//! opening a counter on any other CPU fails with `EINVAL`. The mask also
-//! encodes the counter's scope, which is what makes vendor detection
-//! unnecessary:
+//! Each PMU publishes a `cpumask` naming one reader CPU per scope; the sampler
+//! opens its counters on those CPUs. The mask also encodes the counter's
+//! scope, which is what makes vendor detection unnecessary:
 //!
-//! * A package-scope PMU lists one CPU per package, so one counter covers the
-//!   whole package.
+//! * A package-scope PMU lists one CPU per package (or per die, where the
+//!   kernel counts per die), so one counter covers the whole package or die.
 //! * A core-scope PMU lists one CPU per *physical* core, with SMT siblings
 //!   excluded. Each counter then covers exactly one core, and the kernel has
 //!   already done the sibling deduplication for us.
@@ -61,13 +60,17 @@
 //! Each counter is a [`ScopedCounter`]: a read whose enabled time has not
 //! advanced since the previous one (`perf_group::judge`'s `Retired`) writes
 //! nothing and closes the counter, and a group none of whose readers wrote
-//! stamps no window. A closed counter is reopened at most once per
-//! `perf_group::RETRY_INTERVAL`, on the PMU's current cpumask entry that falls
-//! in its scope, which is recorded at startup from sysfs topology: SMT
-//! siblings for core scope; the die, or the package where the startup
-//! cpumask has one entry per package, for package scope. The first read after
-//! a reopen is a baseline, so the time offline is not attributed, and the
-//! counter writes at the index it was given at startup.
+//! stamps no window. After the reads, outside every acquisition bracket, a
+//! closed counter is reopened: in the refresh that retired it, then at most
+//! once per `perf_group::RETRY_INTERVAL`, and at most
+//! `MAX_REOPENS_PER_REFRESH` counters per refresh. It is opened on the PMU's
+//! current cpumask entry that lies in its scope, recorded at startup as the
+//! topology ids of the CPU it was opened on: package, die and core for core
+//! scope; the die, or the package where the startup cpumask has one entry
+//! per package, for package scope. The event parsed at startup is kept, so a
+//! reopen reads no sysfs for it. The first read after a reopen is a baseline,
+//! so the time offline is not attributed, and the counter writes at the index
+//! it was given at startup.
 //!
 //! While a scope is offline its series is flat. Windows are per metric, so
 //! when another member of the same metric (another package or core) is still
@@ -89,7 +92,7 @@ const NAME: &str = "cpu_power";
 
 use crate::agent::*;
 
-use crate::agent::scoped_counter::{core_scope, package_scope, reopen_target, ScopedCounter};
+use crate::agent::scoped_counter::{Reopener, Scope, ScopedCounter, Sysfs};
 use crate::agent::timing::AcquisitionGroup;
 use metriken::CounterGroup;
 use perf_event::events::Dynamic;
@@ -106,9 +109,9 @@ struct Reader {
     /// the CPU the counter was first created on via `Index`, and a reopen
     /// keeps it (see "CPU hotplug" above).
     counter: ScopedCounter<perf_event::Counter>,
-    /// The PMU and event, to reopen the counter.
+    /// The PMU and the event parsed at startup, to reopen the counter.
     pmu: &'static str,
-    event: String,
+    event: Dynamic,
     kind: Kind,
     /// The acquisition group this counter belongs to -- equivalently, the
     /// metric it feeds, since each metric owns a group. Held per reader so
@@ -200,7 +203,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
-    let mut readers = discover();
+    let mut reopener = Reopener::new(Sysfs::default());
+    let mut readers = discover(&mut reopener);
 
     if readers.is_empty() {
         // None of the PMUs are present -- the normal case under virtualization,
@@ -283,7 +287,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
     CPU_POWER_CORE_CSTATE_ACQ.set_member_set(&total_members);
 
     Ok(Some(Box::new(Power {
-        inner: PowerInner { groups }.into(),
+        inner: PowerInner { groups, reopener }.into(),
     })))
 }
 
@@ -313,6 +317,7 @@ impl Sampler for Power {
 
 struct PowerInner {
     groups: Vec<ReaderGroup>,
+    reopener: Reopener,
 }
 
 impl PowerInner {
@@ -343,12 +348,8 @@ impl PowerInner {
         let total = CPU_POWER_CORE_CSTATE_ACQ.acquire();
         let mut total_wrote = false;
 
-        // One clock read per refresh, for the closed counters' retry timers.
-        let now = Instant::now();
-
-        // Each PMU's current cpumask, read at most once per refresh and only
-        // when a closed counter is due a reopen attempt.
-        let mut masks: Vec<(&'static str, Vec<usize>)> = Vec::new();
+        // Whether any counter is closed, for the reopen pass below.
+        let mut closed = false;
 
         for group in self.groups.iter_mut() {
             let guard = group.acq.acquire();
@@ -363,23 +364,13 @@ impl PowerInner {
             let mut wrote = false;
 
             for reader in group.readers.iter_mut() {
-                let (pmu, event) = (reader.pmu, reader.event.as_str());
-
                 // Nothing to write for a failed read, a baseline (the first
                 // read after an open), a counter that went backwards (reset
-                // underneath us: re-baselined rather than a bogus spike), and
-                // a counter whose scope went offline (see "CPU hotplug").
-                let Some(delta) = reader.counter.read(now, |scope| {
-                    let mask = match masks.iter().position(|(p, _)| *p == pmu) {
-                        Some(i) => &masks[i].1,
-                        None => {
-                            masks.push((pmu, cpumask(pmu)));
-                            &masks[masks.len() - 1].1
-                        }
-                    };
-                    let cpu = reopen_target(mask, scope)?;
-                    open_counter(pmu, event, cpu)
-                }) else {
+                // underneath us: re-baselined rather than a bogus spike), a
+                // counter whose scope went offline and a closed one (see
+                // "CPU hotplug").
+                let Some(delta) = reader.counter.read() else {
+                    closed |= reader.counter.is_closed();
                     continue;
                 };
 
@@ -438,6 +429,25 @@ impl PowerInner {
         } else {
             total.discard();
         }
+
+        // Reopen closed counters after every bracket has closed, so an open
+        // does not widen a window. No system call for an open counter.
+        if !closed {
+            return;
+        }
+
+        let now = Instant::now();
+        self.reopener.begin();
+
+        for reader in self.groups.iter_mut().flat_map(|g| g.readers.iter_mut()) {
+            let (pmu, event) = (reader.pmu, reader.event);
+
+            reader.counter.reopen(now, pmu, &mut self.reopener, |cpu| {
+                open_on(event, cpu)
+                    .map_err(|e| debug!("{NAME}: {pmu}: reopen on cpu{cpu}: {e}"))
+                    .ok()
+            });
+        }
     }
 }
 
@@ -463,7 +473,7 @@ enum Index {
 }
 
 /// Build the reader set by walking the PMUs the kernel exposes.
-fn discover() -> Vec<Reader> {
+fn discover(reopener: &mut Reopener) -> Vec<Reader> {
     let mut readers = Vec::new();
 
     // Each domain carries its own acquisition group, because each backs its
@@ -515,7 +525,7 @@ fn discover() -> Vec<Reader> {
             &CPU_POWER_CORE_ENERGY_ACQ,
         ),
     ] {
-        open_energy(pmu, event, index, energy, acq, &mut readers);
+        open_energy(pmu, event, index, energy, acq, reopener, &mut readers);
     }
 
     // Core C-states are core-scope and also feed the per-core total; package
@@ -525,6 +535,7 @@ fn discover() -> Vec<Reader> {
         Index::Cpu,
         core_cstate_metric,
         Some((&CORE_CSTATE, &CPU_POWER_CORE_CSTATE_ACQ)),
+        reopener,
         &mut readers,
     );
     open_cstate(
@@ -532,6 +543,7 @@ fn discover() -> Vec<Reader> {
         Index::Ordinal,
         package_cstate_metric,
         None,
+        reopener,
         &mut readers,
     );
 
@@ -561,20 +573,13 @@ impl Index {
         Some(index)
     }
 
-    /// The CPUs whose reader may read a counter opened on `cpu`, from sysfs
-    /// at startup, while `cpu` is online: the topology directory of an
-    /// offline CPU may be missing. `cpumask` is the PMU's at startup, which
-    /// says whether a package-scope PMU is divided by die.
-    fn scope(self, cpu: usize, cpumask: &[usize]) -> Vec<usize> {
+    /// The scope of a counter opened on `cpu`, as the topology ids of `cpu`
+    /// (online at startup, so readable). `cpumask` is the PMU's at startup,
+    /// which says whether a package-scope PMU is divided by die.
+    fn scope(self, cpu: usize, cpumask: &[usize], reopener: &mut Reopener) -> Scope {
         match self {
-            Index::Cpu => core_scope(cpu, topology(cpu, "thread_siblings_list")),
-            Index::Ordinal | Index::Zero => package_scope(
-                cpu,
-                cpumask,
-                topology(cpu, "die_cpus_list"),
-                // `core_siblings_list` is the older name of the same list.
-                topology(cpu, "package_cpus_list").or_else(|| topology(cpu, "core_siblings_list")),
-            ),
+            Index::Cpu => Scope::core(cpu, reopener.ids(cpu)),
+            Index::Ordinal | Index::Zero => Scope::package(cpu, cpumask, |c| reopener.ids(c)),
         }
     }
 
@@ -615,13 +620,18 @@ fn open_energy(
     index: Index,
     energy: &'static CounterGroup,
     acq: &'static AcquisitionGroup,
+    reopener: &mut Reopener,
     readers: &mut Vec<Reader>,
 ) {
     let Some(scale) = event_scale(pmu, event) else {
         return;
     };
 
-    let all_cpus = cpumask(pmu);
+    let Some(dynamic) = parse_event(pmu, event) else {
+        return;
+    };
+
+    let all_cpus = reopener.cpumask(pmu);
 
     // A host-scope domain is one quantity however many CPUs may read it, so
     // take a single reader for it. Every other scope opens its whole cpumask.
@@ -638,8 +648,12 @@ fn open_energy(
             continue;
         };
 
-        let Some(counter) = open_counter(pmu, event, cpu) else {
-            continue;
+        let counter = match open_on(dynamic, cpu) {
+            Ok(c) => c,
+            Err(e) => {
+                debug!("{NAME}: {pmu}/{event} unavailable on cpu{cpu}: {e}");
+                continue;
+            }
         };
 
         debug!("{NAME}: {pmu}/{event} on cpu{cpu}");
@@ -649,10 +663,10 @@ fn open_energy(
                 format!("{NAME}: {pmu}/{event} (index {resolved})"),
                 resolved,
                 counter,
-                index.scope(cpu, &all_cpus),
+                index.scope(cpu, &all_cpus, reopener),
             ),
             pmu,
-            event: event.to_string(),
+            event: dynamic,
             kind: Kind::Energy {
                 scale,
                 energy,
@@ -673,9 +687,10 @@ fn open_cstate(
     index: Index,
     level_metric: fn(u8) -> Option<(&'static CounterGroup, &'static AcquisitionGroup)>,
     total: Option<(&'static CounterGroup, &'static AcquisitionGroup)>,
+    reopener: &mut Reopener,
     readers: &mut Vec<Reader>,
 ) {
-    let cpus = cpumask(pmu);
+    let cpus = reopener.cpumask(pmu);
 
     if cpus.is_empty() {
         return;
@@ -687,6 +702,10 @@ fn open_cstate(
             continue;
         };
 
+        let Some(dynamic) = parse_event(pmu, &event) else {
+            continue;
+        };
+
         let mut skipped = 0;
 
         for (ordinal, &cpu) in cpus.iter().enumerate() {
@@ -695,8 +714,12 @@ fn open_cstate(
                 continue;
             };
 
-            let Some(counter) = open_counter(pmu, &event, cpu) else {
-                continue;
+            let counter = match open_on(dynamic, cpu) {
+                Ok(c) => c,
+                Err(e) => {
+                    debug!("{NAME}: {pmu}/{event} unavailable on cpu{cpu}: {e}");
+                    continue;
+                }
             };
 
             debug!("{NAME}: {pmu}/{event} on cpu{cpu}");
@@ -706,10 +729,10 @@ fn open_cstate(
                     format!("{NAME}: {pmu}/{event} (index {resolved})"),
                     resolved,
                     counter,
-                    index.scope(cpu, &cpus),
+                    index.scope(cpu, &cpus, reopener),
                 ),
                 pmu,
-                event: event.clone(),
+                event: dynamic,
                 kind: Kind::Cstate {
                     residency,
                     total: total.map(|(metric, _)| metric),
@@ -722,8 +745,9 @@ fn open_cstate(
     }
 }
 
-/// Open a single counter for `pmu/event/` on `cpu`.
-fn open_counter(pmu: &str, event: &str, cpu: usize) -> Option<perf_event::Counter> {
+/// Parse `pmu/event/` from sysfs (the PMU's `type`, its `format` and the
+/// event), once at startup; the result is kept to reopen the counter.
+fn parse_event(pmu: &str, event: &str) -> Option<Dynamic> {
     let mut builder = Dynamic::builder(pmu).ok()?;
 
     let event_builder = match builder.event(event) {
@@ -734,38 +758,34 @@ fn open_counter(pmu: &str, event: &str, cpu: usize) -> Option<perf_event::Counte
         }
     };
 
-    let dynamic = match event_builder.build() {
-        Ok(d) => d,
+    match event_builder.build() {
+        Ok(d) => Some(d),
         Err(e) => {
             debug!("{NAME}: {pmu}/{event} could not be built: {e}");
-            return None;
+            None
         }
-    };
+    }
+}
 
+/// Open a parsed event on `cpu`, enabled. One `perf_event_open`.
+///
+/// Enabled at open rather than by a later `enable()`: a CPU that went
+/// offline between the two would leave an event that is off and never
+/// runs, which `judge` reads as never having run rather than retired.
+/// Enabled at open, the event is installed on the CPU while it is online
+/// (the open fails with `ENODEV` otherwise), so it runs until its scope goes.
+fn open_on(event: Dynamic, cpu: usize) -> std::io::Result<perf_event::Counter> {
     // These are free-running hardware counters that are not attributable to a
     // privilege level. The kernel rejects any attempt to filter one, and the
     // builder excludes kernel and hypervisor by default, so both must be
     // cleared explicitly or perf_event_open returns EINVAL.
-    let mut counter = match perf_event::Builder::new(dynamic)
+    perf_event::Builder::new(event)
         .one_cpu(cpu)
         .any_pid()
         .exclude_kernel(false)
         .exclude_hv(false)
+        .enabled(true)
         .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            debug!("{NAME}: {pmu}/{event} unavailable on cpu{cpu}: {e}");
-            return None;
-        }
-    };
-
-    if let Err(e) = counter.enable() {
-        debug!("{NAME}: {pmu}/{event} could not be enabled on cpu{cpu}: {e}");
-        return None;
-    }
-
-    Some(counter)
 }
 
 /// Read an event's `.scale`, which converts its raw count into joules.
@@ -863,32 +883,6 @@ fn package_cstate_metric(level: u8) -> Option<(&'static CounterGroup, &'static A
         10 => (&PACKAGE_C10, &CPU_POWER_PACKAGE_C10_ACQ),
         _ => return None,
     })
-}
-
-/// The CPUs a PMU permits its counters to be opened on.
-///
-/// This is both a permission list and a statement of scope: a package-scope PMU
-/// names one CPU per package, a core-scope PMU one CPU per physical core.
-fn cpumask(pmu: &str) -> Vec<usize> {
-    let path = format!("/sys/bus/event_source/devices/{pmu}/cpumask");
-
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-
-    // Shared with the PMU-reservation mask parser rather than hand-rolled
-    // here. That one rejects a malformed list outright instead of returning a
-    // partial set; sysfs never emits one, so the strictness costs nothing, and
-    // an unreadable or unparseable cpumask lands in the same place an absent
-    // PMU does -- no counters for it.
-    crate::agent::pmu::parse_cpu_list(&raw).unwrap_or_default()
-}
-
-/// A CPU list from `cpu`'s sysfs topology directory.
-fn topology(cpu: usize, file: &str) -> Option<Vec<usize>> {
-    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/{file}");
-    let raw = std::fs::read_to_string(path).ok()?;
-    crate::agent::pmu::parse_cpu_list(&raw).filter(|cpus| !cpus.is_empty())
 }
 
 #[cfg(test)]
