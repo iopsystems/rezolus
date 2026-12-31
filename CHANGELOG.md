@@ -544,7 +544,31 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   thread with that id, and could be of any length. On x86_64, earlier agents
   recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
-
+- **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
+  Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
+  the query engine refuses, since `cpu_usage` is a counter, and
+  `memory_size`, which no sampler produces. They now name
+  `cpu_cores`, `memory_total` and `memory_available`, and a per-CPU example,
+  `sum by (id) (irate(cpu_usage[1m])) / 1e9`, is among the counter queries.
+  The histogram example names `tcp_size{direction="receive"}` instead of
+  `tcp_receive_size`, which no sampler produces.
+- **The docs say why a per-CPU `cpu_usage` rate can read above one core.**
+  CPU time arrives in scheduler ticks, and a tick is sometimes counted in a
+  later interval than the one it fired in, so one interval on a busy CPU can
+  read above 1.0, usually by one tick (1/HZ s) and occasionally by several,
+  with an earlier interval low by as much. `docs/metrics.md` and the
+  telemetry page say so; average over more intervals rather than clamping.
+  The upgrade page says that a combined 5.x parquet file (`parquet combine`,
+  or `record` with several endpoints and parquet output) has every row
+  timestamp rounded to the interval, unlike a `.rez` written by 5.x
+  `record`, so a
+  recording converted from such a parquet file has rates off by the
+  difference between the real and the stored spacing, and uncertainty bands
+  that are not bounds. The MCP skill says to group a per-CPU query by every
+  label that tells hosts apart (`sum by (id, host)`, `sum by (id, node)`),
+  names the recordings that still hold several hosts, and says that a
+  parquet file upgraded to a `.dendro` has a band when it has a `duration`
+  column.
 - **The `tcp_mib` metrics say they cover only the agent's network
   namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
   so on Linux they leave out connections in other network namespaces, such as
