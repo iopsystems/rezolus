@@ -1490,12 +1490,12 @@ int main(int argc, char** argv) {
     fn errors_are_in_bank_order() {
         for (i, counter) in ERRORS.iter().enumerate() {
             assert_eq!(
-                label_of(*counter, "op"),
+                label_of(counter, "op"),
                 OPS[i / ERROR_CLASS_COUNT],
                 "ERRORS[{i}] op"
             );
             assert_eq!(
-                label_of(*counter, "error"),
+                label_of(counter, "error"),
                 ERROR_CLASSES[i % ERROR_CLASS_COUNT],
                 "ERRORS[{i}] error"
             );
@@ -1510,7 +1510,7 @@ int main(int argc, char** argv) {
     #[test]
     fn cgroup_errors_match_the_classes() {
         for (i, (map, counter)) in CGROUP_ERRORS.iter().enumerate() {
-            assert_eq!(group_label_of(*counter, "error"), ERROR_CLASSES[i]);
+            assert_eq!(group_label_of(counter, "error"), ERROR_CLASSES[i]);
             assert_eq!(*map, format!("cgroup_syscall_errors_{}", ERROR_CLASSES[i]));
         }
 
