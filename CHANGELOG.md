@@ -691,28 +691,36 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   that hops between two adjacent bounds less than 10 times apart is not
   listed, nor is a sample at or below that median beside a dip. Beside a
   dip to a tenth of the level or less, a hop above the median can still be
-  listed. The 20th percentile is the level outside a burst of up to 16
-  samples at an end of the series or beside a trend change, and up to 32
-  with at least 8 samples between it and either; in a longer burst the 20th
-  percentile rises with the burst. Samples that make up half of the series
-  or of their stretch, or more, are not above the median, and are listed
-  only by the 2-bound test, however short each burst of them is. The
-  2-bound test compares with the neighbours' trimmed mean, which a long
-  burst raises: a burst of less than 10 times the level that fills much of
-  the 20 samples either side can be listed only in part, or not at all.
-  Only the bounds that the histogram's observations reached somewhere in
-  the recording count: a jump is not counted as crossing a bound that no
-  observation reached. A fall to the next reached bound below is not listed
-  however far it falls, nor is a rise to the next reached bound above to
-  less than 10 times the level, nor a rise one bound up from a level of 0
-  (an `le="0"` bound). When the selector matches several histograms, such as two services exposing one name with
-  different bounds, the quantile is of their summed buckets, and the
-  bounds counted are those that either reached. The output says when a
-  quantile was judged in bounds. A quantile inside a larger expression
-  (`histogram_quantile(0.5, X) * 1000`), and one of a scraped histogram
-  recorded without both counters, keep the floor of 3 bucket widths, so
-  their hops between bounds are still listed. The sweep prints counts by
-  kind. `extract-features` records are schema 10. (#1743)
+  listed. Each trend change is moved to the step it marks before the
+  stretch's median is taken. A dip close to an end of the series, where no
+  trend change can be placed, can still have samples at the level listed
+  beside it: a dip of 12 samples that ends 8 samples before the end lists 6
+  of those 8. A burst that ends shortly before a load to the same level can
+  be left out: a burst of 12 samples that ends 8 samples before the load
+  gets one trend change, at its start, and none of it is listed. The 20th
+  percentile is the level outside a burst of up to 16 samples at an end of
+  the series or beside a trend change, and up to 32 with at least 8 samples
+  between it and either; in a longer burst the 20th percentile rises with
+  the burst. A sample is not above the median when half or more of the
+  samples, both in the series and in its stretch, are at its value or
+  higher; it is then listed only by the 2-bound test, however short each
+  burst is. The 2-bound test compares with the neighbours' trimmed mean,
+  which a long burst raises: a burst of less than 10 times the level that
+  fills much of the 20 samples either side can be listed only in part, or
+  not at all. Only the bounds that the histogram's observations reached
+  somewhere in the recording count: a jump is not counted as crossing a
+  bound that no observation reached. A fall to the next reached bound below
+  is not listed however far it falls, nor is a rise to the next reached
+  bound above to less than 10 times the level, nor a rise one bound up from
+  a level of 0 (an `le="0"` bound). When the selector matches several
+  histograms, such as two services exposing one name with different bounds,
+  the quantile is of their summed buckets, and the bounds counted are those
+  that either reached. The output says when a quantile was judged in bounds.
+  A quantile inside a larger expression (`histogram_quantile(0.5, X) *
+  1000`), and one of a scraped histogram recorded without both counters,
+  keep the floor of 3 bucket widths, so their hops between bounds are still
+  listed. The sweep prints counts by kind. `extract-features` records are
+  schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a

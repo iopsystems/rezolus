@@ -1130,10 +1130,11 @@ const LADDER_MIN_RUNGS: f64 = 2.0;
 /// burst of up to 16 samples at an end of the series or beside a
 /// TrendChange, and up to 32 with at least 8 samples between it and either,
 /// so each sample of such a burst is judged against the level outside it.
-/// Samples that make up half of the series or of their stretch, or more, are
-/// not above the median, so they pass only by rungs, however short each
-/// burst of them is. A floor of 0 (the quantile at an `le="0"` bound) is no
-/// level to be a multiple of: there, only rungs count.
+/// A sample is not above the median when half or more of the samples, both
+/// in the series and in its stretch, are at its value or higher; it then
+/// passes only by rungs, however short each burst is. A floor of 0 (the
+/// quantile at an `le="0"` bound) is no level to be a multiple of: there,
+/// only rungs count.
 const LADDER_SPIKE_FACTOR: f64 = 10.0;
 
 /// Combine analyses to identify high-confidence anomalies
@@ -1557,11 +1558,13 @@ fn stands_out(
 /// For each sample of `raw`, the median a rise by LADDER_SPIKE_FACTOR must
 /// also exceed (`stands_out`): the lower of the upper median of the whole
 /// series and that of the sample's own stretch between the TrendChanges at
-/// `changes` (a change starts the stretch after it). The whole series'
-/// median keeps a sample at the usual level beside a dip from being listed;
-/// the stretch's keeps a spike in an idle stretch listed when a later load
-/// fills more than half the series and sets the whole series' median at its
-/// level.
+/// `changes` (a change starts the stretch after it), each change first moved
+/// to the step it marks. Beside a dip with a TrendChange at each edge, a
+/// sample at the level is then not above the lower median when the level
+/// makes up half or more of the series: the sample's stretch ends at the
+/// dip, so its median is the level too. Taking the lower keeps a spike in an
+/// idle stretch listed when a later load fills more than half the series and
+/// sets the whole series' median at its level.
 fn ladder_medians(raw: &[f64], changes: &[usize]) -> Vec<f64> {
     let whole = upper_median(raw);
     let mut cuts: Vec<usize> = std::iter::once(0)
@@ -3518,7 +3521,10 @@ mod tests {
         // samples are not above the lower of the two medians.
         for dip in [140..152, 140..156] {
             let listed = listed_on_two_levels("long-dip", |i| !dip.contains(&i));
-            assert!(listed.iter().all(|i| dip.contains(i)), "{dip:?}: {listed:?}");
+            assert!(
+                listed.iter().all(|i| dip.contains(i)),
+                "{dip:?}: {listed:?}"
+            );
         }
     }
 
