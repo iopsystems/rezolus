@@ -1149,10 +1149,11 @@ fn identify_anomalies(
         smoothing_window,
     } = series;
     // Computed once per series: `stands_out`'s size test needs it.
-    let series_median = if ladder.is_empty() {
-        0.0
+    let medians = if ladder.is_empty() {
+        Vec::new()
     } else {
-        upper_median(raw_values)
+        let changes: Vec<usize> = cusum.trend_changes.iter().map(|c| c.index).collect();
+        ladder_medians(raw_values, &changes)
     };
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
@@ -1395,7 +1396,7 @@ fn identify_anomalies(
             let deviation = cusum::local_deviation(raw_values, idx, near_trend_change);
             let own_stands_out = stands_out(
                 raw_values,
-                (resolution, ladder, series_median),
+                (resolution, ladder, &medians),
                 idx,
                 near_trend_change,
             );
@@ -1408,7 +1409,7 @@ fn identify_anomalies(
                 if let Some(cause) = smoothing_span(idx, raw_values.len(), smoothing_window)
                     .map(|j| (j, near_trend_change_of(cusum, j)))
                     .filter(|&(j, split)| {
-                        stands_out(raw_values, (resolution, ladder, series_median), j, split)
+                        stands_out(raw_values, (resolution, ladder, &medians), j, split)
                     })
                     .max_by(|&(a, sa), &(b, sb)| {
                         cusum::local_deviation(raw_values, a, sa)
@@ -1526,11 +1527,11 @@ fn near_trend_change_of(cusum: &CusumAnalysis, idx: usize) -> Option<usize> {
 /// LADDER_MIN_RUNGS rungs from its neighbourhood, measured the same way on
 /// the rungs, or at least LADDER_SPIKE_FACTOR times the neighbourhood's
 /// floor (`cusum::local_floor`), which a burst does not raise, and above
-/// `series_median`, the median of the whole series. Only a sample that
-/// stands out is a point outlier.
+/// `medians[idx]` (`ladder_medians`). Only a sample that stands out is a
+/// point outlier.
 fn stands_out(
     raw: &[f64],
-    (resolution, ladder, series_median): (&[Option<f64>], &[f64], f64),
+    (resolution, ladder, medians): (&[Option<f64>], &[f64], &[f64]),
     idx: usize,
     split: Option<usize>,
 ) -> bool {
@@ -1541,11 +1542,35 @@ fn stands_out(
     if !ladder.is_empty() {
         return cusum::local_deviation(ladder, idx, split) >= LADDER_MIN_RUNGS
             || cusum::local_floor(raw, idx, split).is_some_and(|floor| {
-                floor > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * floor && raw[idx] > series_median
+                floor > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * floor && raw[idx] > medians[idx]
             });
     }
     cusum::local_resolution(resolution, idx, split)
         .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
+}
+
+/// For each sample of `raw`, the median a rise by LADDER_SPIKE_FACTOR must
+/// also exceed (`stands_out`): the lower of the upper median of the whole
+/// series and that of the sample's own stretch between the TrendChanges at
+/// `changes` (a change starts the stretch after it). The whole series'
+/// median keeps a sample at the usual level beside a dip from being listed;
+/// the stretch's keeps a spike in an idle stretch listed when a later load
+/// fills more than half the series and sets the whole series' median at its
+/// level.
+fn ladder_medians(raw: &[f64], changes: &[usize]) -> Vec<f64> {
+    let whole = upper_median(raw);
+    let mut cuts: Vec<usize> = std::iter::once(0)
+        .chain(changes.iter().copied().filter(|&c| c > 0 && c < raw.len()))
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut medians = Vec::with_capacity(raw.len());
+    for (k, &start) in cuts.iter().enumerate() {
+        let end = cuts.get(k + 1).copied().unwrap_or(raw.len());
+        let median = upper_median(&raw[start..end]).min(whole);
+        medians.extend(std::iter::repeat_n(median, end - start));
+    }
+    medians
 }
 
 /// The upper median of `values` (the higher middle sample of an even
@@ -3333,14 +3358,14 @@ mod tests {
         raw[50] = 10_000.0;
         assert!(stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
         raw[50] = 9_000.0;
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3351,7 +3376,7 @@ mod tests {
             let mut raw = vec![1000.0; 100];
             raw[50 - burst / 2..50 + burst.div_ceil(2)].fill(10_000.0);
             assert!(
-                stands_out(&raw, (&[], &ladder, upper_median(&raw)), 50, None),
+                stands_out(&raw, (&[], &ladder, &ladder_medians(&raw, &[])), 50, None),
                 "{burst}"
             );
         }
@@ -3359,7 +3384,7 @@ mod tests {
         raw[34..67].fill(10_000.0);
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3370,7 +3395,7 @@ mod tests {
             raw[..burst].fill(10_000.0);
             let ladder: Vec<f64> = raw.iter().map(|&v| (v > 1000.0) as u8 as f64).collect();
             assert_eq!(
-                stands_out(&raw, (&[], &ladder, upper_median(&raw)), 0, None),
+                stands_out(&raw, (&[], &ladder, &ladder_medians(&raw, &[])), 0, None),
                 expected,
                 "{burst}"
             );
@@ -3380,7 +3405,7 @@ mod tests {
         raw[50] = 100.0;
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3390,7 +3415,7 @@ mod tests {
         raw[50] = 8192.0;
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3416,7 +3441,7 @@ mod tests {
             .collect();
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3424,7 +3449,7 @@ mod tests {
         raw[34] = 1000.0;
         assert!(stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3463,6 +3488,62 @@ mod tests {
         // Three samples at the level, then one at a twentieth of it.
         let listed = listed_on_two_levels("repeating", |i| i % 4 != 3);
         assert!(listed.iter().all(|i| i % 4 == 3), "{listed:?}");
+    }
+
+    #[test]
+    fn a_spike_while_idle_before_a_longer_load_is_a_point_outlier() {
+        // Idle at 500 with single ticks at 10_000, then a load at 10_000
+        // from tick 120 of 300. The load sets the whole series' median at
+        // its level, which the spikes do not exceed; the idle stretch's
+        // median, before the TrendChange at the load, is 500.
+        const SPIKES: [usize; 3] = [30, 60, 90];
+        let listed = listed_on_two_levels("idle-then-load", |i| i >= 120 || SPIKES.contains(&i));
+        for spike in SPIKES {
+            assert!(listed.contains(&spike), "{spike}: {listed:?}");
+        }
+    }
+
+    #[test]
+    fn a_spike_below_a_longer_load_is_a_point_outlier() {
+        // Idle at 32 (16 reached below it), single ticks at 1000, then a
+        // load at 10_000 from tick 120 of 300. Each spike is one reached
+        // bound up and 31 times the idle level, but below the load, which
+        // is the whole series' median.
+        const SPIKES: [usize; 3] = [30, 60, 90];
+        let (listed, distinct) = scraped_median_outliers("spike-below-load", |i| {
+            if i >= 120 {
+                vec![(10_000, 10)]
+            } else if SPIKES.contains(&i) {
+                vec![(1000, 10)]
+            } else {
+                vec![(16, 4), (32, 6)]
+            }
+        });
+        assert_eq!(distinct.len(), 3, "{distinct:?}");
+        for spike in SPIKES {
+            assert!(listed.contains(&spike), "{spike}: {listed:?}");
+        }
+    }
+
+    #[test]
+    fn ladder_medians_take_the_lower_of_the_series_and_the_stretch() {
+        let mut raw = vec![500.0; 120];
+        raw.extend(vec![10_000.0; 180]);
+        let medians = ladder_medians(&raw, &[120]);
+        assert!(medians[..120].iter().all(|&m| m == 500.0));
+        assert!(medians[120..].iter().all(|&m| m == 10_000.0));
+        // With no TrendChange it is the whole series' median throughout.
+        assert!(ladder_medians(&raw, &[]).iter().all(|&m| m == 10_000.0));
+        let medians = ladder_medians(&raw, &[200]);
+        assert!(medians[..200].iter().all(|&m| m == 500.0));
+        assert!(medians[200..].iter().all(|&m| m == 10_000.0));
+        // A stretch whose median is above the whole series' takes the
+        // whole series'.
+        let mut raw = vec![10_000.0; 180];
+        raw.extend(vec![500.0; 120]);
+        let medians = ladder_medians(&raw, &[180]);
+        assert!(medians[..180].iter().all(|&m| m == 10_000.0));
+        assert!(medians[180..].iter().all(|&m| m == 500.0));
     }
 
     /// A median at 32, with 16 reached below it, and bursts where every
@@ -3524,14 +3605,14 @@ mod tests {
         ladder[50] = 2.0;
         assert!(stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
         ladder[50] = 1.0;
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             50,
             None
         ));
@@ -3540,7 +3621,7 @@ mod tests {
         let ladder: Vec<f64> = (0..100).map(|i| (i % 2) as f64).collect();
         assert!(!stands_out(
             &raw,
-            (&[], &ladder, upper_median(&raw)),
+            (&[], &ladder, &ladder_medians(&raw, &[])),
             51,
             None
         ));
@@ -3549,7 +3630,7 @@ mod tests {
         let resolution = vec![Some(1.0); 100];
         assert!(!stands_out(
             &raw,
-            (&resolution, &ladder, upper_median(&raw)),
+            (&resolution, &ladder, &ladder_medians(&raw, &[])),
             51,
             None
         ));
@@ -3951,14 +4032,14 @@ mod tests {
         raw[50] = 1239.0;
         assert!(!stands_out(
             &raw,
-            (&resolution, &[], upper_median(&raw)),
+            (&resolution, &[], &ladder_medians(&raw, &[])),
             50,
             None
         ));
         raw[50] = 1240.0;
         assert!(stands_out(
             &raw,
-            (&resolution, &[], upper_median(&raw)),
+            (&resolution, &[], &ladder_medians(&raw, &[])),
             50,
             None
         ));
