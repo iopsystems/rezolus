@@ -156,14 +156,20 @@ test('the reasons for an unaccounted part: the most likely for the chart first, 
     const EDGES = 'what a cgroup counted before its first sample or after its last';
     // CPU usage: the softirq time first, unless the chart cannot hold system time.
     for (const q of ['sum(irate(cpu_usage[5m]))', 'sum(irate(cpu_usage{state="system"}[5m]))',
-        'sum(irate(cpu_usage{state!="user"}[5m]))', 'sum(irate(cpu_usage{state=~"sys.*"}[5m]))']) {
+        'sum(irate(cpu_usage{state!="user"}[5m]))', 'sum(irate(cpu_usage{state=~"sys.*"}[5m]))',
+        // A matcher on another label, and values this code cannot read.
+        'sum(irate(cpu_usage{node="user"}[5m]))', 'sum(irate(cpu_usage{state=~"(?i)SYSTEM"}[5m]))',
+        'sum(irate(cpu_usage{state!="\\x75ser"}[5m]))']) {
         const rs = reasons(q);
         assert.match(rs[0], SOFTIRQ, q);
         assert.equal(rs[1], EDGES, q);
         assert.ok(!rs.includes(LAG), q);
     }
     for (const q of ['sum(irate(cpu_usage{state="user"}[5m]))', 'sum(irate(cpu_usage{state!="system"}[5m]))',
-        'sum(irate(cpu_usage{state=~"u.*"}[5m]))', 'sum(irate(cpu_usage{state!~"system"}[5m]))']) {
+        'sum(irate(cpu_usage{state=~"u.*"}[5m]))', 'sum(irate(cpu_usage{state!~"system"}[5m]))',
+        // A regex matches the whole value, and every matcher must hold.
+        'sum(irate(cpu_usage{state=~"sys"}[5m]))', 'sum(irate(cpu_usage{state=~"sys|user"}[5m]))',
+        'sum(irate(cpu_usage{state=~".*", state!="system"}[5m]))']) {
         const rs = reasons(q);
         assert.equal(rs[0], EDGES, q);
         assert.ok(!rs.some((x) => SOFTIRQ.test(x)), q);
@@ -177,7 +183,7 @@ test('the reasons for an unaccounted part: the most likely for the chart first, 
     // Any other pair: neither.
     const rs = reasons('sum(irate(scheduler_runqueue_wait[5m]))');
     assert.equal(rs[0], EDGES);
-    assert.equal(rs.length, 5);
+    assert.equal(rs.length, 6);
     for (const pair of CGROUP_PAIRS) {
         assert.equal(!!pair.hostOnlyTime, pair.host === 'cpu_usage', pair.host);
         assert.equal(!!pair.lags, pair.host === 'cpu_cycles' || pair.host === 'cpu_instructions', pair.host);
@@ -604,6 +610,7 @@ test('the table states the end of the range in local time, the rows, the rest an
         'what a cgroup counted before its first sample or after its last',
         'what a cgroup counted in the last 100 ms before its last sample (the table is read in steps '
             + 'of that length, and a cgroup that lived only between two steps is not counted)',
+        'what tasks counted in a scheduler autogroup, which has no cgroup name (a session in the root CPU cgroup, while kernel.sched_autogroup_enabled is 1)',
         'counts in cgroups the agent had no name for yet',
         'counts in cgroups with an id of 4096 or above',
         'counts lost when a removed cgroup\'s slot was reused',
@@ -697,4 +704,18 @@ test('where the catalog covers the chart\'s recording, it decides, once, whateve
     await settle();
     assert.equal(calls.length, 1);
     assert.match(calls[0].q, /^count\(/);
+});
+
+test('the panel gives a user-time chart no softirq reason', () => {
+    const req = new ContributorRequests(async () => ({}));
+    req.available = true;
+    req.match = matchPair('sum(irate(cpu_usage{state="user"}[5m]))');
+    req.update = () => {};
+    req.status = 'ok';
+    req.data = contributorTable(matrix([[{}, 100]]), matrix([[{ name: '/a', id: '2' }, 90]]));
+    req.range = { start: 0, end: 60 };
+    req.queries = { step: 0.1 };
+    const text = JSON.stringify(ContributorPanel.view({ attrs: { open: true, onToggle() {}, requests: req, params: {} } }));
+    assert.match(text, /No cgroup accounts for/);
+    assert.doesNotMatch(text, /softirq/);
 });
