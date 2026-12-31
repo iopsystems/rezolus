@@ -574,6 +574,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
   metric's description no longer mentions policy enforcement: firewall drops
   were never among the reasons it names.
+- **`network_drop` counts a full qdisc queue on Linux 6.14 to 7.0.** On
+  those kernels qdiscs report their own drop reasons, which `network_drop`
+  did not count, so a full transmit queue read as no drops: `fq_codel` from
+  6.14 and `pfifo_fast`, the default qdisc, from 6.17. It now also counts
+  `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`, and
+  `QDISC_BURST_DROP` (6.19 and later), so on those kernels `network_drop`
+  rises where queues overflow. A qdisc's congestion drops (`QDISC_CONGESTED`,
+  `CAKE_FLOOD`, `DUALPI2_STEP_DROP`) and `fq`'s `FQ_HORIZON_LIMIT` are still
+  not counted; from 7.1 the kernel reports most congestion drops as
+  `QDISC_DROP`, which is counted. `docs/metrics.md` lists what is counted on
+  each kernel. The agent now reads each reason's value from the kernel's BTF
+  into a table at start, and the BPF program runs at most as many
+  instructions per drop as before (an uncounted reason 10, down from up to
+  102).
 - **Metric descriptions say what two kernel-dependent labels count.**
   `cpu_tlb_flush{reason="unknown"}` on x86_64 is `TLB_REMOTE_WRONG_CPU`
   (Linux 6.14 and later). `ext4_allocations_by_criterion` counts goal-block

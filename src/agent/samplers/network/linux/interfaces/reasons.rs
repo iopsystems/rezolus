@@ -112,7 +112,7 @@ impl ReasonTable {
     }
 
     /// The number of reason values counted.
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.counted.iter().filter(|c| **c != 0).count()
     }
 }
@@ -200,7 +200,7 @@ mod tests {
         assert!(table.out_of_range.is_empty(), "{:?}", table.out_of_range);
         let expected = sorted(&expected);
         assert_eq!(counted_names(&table, enumerators), expected);
-        assert_eq!(table.len(), expected.len());
+        assert_eq!(table.count(), expected.len());
         // Every counted name not found is reported missing, no more.
         let missing: Vec<_> = sorted(COUNTED)
             .into_iter()
@@ -320,7 +320,7 @@ mod tests {
     fn the_qdisc_enum_is_not_read_as_core_reasons() {
         let qdisc = fixture!("qdisc_drop_reason-v7.1.txt");
         let table = ReasonTable::new(qdisc.iter().copied());
-        assert_eq!(table.len(), 0);
+        assert_eq!(table.count(), 0);
         assert_eq!(table.missing.len(), COUNTED.len());
         assert!(qdisc
             .iter()
@@ -345,7 +345,7 @@ mod tests {
                 ("SKB_DROP_REASON_NOMEM", -1)
             ]
         );
-        assert_eq!(table.len(), 1);
+        assert_eq!(table.count(), 1);
         assert_eq!(table.counted[7], 1);
         assert_eq!(table.counted[8], 0);
     }
@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn no_enum_counts_nothing() {
         let table = ReasonTable::new(std::iter::empty());
-        assert_eq!(table.len(), 0);
+        assert_eq!(table.count(), 0);
         assert_eq!(table.missing.len(), COUNTED.len());
     }
 

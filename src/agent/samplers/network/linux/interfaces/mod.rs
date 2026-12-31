@@ -102,7 +102,7 @@ fn drop_reason_table(btf_path: Option<&str>) -> ReasonTable {
     for (name, value) in &table.out_of_range {
         warn!("{NAME}: drop reason {name} is {value}, outside the table of {DROP_REASONS}; not counted");
     }
-    debug!("{NAME}: counting {} drop reasons", table.len());
+    debug!("{NAME}: counting {} drop reasons", table.count());
 
     table
 }
