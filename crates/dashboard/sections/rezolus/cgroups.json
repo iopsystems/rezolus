@@ -271,6 +271,13 @@
                   "query": "sum(irate(cgroup_syscall{op=\"${op.lower}\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
                 }
               ]
+            },
+            {
+              "kind": "counter",
+              "title": "Syscall Errors",
+              "id": "aggregate-syscall-errors",
+              "unit": "rate",
+              "query": "sum(irate(cgroup_syscall_errors{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             }
           ]
         }
@@ -812,6 +819,14 @@
                   "query": "sum by (name) (irate(cgroup_syscall{op=\"${op.lower}\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
                 }
               ]
+            },
+            {
+              "kind": "counter",
+              "title": "Syscall Errors",
+              "id": "individual-syscall-errors",
+              "style": "multi",
+              "unit": "rate",
+              "query": "sum by (name) (irate(cgroup_syscall_errors{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
             }
           ]
         }

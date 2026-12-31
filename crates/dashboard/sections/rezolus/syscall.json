@@ -31,6 +31,43 @@
           ]
         },
         {
+          "name": "Errors",
+          "description": "Failed syscalls (a return value from -4095 to -1), recorded with errors = true in [samplers.syscall]. would_block is expected on non-blocking IO; interrupted counts calls a signal interrupted, restarted or not.",
+          "plots": [
+            {
+              "when": {
+                "has_counter": "syscall_errors"
+              },
+              "then": [
+                {
+                  "kind": "counter",
+                  "title": "By Class",
+                  "id": "syscall-errors-by-class",
+                  "unit": "rate",
+                  "query": "sum by (error) (irate(syscall_errors[5m]))",
+                  "width": "full"
+                }
+              ]
+            },
+            {
+              "when": {
+                "has_counter": "syscall_errors"
+              },
+              "then": [
+                {
+                  "kind": "counter",
+                  "title": "By Op",
+                  "id": "syscall-errors-by-op",
+                  "unit": "rate",
+                  "query": "sum by (op) (irate(syscall_errors{error!=\"would_block\"}[5m]))",
+                  "width": "full",
+                  "description": "Every class but would_block."
+                }
+              ]
+            }
+          ]
+        },
+        {
           "repeat": {
             "var": "op",
             "in": {

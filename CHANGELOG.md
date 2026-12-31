@@ -81,6 +81,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `tracepoint` programs on a kernel older than 6.7 have no series rather than
   a zero. The Rezolus section plots it as BPF Recursion Misses. See "BPF
   program statistics" in `docs/metrics.md`.
+- `syscall_errors` and `cgroup_syscall_errors`, from the `syscall` sampler
+  with `errors = true` in `[samplers.syscall]` (off by default): failed
+  syscalls, those that returned -4095 to -1, by `op` and by an `error` class
+  (`would_block`, `interrupted`, `resource`, `permission`, `not_found`,
+  `connection`, `other`), and per cgroup by class only. `interrupted` includes
+  the kernel's restart codes, which `sys_exit` sees before a signal turns them
+  into `EINTR` or a restart. The Syscall section plots them by class and by op
+  (without `would_block`), and the Cgroups section as Syscall Errors. On, the
+  part adds 1.2 MiB of BPF maps, 3.5 MiB more with `cgroup_attribution`, 147
+  host series and seven per cgroup; with `latency = false` it keeps the
+  `sys_exit` program loaded. Its cost on Linux has not been measured yet;
+  `docs/metrics.md` ("Failed syscalls") has the class table. (#1586)
 - `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
   histogram of how long CPU bandwidth throttles lasted. One value is the time
   one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on

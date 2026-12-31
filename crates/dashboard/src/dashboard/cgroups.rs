@@ -446,6 +446,17 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
             },
         );
     }
+
+    // Recorded only with `errors = true` in `[samplers.syscall]`.
+    plot(
+        group,
+        Plot::counter(
+            "Syscall Errors",
+            format!("{prefix}-syscall-errors"),
+            Unit::Rate,
+        ),
+        rate("cgroup_syscall_errors"),
+    );
 }
 
 pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
