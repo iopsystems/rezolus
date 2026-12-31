@@ -96,11 +96,11 @@ Rules that hold on every recording:
   it is an arm of an A/B tarball that was itself a combined file, when it
   comes from a `.rez` that 5.x `recording combine` made from combined parquet
   files, or when it was converted by a 6.0 pre-release older than
-  6.0.0-alpha.108, which added that split. A per-CPU rate over one interval can read a tick or a
-  few above 1.0 (ticks are sometimes counted an interval or more late, and
-  an earlier interval, usually the one before, reads low by as much);
-  average over more intervals, and do not report it as more than one core
-  of work.
+  6.0.0-alpha.108, which added that split. A per-CPU rate over one interval
+  can read a tick or a few above 1.0 (ticks are sometimes counted an interval
+  or more late, and an earlier interval, usually the one before, reads low by
+  as much); average over more intervals, and do not report it as more than one
+  core of work.
 - Correlation does not establish causation. Report it as co-movement.
 - On a multi-recording archive of one run, the tools read every recording
   together unless a `recording` selector (e.g. `{"alias": "redis"}`) names
