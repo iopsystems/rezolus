@@ -383,9 +383,9 @@ impl NvidiaInner {
         // agent started. A GPM support query that fails for another reason
         // (a driver older than the GPM API has no symbol for it) is logged as
         // that error, not as unsupported.
-        for id in 0..devices {
+        for (id, has_encoder) in encoder.iter().enumerate() {
             if let Ok(device) = nvml.device_by_index(id as _) {
-                let unsupported = unsupported_queries(&nvml, &device, tegra_soc, !encoder[id]);
+                let unsupported = unsupported_queries(&nvml, &device, tegra_soc, !has_encoder);
                 let gpm = device.gpm_support();
                 let gpm_unsupported = matches!(gpm, Ok(false) | Err(NvmlError::NotSupported));
                 if let Err(e) = &gpm {
@@ -647,7 +647,7 @@ impl NvidiaInner {
                 // The GPU could not be opened (fallen off the bus, reset):
                 // its video gauges are unset rather than repeating the last
                 // reading under this refresh's window. The older metrics
-                // above keep their last value, as they did before.
+                // above keep their last value.
                 write_video(id, &video::Readings::NONE);
             }
         }

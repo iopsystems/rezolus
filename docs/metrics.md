@@ -1442,8 +1442,8 @@ cannot be opened on a refresh has all of these metrics absent for that
 sample. The startup line `GPU N does not support: ...` names each video query
 NVML reported as unsupported, and a JPEG or optical-flow query the driver
 lacks as `jpg_utilization (not in this driver)` or `ofa_utilization (not in
-this driver)`. NVML does not support the utilization queries on a GPU with
-MIG enabled, so they are absent there.
+this driver)`. NVML documents the utilization queries as not supported on a
+GPU with MIG enabled.
 
 At startup the sampler asks `nvmlDeviceGetEncoderCapacity` about each encoder
 type nvml-wrapper knows (H.264 and HEVC). That call returns the encoder's

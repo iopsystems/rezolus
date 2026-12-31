@@ -314,8 +314,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Eleven per-GPU slots with a distinct sentinel each, so a test can tell
-    /// which gauge got which value.
+    /// One fake gauge, with a slot for each of two GPUs.
     struct Fake(std::cell::RefCell<[Option<i64>; 2]>);
 
     impl Slot for Fake {
