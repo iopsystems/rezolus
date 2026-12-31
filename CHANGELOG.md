@@ -522,6 +522,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
+  With `reserved_pmu_cpus` set and too few counters left on those CPUs,
+  `/samplers`, `/status`, `rezolus status` and a recording's sampler status
+  called it `active`, and `rezolus status` exited 0 instead of 1. The CPU
+  counts are now reported together with any program that did not attach.
+- **`cpu_dtlb` is charged one PMU counter on AMD Zen and ARM Neoverse/Graviton,
+  where it opens one.** It was planned with two everywhere, so with one
+  counter free it was reported `pmu-starved` although it would have fit, and
+  the logged core demand was one too high. On a processor it has no
+  events for, it is charged none and reads `unsupported`; it read `failed` or
+  `pmu-starved` before.
+- **An unknown name in `[general] pmu_priority` is warned about at startup**,
+  naming the entry and the PMU samplers. It is still ignored, as before.
 - **A per-entity gauge heatmap drawn from cached data after a zoom or a
   resize uses the width its columns were fetched at.** The 6.0 prereleases
   used the width that the present window would give. (#1768)
