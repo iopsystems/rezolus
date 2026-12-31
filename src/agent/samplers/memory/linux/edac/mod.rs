@@ -66,7 +66,8 @@ const PROG_RAW: &str = "mc_event_raw";
 const LABEL: &str = "memory errors (ras:mc_event)";
 
 /// Slots whose labels are set.
-static LABELLED: [AtomicBool; MAX_CONTROLLERS] = [const { AtomicBool::new(false) }; MAX_CONTROLLERS];
+static LABELLED: [AtomicBool; MAX_CONTROLLERS] =
+    [const { AtomicBool::new(false) }; MAX_CONTROLLERS];
 /// The rescan interval, from the config.
 static RESCAN_INTERVAL: OnceLock<Duration> = OnceLock::new();
 /// When sysfs was last scanned.
@@ -181,7 +182,10 @@ fn sweep(values: &[AtomicU64]) {
 
     for controller in discovery::controllers(Path::new(EDAC_MC)) {
         if !LABELLED[controller.index % MAX_CONTROLLERS].load(Ordering::Relaxed) {
-            info!("{NAME}: memory controller mc{} registered", controller.index);
+            info!(
+                "{NAME}: memory controller mc{} registered",
+                controller.index
+            );
             label(&controller);
         }
     }

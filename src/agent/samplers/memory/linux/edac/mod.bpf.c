@@ -70,16 +70,16 @@ enum hw_event_mc_err_type___rezolus {
 // relocation, and a value the kernel lacks matches nothing (the exists guard
 // keeps the poisoned load unreachable). Without the enum in BTF, the 4.x+
 // numbering above.
-#define TYPE_IS(type, name, fallback)                                                         \
-    (bpf_core_type_exists(enum hw_event_mc_err_type___rezolus)                                \
-         ? (bpf_core_enum_value_exists(enum hw_event_mc_err_type___rezolus,                   \
-                                       HW_EVENT_ERR_##name##___rezolus) &&                    \
-            (type) == bpf_core_enum_value(enum hw_event_mc_err_type___rezolus,                \
-                                          HW_EVENT_ERR_##name##___rezolus))                   \
+#define TYPE_IS(type, name, fallback)                                                              \
+    (bpf_core_type_exists(enum hw_event_mc_err_type___rezolus)                                     \
+         ? (bpf_core_enum_value_exists(enum hw_event_mc_err_type___rezolus,                        \
+                                       HW_EVENT_ERR_##name##___rezolus) &&                         \
+            (type) == bpf_core_enum_value(enum hw_event_mc_err_type___rezolus,                     \
+                                          HW_EVENT_ERR_##name##___rezolus))                        \
          : (type) == (fallback))
 
-#define MAP_TYPE(type, name, fallback, counter)                                               \
-    if (TYPE_IS(type, name, fallback))                                                        \
+#define MAP_TYPE(type, name, fallback, counter)                                                    \
+    if (TYPE_IS(type, name, fallback))                                                             \
     return counter
 
 // The counter an event of `type` adds to.
