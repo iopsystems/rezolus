@@ -542,7 +542,7 @@ mod tests {
     /// means engine behavior changed — re-review the new capture before
     /// re-pasting; don't just make the test pass.
     const GOLDEN: &str = r#"{
-  "schema_version": 9,
+  "schema_version": 10,
   "context": {
     "source": "rezolus",
     "duration_s": 120.0,

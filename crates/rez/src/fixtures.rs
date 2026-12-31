@@ -213,6 +213,44 @@ pub fn snap_histogram(ts: u64, name: &str, sampler: &str, value: u64) -> Snapsho
     snap_one_histogram(ts, name, sampler, value, false)
 }
 
+/// `snap` (a V2 snapshot) with one more cumulative histogram named `name`
+/// in `sampler`, holding `count` observations of `value`: a test with a
+/// histogram beside counters or gauges, whose counts grow row by row.
+pub fn with_histogram(
+    snap: Snapshot,
+    name: &str,
+    sampler: &str,
+    value: u64,
+    count: u64,
+) -> Snapshot {
+    let Snapshot::V2(mut s) = snap else {
+        panic!("with_histogram takes a V2 snapshot");
+    };
+    let ts = s
+        .systemtime
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let mut h = ::histogram::Histogram::new(7, 64).unwrap();
+    if count > 0 {
+        h.add(value, count).unwrap();
+    }
+    s.histograms.push(
+        metriken_exposition::Histogram::new(
+            name.to_string(),
+            h,
+            meta(&[
+                ("metric", name),
+                ("sampler", sampler),
+                ("grouping_power", "7"),
+                ("max_value_power", "64"),
+            ]),
+        )
+        .with_window(Some(Window::new(ts - 50_000_000, ts))),
+    );
+    Snapshot::V2(s)
+}
+
 fn snap_one_histogram(ts: u64, name: &str, sampler: &str, value: u64, gauge: bool) -> Snapshot {
     let mut h = ::histogram::Histogram::new(7, 64).unwrap();
     h.increment(value).unwrap();
