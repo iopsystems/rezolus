@@ -59,30 +59,36 @@ static __always_inline void populate_task_info(struct task_struct* task, struct 
 
     bpf_probe_read_kernel_str(&info->comm, TASK_COMM_LEN, BPF_CORE_READ(task, comm));
 
-    // Read cgroup info if available
+    // Read cgroup info if available. A scheduler autogroup's task group has
+    // no cgroup (css.cgroup is NULL, css.id 0): cgroup_level is -1, which
+    // userspace spells `autogroups`, as the per-cgroup series name slot 0.
     struct task_group* tg = BPF_CORE_READ(task, sched_task_group);
     if (tg) {
-        info->cgroup_level = BPF_CORE_READ(tg, css.cgroup, level);
+        struct cgroup* cgrp = BPF_CORE_READ(tg, css.cgroup);
+        if (!cgrp) {
+            info->cgroup_level = -1;
+            return;
+        }
+
+        info->cgroup_level = BPF_CORE_READ(cgrp, level);
 
         // Read cgroup name
+        struct kernfs_node* kn = BPF_CORE_READ(cgrp, kn);
         bpf_probe_read_kernel_str(&info->cgroup_name, TASK_CGROUP_NAME_LEN,
-                                  BPF_CORE_READ(tg, css.cgroup, kn, name));
+                                  BPF_CORE_READ(kn, name));
 
         // Read parent cgroup name
         if (info->cgroup_level > 0) {
-            struct kernfs_node* kn = BPF_CORE_READ(tg, css.cgroup, kn);
             struct kernfs_node* parent = get_kernfs_node_parent(kn);
             bpf_probe_read_kernel_str(&info->cgroup_pname, TASK_CGROUP_NAME_LEN,
                                       BPF_CORE_READ(parent, name));
-        }
 
-        // Read grandparent cgroup name
-        if (info->cgroup_level > 1) {
-            struct kernfs_node* kn = BPF_CORE_READ(tg, css.cgroup, kn);
-            struct kernfs_node* parent = get_kernfs_node_parent(kn);
-            struct kernfs_node* grandparent = get_kernfs_node_parent(parent);
-            bpf_probe_read_kernel_str(&info->cgroup_gpname, TASK_CGROUP_NAME_LEN,
-                                      BPF_CORE_READ(grandparent, name));
+            // Read grandparent cgroup name
+            if (info->cgroup_level > 1) {
+                struct kernfs_node* grandparent = get_kernfs_node_parent(parent);
+                bpf_probe_read_kernel_str(&info->cgroup_gpname, TASK_CGROUP_NAME_LEN,
+                                          BPF_CORE_READ(grandparent, name));
+            }
         }
     }
 }
