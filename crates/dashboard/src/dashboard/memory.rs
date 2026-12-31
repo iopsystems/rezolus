@@ -524,18 +524,25 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
 
         let edac = errors.subgroup("Memory Errors");
         edac.describe(
-            "Memory errors the EDAC driver reported, per memory controller. A corrected rate \
-             that keeps rising is the usual early sign of a failing DIMM; uncorrected errors \
-             (including deferred and fatal) lost data. Absent where no EDAC driver is bound, \
-             and blind to errors firmware handles without forwarding them to EDAC.",
+            "Memory errors the EDAC driver reported in the 5 minutes to each point, per memory \
+             controller. A corrected count that keeps rising is the usual early sign of a \
+             failing DIMM. Uncorrected errors (including deferred and fatal) were not \
+             corrected by ECC; the kernel notes that some are in memory not in use or are \
+             recovered by a retry. Absent where no EDAC driver is bound, and blind to errors \
+             firmware handles without forwarding them to EDAC and, on x86, to corrected errors \
+             the kernel's Corrected Errors Collector holds back.",
+        );
+        // increase, not irate: an error is rare, and a per-second rate shows
+        // one as a spike a sample wide that a zoomed-out chart can drop. A
+        // windowed count is a value at a point, so the plot is a gauge whose
+        // unit is errors, not errors per second.
+        edac.plot_promql(
+            Plot::gauge("Corrected", "memory-errors-corrected", Unit::Count),
+            "sum by (controller) (increase(memory_errors_corrected[5m]))".to_string(),
         );
         edac.plot_promql(
-            Plot::counter("Corrected", "memory-errors-corrected", Unit::Count),
-            "sum by (controller) (irate(memory_errors_corrected[5m]))".to_string(),
-        );
-        edac.plot_promql(
-            Plot::counter("Uncorrected", "memory-errors-uncorrected", Unit::Count),
-            "sum by (controller) (irate(memory_errors_uncorrected[5m]))".to_string(),
+            Plot::gauge("Uncorrected", "memory-errors-uncorrected", Unit::Count),
+            "sum by (controller) (increase(memory_errors_uncorrected[5m]))".to_string(),
         );
 
         view.group(errors);
@@ -766,8 +773,8 @@ mod tests {
             vec![],
         );
         let j = json(&view);
-        assert!(j.contains("sum by (controller) (irate(memory_errors_corrected[5m]))"));
-        assert!(j.contains("sum by (controller) (irate(memory_errors_uncorrected[5m]))"));
+        assert!(j.contains("sum by (controller) (increase(memory_errors_corrected[5m]))"));
+        assert!(j.contains("sum by (controller) (increase(memory_errors_uncorrected[5m]))"));
 
         let view = generate(&store_with(&["memory_total"]), vec![]);
         assert!(!json(&view).contains("memory_errors"));
