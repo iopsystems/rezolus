@@ -189,6 +189,21 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         }
     }
 
+    if has_metric(data, "cpu_throttle_duration") {
+        let duration = throttle.subgroup("Throttle Duration");
+        duration.describe(
+            "How long each throttle lasted, host-wide: one value per throttle of one \
+             cgroup's runqueue on one CPU, added when the throttle ends. The per-cgroup \
+             Throttled Time plots and the Cgroups page show which cgroup was throttled.",
+        );
+        duration.plot_promql_full(
+            Plot::histogram_latency("Throttle Duration", "cpu-throttle-duration")
+                .with_axis_label("Duration")
+                .with_unit_system(Unit::Time),
+            "cpu_throttle_duration".to_string(),
+        );
+    }
+
     if !throttle.is_empty() {
         view.group(throttle);
     }

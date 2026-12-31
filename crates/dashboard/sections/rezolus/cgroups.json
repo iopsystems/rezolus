@@ -212,6 +212,10 @@
                       "lower": "filesystem"
                     },
                     {
+                      "title": "Metadata",
+                      "lower": "metadata"
+                    },
+                    {
                       "title": "Sync",
                       "lower": "sync"
                     },
@@ -746,6 +750,10 @@
                     {
                       "title": "Filesystem",
                       "lower": "filesystem"
+                    },
+                    {
+                      "title": "Metadata",
+                      "lower": "metadata"
                     },
                     {
                       "title": "Sync",

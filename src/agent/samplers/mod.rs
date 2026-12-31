@@ -414,6 +414,44 @@ mod attribution_tests {
         }
     }
 
+    /// `rezolus_bpf_recursion_misses` has one slot per program of a BPF
+    /// object, and a program past the last slot is not published. Counts the
+    /// programs of every `mod.bpf.c` (each starts at a line `SEC("<attach>")`)
+    /// against the slot count.
+    #[test]
+    fn every_bpf_object_fits_the_recursion_miss_slots() {
+        use crate::agent::recursion_misses::MAX_BPF_PROGRAMS;
+
+        fn visit(dir: &std::path::Path, objects: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, objects);
+                } else if path.file_name().is_some_and(|n| n == "mod.bpf.c") {
+                    objects.push(path);
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent/samplers");
+        let mut objects = Vec::new();
+        visit(&root, &mut objects);
+        assert!(objects.len() > 10, "found {} BPF objects", objects.len());
+
+        for object in objects {
+            let source = std::fs::read_to_string(&object).unwrap();
+            let programs = source
+                .lines()
+                .filter(|line| line.starts_with("SEC(\"") && !line.starts_with("SEC(\"license"))
+                .count();
+            assert!(
+                programs <= MAX_BPF_PROGRAMS,
+                "{} has {programs} programs, more than MAX_BPF_PROGRAMS ({MAX_BPF_PROGRAMS})",
+                object.display()
+            );
+        }
+    }
+
     /// The invariant the archive's V3 group tables rest on
     /// (metriken-storage's `wal::is_group_table_key`): a V1/V2 sampler table
     /// key is never mistaken for a V3 acquisition-group table key

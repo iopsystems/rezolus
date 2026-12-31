@@ -163,6 +163,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         BpfProgStats {
             run_time: &BPF_RUN_TIME,
             run_count: &BPF_RUN_COUNT,
+            recursion_misses: &BPF_RECURSION_MISSES,
+            programs: &BPF_PROGRAMS_ACQ,
         },
         ModSkelBuilder::default,
     )

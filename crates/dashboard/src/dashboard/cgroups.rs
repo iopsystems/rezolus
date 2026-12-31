@@ -418,6 +418,7 @@ fn add_cgroup_metrics(group: &mut Group, individual: bool) {
         "Sleep",
         "Yield",
         "Filesystem",
+        "Metadata",
         "Sync",
         "Transfer",
         "Memory",

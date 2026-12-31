@@ -13,6 +13,8 @@
 //! * `cgroup_cpu_bandwidth_periods`
 //! * `cgroup_cpu_bandwidth_throttled_periods`
 //! * `cgroup_cpu_bandwidth_throttled_time`
+//! * `cpu_throttle_duration`, a host-wide histogram with one value per
+//!   throttle of one cgroup's runqueue on one CPU, added at unthrottle
 //!
 //! And counts the events that can change a cgroup's cpuset (cgroup creation and
 //! removal, the cpuset controller enabled or disabled, cpuset
@@ -346,6 +348,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         BpfProgStats {
             run_time: &BPF_RUN_TIME,
             run_count: &BPF_RUN_COUNT,
+            recursion_misses: &BPF_RECURSION_MISSES,
+            programs: &BPF_PROGRAMS_ACQ,
         },
         ModSkelBuilder::default,
     )
@@ -373,6 +377,11 @@ fn init(config: Arc<Config>) -> SamplerResult {
         "bandwidth_throttled_time",
         &CGROUP_CPU_BANDWIDTH_THROTTLED_TIME,
         &CGROUP_BANDWIDTH_THROTTLED_TIME_ACQ,
+    )
+    .histogram(
+        "throttle_duration",
+        &CPU_THROTTLE_DURATION,
+        &THROTTLE_DURATION_ACQ,
     )
     .ringbuf_handler("cgroup_info", handle_cgroup_info)
     .ringbuf_handler("bandwidth_info", handle_bandwidth_info)
@@ -410,6 +419,7 @@ impl SkelExt for ModSkel<'_> {
             "bandwidth_periods" => &self.maps.bandwidth_periods,
             "bandwidth_throttled_periods" => &self.maps.bandwidth_throttled_periods,
             "bandwidth_throttled_time" => &self.maps.bandwidth_throttled_time,
+            "throttle_duration" => &self.maps.throttle_duration,
             "cpuset_changes" => &self.maps.cpuset_changes,
             _ => unimplemented!(),
         }

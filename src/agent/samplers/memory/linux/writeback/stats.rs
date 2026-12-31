@@ -2,6 +2,7 @@ use crate::common::HISTOGRAM_GROUPING_POWER;
 use metriken::*;
 
 use crate::agent::timing::AcquisitionGroup;
+use crate::agent::MAX_CGROUPS;
 use linkme::distributed_slice;
 
 // this is hard-coded still and must match the BPF histograms which are fixed to
@@ -14,9 +15,10 @@ static LATENCY_HISTOGRAM_MAX: u8 = 64;
 // identity stable across platforms, while `mod.rs`'s BPF sampler code is
 // Linux-only.
 //
-// Two groups (principle 18): every counter lives in one `counters` map read
-// in one sweep, as `blockio` reads ops and bytes from one map; the
-// throttle histogram is its own family.
+// Three groups (principle 18): every machine-wide counter lives in one
+// `counters` map read in one sweep, as `blockio` reads ops and bytes from one
+// map; the throttle histogram is its own family, and the per-cgroup counters
+// are a slotted group of their own.
 pub static COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
     crate::agent::samplers::bpf_sampler_name("memory_writeback"),
     "memory_writeback_counters",
@@ -32,6 +34,17 @@ pub static THROTTLE_LATENCIES_ACQ: AcquisitionGroup = AcquisitionGroup::new(
 
 #[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
 static THROTTLE_LATENCIES_ACQ_REG: &'static AcquisitionGroup = &THROTTLE_LATENCIES_ACQ;
+
+// The per-cgroup throttle counters (`CgroupCounters`), present only with
+// `cgroup_attribution`: one family, one slotted group, as `memory_pagecache`'s
+// `memory_pagecache_cgroup`.
+pub static CGROUP_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("memory_writeback"),
+    "memory_writeback_cgroup",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static CGROUP_ACQ_REG: &'static AcquisitionGroup = &CGROUP_ACQ;
 
 /*
  * bpf prog stats
@@ -50,6 +63,25 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
     metadata = { unit = "nanoseconds", sampler = "memory_writeback"}
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
+
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("memory_writeback"),
+    "memory_writeback_bpf_programs",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "memory_writeback", acq_group = "memory_writeback_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);
 
 /*
  * throttling: balance_dirty_pages
@@ -150,3 +182,21 @@ pub static WRITEBACK_RUNS_FORKER_THREAD: LazyCounter = LazyCounter::new(Counter:
     metadata = { unit = "operations", reason = "foreign_flush", acq_group = "memory_writeback_counters" }
 )]
 pub static WRITEBACK_RUNS_FOREIGN_FLUSH: LazyCounter = LazyCounter::new(Counter::default);
+
+/*
+ * per-cgroup throttling, with `cgroup_attribution`
+ */
+
+#[metric(
+    name = "cgroup_writeback_throttle_events",
+    description = "The number of writeback throttle evaluations that made a writer sleep, by the cgroup of the throttled task; the per-cgroup writeback_throttle_events",
+    metadata = { unit = "operations", acq_group = "memory_writeback_cgroup" }
+)]
+pub static CGROUP_WRITEBACK_THROTTLE_EVENTS: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_writeback_throttled_time",
+    description = "Total time a cgroup's writers have spent asleep in the writeback throttle, in nanoseconds; the per-cgroup writeback_throttled_time. Divided by cgroup_writeback_throttle_events it is the cgroup's mean throttle sleep",
+    metadata = { unit = "nanoseconds", acq_group = "memory_writeback_cgroup" }
+)]
+pub static CGROUP_WRITEBACK_THROTTLED_TIME: CounterGroup = CounterGroup::new(MAX_CGROUPS);
