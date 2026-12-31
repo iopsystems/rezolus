@@ -5,6 +5,7 @@
 //! (feature `rez`), re-exported for `recording upgrade`, which converts the
 //! formats earlier releases wrote.
 
+pub mod clock;
 pub mod container;
 #[cfg(any(all(test, feature = "write"), feature = "test-support"))]
 pub mod fixtures;
