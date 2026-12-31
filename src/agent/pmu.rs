@@ -151,8 +151,11 @@ pub fn plan(
     let mut plan = Vec::with_capacity(order.len());
 
     for &(sampler, kind, wants) in order {
-        if kind != PmuKind::Core {
-            // Not from the contended pool, so not ours to ration.
+        if kind != PmuKind::Core || wants == 0 {
+            // Not from the contended pool, so not ours to ration; or opens no
+            // core counter on this host (`cpu_dtlb` on a microarchitecture it
+            // has no events for), so there is nothing to charge and refusing
+            // it for want of counters would misstate why it does not run.
             plan.push(Grant {
                 sampler,
                 wants,
@@ -171,9 +174,8 @@ pub fn plan(
         // anything that could use a whole set. Per CPU rather than per machine
         // because the counters themselves are per CPU — the grain the hardware
         // actually has.
-        let wanted = wants > 0;
-        let on_reserved = wanted && !cpus.reserved.is_empty() && wants <= free_reserved;
-        let on_open = wanted && cpus.open > 0 && wants <= free_open;
+        let on_reserved = !cpus.reserved.is_empty() && wants <= free_reserved;
+        let on_open = cpus.open > 0 && wants <= free_open;
 
         if on_reserved {
             free_reserved -= wants;
@@ -250,10 +252,38 @@ pub fn core_demand(order: &[(&'static str, PmuKind, usize)]) -> usize {
         .sum()
 }
 
+/// The warning for the names in `pmu_priority` that are not PMU samplers, or
+/// `None` when every name is one.
+///
+/// [`resolve_order`] ignores such a name so a typo does not stop the agent;
+/// the agent logs this at startup so the typo does not go unnoticed either,
+/// since the sampler the operator meant to promote keeps its default rank.
+pub fn unknown_priority_warning(configured: &[String]) -> Option<String> {
+    let unknown: Vec<&str> = configured
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !DEFAULT_PRIORITY.iter().any(|(n, _, _)| n == name))
+        .collect();
+    if unknown.is_empty() {
+        return None;
+    }
+    let known: Vec<&str> = DEFAULT_PRIORITY.iter().map(|(n, _, _)| *n).collect();
+    Some(format!(
+        "pmu_priority: ignoring {}, not a PMU sampler; the PMU samplers are {}",
+        unknown
+            .iter()
+            .map(|n| format!("{n:?}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        known.join(", ")
+    ))
+}
+
 /// Resolve the claim order from config, falling back to [`DEFAULT_PRIORITY`].
 ///
 /// Names the config lists but that are not PMU samplers are ignored rather
-/// than rejected — a typo should not stop the agent from starting — and any
+/// than rejected — a typo should not stop the agent from starting, and
+/// [`unknown_priority_warning`] says so at startup — and any
 /// PMU sampler the config omits keeps its default rank, appended after the
 /// listed ones, so a partial override cannot silently drop a sampler
 /// altogether.
@@ -292,8 +322,26 @@ pub fn enabled_order(config: &crate::agent::config::Config) -> Vec<(&'static str
         .collect()
 }
 
+/// `order` with each sampler charged what it opens on this host, where that
+/// depends on the host: `cpu_dtlb` opens `dtlb_counters` events per CPU (see
+/// `samplers::cpu::dtlb_events::counters`), which [`DEFAULT_PRIORITY`]'s
+/// figure is only the most of.
+pub fn on_host(
+    order: Vec<(&'static str, PmuKind, usize)>,
+    dtlb_counters: usize,
+) -> Vec<(&'static str, PmuKind, usize)> {
+    order
+        .into_iter()
+        .map(|(name, kind, wants)| match name {
+            "cpu_dtlb" => (name, kind, dtlb_counters),
+            _ => (name, kind, wants),
+        })
+        .collect()
+}
+
 /// The agent's PMU decision for a config: the [`plan`] over
-/// [`enabled_order`], and that order's [`core_demand`].
+/// [`enabled_order`], charged for this host ([`on_host`]), and that order's
+/// [`core_demand`].
 ///
 /// The plan and the demand cover the same samplers.
 pub fn budget(
@@ -302,7 +350,21 @@ pub fn budget(
     reserved: usize,
     cpus: &CpuSplit,
 ) -> (Vec<Grant>, usize) {
-    let order = enabled_order(config);
+    use crate::agent::samplers::cpu::dtlb_events;
+    let dtlb_counters = dtlb_events::counters(dtlb_events::host_uarch().as_deref());
+    budget_on(config, dtlb_counters, available, reserved, cpus)
+}
+
+/// [`budget`] for a host where `cpu_dtlb` opens `dtlb_counters` events per
+/// CPU.
+pub fn budget_on(
+    config: &crate::agent::config::Config,
+    dtlb_counters: usize,
+    available: usize,
+    reserved: usize,
+    cpus: &CpuSplit,
+) -> (Vec<Grant>, usize) {
+    let order = on_host(enabled_order(config), dtlb_counters);
     (plan(&order, available, reserved, cpus), core_demand(&order))
 }
 
@@ -727,6 +789,75 @@ mod tests {
         );
         assert!(decided.is_empty(), "no PMU sampler is enabled: {decided:?}");
         assert_eq!(demand, 0);
+    }
+
+    /// `cpu_dtlb` is charged what it opens on the host: one counter where the
+    /// processor has no separate store event (AMD Zen, ARM Neoverse), two
+    /// where it has one (Intel). With one counter free it fits only in the
+    /// first case.
+    #[test]
+    fn cpu_dtlb_is_charged_the_counters_it_opens() {
+        use crate::agent::samplers::cpu::dtlb_events::counters;
+        let config = config(
+            r#"
+            [defaults]
+            enabled = false
+
+            [samplers.cpu_dtlb]
+            enabled = true
+            "#,
+        );
+        let dtlb = |decided: &[Grant]| decided.iter().find(|g| g.sampler == "cpu_dtlb").cloned();
+
+        for uarch in ["zen4", "neoverse_v2"] {
+            let (decided, demand) =
+                budget_on(&config, counters(Some(uarch)), 1, 0, &CpuSplit::all(8));
+            let grant = dtlb(&decided).unwrap();
+            assert_eq!(grant.wants, 1, "{uarch}");
+            assert!(grant.granted, "{uarch}: one free counter covers one event");
+            assert_eq!(demand, 1, "{uarch}");
+        }
+
+        let (decided, demand) =
+            budget_on(&config, counters(Some("icelake")), 1, 0, &CpuSplit::all(8));
+        let grant = dtlb(&decided).unwrap();
+        assert_eq!(grant.wants, 2);
+        assert!(!grant.granted, "one free counter does not cover a pair");
+        assert_eq!(demand, 2);
+
+        // An unsupported microarchitecture opens nothing, so it is charged
+        // nothing and is not reported as starved.
+        let (decided, demand) = budget_on(
+            &config,
+            counters(Some("not_a_uarch")),
+            0,
+            0,
+            &CpuSplit::all(8),
+        );
+        let grant = dtlb(&decided).unwrap();
+        assert_eq!(grant.wants, 0);
+        assert!(grant.granted);
+        assert_eq!(demand, 0);
+    }
+
+    #[test]
+    fn an_unknown_priority_name_is_warned_about() {
+        let warning = unknown_priority_warning(&[
+            "cpu_l3".to_string(),
+            "cpu_dtbl".to_string(),
+            "cpu_perf".to_string(),
+        ])
+        .expect("an unknown name warns");
+        assert_eq!(
+            warning,
+            "pmu_priority: ignoring \"cpu_dtbl\", not a PMU sampler; the PMU samplers are \
+             cpu_perf, cpu_branch, cpu_dtlb, cpu_l3, cpu_frequency, cpu_power"
+        );
+        assert_eq!(
+            unknown_priority_warning(&["cpu_l3".to_string(), "cpu_perf".to_string()]),
+            None
+        );
+        assert_eq!(unknown_priority_warning(&[]), None);
     }
 
     /// The configured order applies among the enabled samplers.

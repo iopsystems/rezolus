@@ -183,9 +183,15 @@ pub fn run(config: PathBuf) {
     // pinned event that loses the race is not refused — it opens, never gets
     // scheduled, and reads nothing. Ranking here rather than inside the
     // samplers is also what makes one budget cover both ways they open events:
-    // `cpu_perf` goes through the BPF builder, the other four call
+    // `cpu_perf` goes through the BPF builder, the other five (`cpu_branch`,
+    // `cpu_dtlb`, `cpu_l3`, `cpu_frequency`, `cpu_power`) call
     // `perf_event::Builder` directly, and a refused sampler simply never runs
     // its `init`, so it cannot open anything either way.
+    if let Some(warning) =
+        crate::agent::pmu::unknown_priority_warning(config.general().pmu_priority())
+    {
+        warn!("{warning}");
+    }
     let available = crate::agent::pmu::probe_available();
     let reserved = config.general().reserved_pmu_counters();
     // Which CPUs give up counters. Unset means all of them, which is what the
@@ -334,13 +340,36 @@ fn log_sampler_health_summary() {
             // `unsupported` alongside a missing kernel capability: this one is
             // a resource decision the operator can change, and the numbers are
             // what let them decide.
-            (SamplerState::PmuLimited { cpus, of }, _) => {
-                degraded += 1;
+            (SamplerState::PmuLimited { cpus, of }, health) => {
+                if health == Some(SamplerHealth::Failed) {
+                    failed += 1;
+                } else {
+                    degraded += 1;
+                }
                 info!(
                     "sampler {}: running on {cpus} of {of} CPUs — PMU counters reserved \
                      on the rest",
                     s.name
                 );
+                // The programs are a separate reason, so they get their own
+                // line, as they would for a sampler running everywhere.
+                let probes: Vec<String> = s
+                    .programs
+                    .iter()
+                    .filter(|p| p.verdict == ProbeVerdict::Broken)
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            p.label.as_deref().unwrap_or(&p.name),
+                            p.error.as_deref().unwrap_or("not attached")
+                        )
+                    })
+                    .collect();
+                if health == Some(SamplerHealth::Failed) {
+                    error!("sampler {}: failed", s.name);
+                } else if !probes.is_empty() {
+                    warn!("sampler {}: degraded — {}", s.name, probes.join(", "));
+                }
             }
             (SamplerState::PmuStarved { wants, free }, _) => {
                 unsupported += 1;

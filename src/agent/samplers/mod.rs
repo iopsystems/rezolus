@@ -9,7 +9,7 @@ use std::sync::Arc;
 mod blocking;
 mod blockio;
 mod clock;
-mod cpu;
+pub(crate) mod cpu;
 #[cfg(target_os = "linux")]
 pub(crate) mod deferred;
 mod drivehealth;

@@ -243,8 +243,27 @@ pub fn set_disabled(name: &'static str) {
     );
 }
 
+/// PMU coverage limits by sampler, as `(cpus, of)`. Kept apart from the
+/// init-time records, like the runtime conditions, because the limit is
+/// decided before a sampler's `init` and the record that `init` writes (a BPF
+/// sampler's builder replaces it with its program detail) must not drop it.
+fn limits() -> &'static Mutex<BTreeMap<&'static str, (usize, usize)>> {
+    static LIMITS: OnceLock<Mutex<BTreeMap<&'static str, (usize, usize)>>> = OnceLock::new();
+    LIMITS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
 /// Record a sampler as running on only some CPUs, with the coverage.
+///
+/// Called before the sampler's `init`. The limit outlives the record written
+/// here: a sampler that then reports itself running, with or without program
+/// detail, still reads `pmu_limited` in [`snapshot`] (see [`apply_limit`]).
+/// One that reports itself disabled, unsupported or failed is not running, so
+/// it reads as what it reported.
 pub fn set_pmu_limited(name: &'static str, cpus: usize, of: usize) {
+    limits()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(name, (cpus, of));
     registry().lock().unwrap().insert(
         name,
         SamplerStatus {
@@ -420,11 +439,33 @@ pub(crate) fn runtime_condition(name: &str, condition: &str) -> Option<String> {
 /// each sampler's runtime conditions attached.
 pub fn snapshot() -> Vec<SamplerStatus> {
     let mut statuses: Vec<SamplerStatus> = registry().lock().unwrap().values().cloned().collect();
+    let limits = limits().lock().unwrap_or_else(|e| e.into_inner());
     let runtime = runtime().lock().unwrap_or_else(|e| e.into_inner());
     for status in &mut statuses {
+        if let Some(&(cpus, of)) = limits.get(status.name.as_str()) {
+            apply_limit(status, cpus, of);
+        }
         apply_runtime(status, &runtime);
     }
     statuses
+}
+
+/// Show a running sampler whose PMU grant covers only `cpus` of `of` CPUs as
+/// `pmu_limited`, with its program detail kept. Its health is at least
+/// `degraded`, since part of the machine goes unmeasured, and stays `failed`
+/// when the sampler said so. A sampler in any other state did not start, so
+/// the limit does not apply to it.
+fn apply_limit(status: &mut SamplerStatus, cpus: usize, of: usize) {
+    if !matches!(
+        status.state,
+        SamplerState::Active | SamplerState::PmuLimited { .. }
+    ) {
+        return;
+    }
+    status.state = SamplerState::PmuLimited { cpus, of };
+    if status.health != Some(SamplerHealth::Failed) {
+        status.health = Some(SamplerHealth::Degraded);
+    }
 }
 
 /// Attach the runtime conditions recorded for `status`'s sampler. A sampler
@@ -860,6 +901,80 @@ mod tests {
         set_pmu_limited(NAME, 2, 4);
         assert_eq!(status_of(NAME).health, Some(SamplerHealth::Degraded));
         clear_runtime_degraded(NAME, "stuck");
+    }
+
+    fn broken_program(name: &str) -> ProgramStatus {
+        ProgramStatus {
+            name: name.into(),
+            attached: false,
+            error: Some("permission denied".into()),
+            intent: Some(ProbeIntent::Required),
+            label: None,
+            expected: false,
+            verdict: ProbeVerdict::Broken,
+        }
+    }
+
+    /// The agent records the limit before `init`, and a BPF sampler's builder
+    /// then records its programs. The sampler still runs on only part of the
+    /// machine, so it must still read `pmu_limited`, with its numbers and its
+    /// programs.
+    #[test]
+    fn a_limited_sampler_that_records_its_programs_stays_limited() {
+        const NAME: &str = "test_limited_then_programs";
+        set_pmu_limited(NAME, 4, 8);
+        let ok = ProgramStatus {
+            verdict: ProbeVerdict::Ok,
+            attached: true,
+            error: None,
+            ..broken_program("cycles")
+        };
+        set_active_with_programs(NAME, SamplerHealth::Healthy, vec![ok.clone()]);
+        let s = status_of(NAME);
+        assert_eq!(s.state, SamplerState::PmuLimited { cpus: 4, of: 8 });
+        assert_eq!(s.health, Some(SamplerHealth::Degraded));
+        assert_eq!(s.programs, vec![ok.clone()]);
+
+        // A program that did not attach is shown beside the limit.
+        set_active_with_programs(
+            NAME,
+            SamplerHealth::Degraded,
+            vec![ok.clone(), broken_program("instructions")],
+        );
+        let s = status_of(NAME);
+        assert_eq!(s.state, SamplerState::PmuLimited { cpus: 4, of: 8 });
+        assert_eq!(s.health, Some(SamplerHealth::Degraded));
+        assert_eq!(s.programs.len(), 2);
+
+        // A failed health is not softened to degraded.
+        set_active_with_programs(NAME, SamplerHealth::Failed, vec![ok]);
+        let s = status_of(NAME);
+        assert_eq!(s.state, SamplerState::PmuLimited { cpus: 4, of: 8 });
+        assert_eq!(s.health, Some(SamplerHealth::Failed));
+
+        // As does a counter found unmeasured at read time.
+        set_active_with_programs(NAME, SamplerHealth::Healthy, Vec::new());
+        note_perf_unavailable(NAME, "counter not scheduled");
+        let s = status_of(NAME);
+        assert_eq!(s.state, SamplerState::PmuLimited { cpus: 4, of: 8 });
+        assert_eq!(s.health, Some(SamplerHealth::Degraded));
+        assert_eq!(s.programs[0].name, "pmu");
+    }
+
+    /// A limited sampler that did not start reads as what it reported.
+    #[test]
+    fn a_limited_sampler_that_did_not_start_is_not_limited() {
+        const NAME: &str = "test_limited_then_failed";
+        set_pmu_limited(NAME, 4, 8);
+        set_failed(NAME, "boom".into());
+        assert_eq!(
+            status_of(NAME).state,
+            SamplerState::Failed {
+                error: "boom".into()
+            }
+        );
+        set_disabled(NAME);
+        assert_eq!(status_of(NAME).state, SamplerState::Disabled);
     }
 
     #[test]

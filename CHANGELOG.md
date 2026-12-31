@@ -496,6 +496,23 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A sampler that runs on only part of the CPUs, for want of PMU counters on
+  the rest, reads `pmu-limited` when it has BPF programs.** With
+  `reserved_pmu_cpus` covering some CPUs and too few counters left there,
+  `cpu_perf` ran on the others but `/samplers`, `/status`, `rezolus status`
+  and the sampler health a recording keeps called it `active`, and
+  `rezolus status` exited 0 instead of 1: recording its programs replaced the
+  limited state. The state, its CPU counts and the program detail are now
+  reported together; `rezolus status` and the agent's startup log name a
+  program that did not attach beside the CPU counts, and count a limited
+  sampler whose health is `failed` as failed.
+- **`cpu_dtlb` is charged one PMU counter on AMD Zen and ARM Neoverse/Graviton,
+  where it opens one.** It was planned with two everywhere, so with one
+  counter free it was reported `pmu-starved` although it would have fit, and
+  the logged core demand was one too high. On a microarchitecture it has no
+  events for, it is charged none.
+- **An unknown name in `[general] pmu_priority` is warned about at startup**,
+  naming the entry and the PMU samplers. It is still ignored, as before.
 - **A disabled PMU sampler no longer takes hardware counters, and is no longer
   listed as `pmu-starved` in `rezolus status`.** The agent shared out the
   core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it

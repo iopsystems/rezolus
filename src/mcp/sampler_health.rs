@@ -342,6 +342,29 @@ mod tests {
         assert_eq!(health.disabled, vec!["network_traffic"]);
     }
 
+    /// A PMU-limited sampler with a program that did not attach, as the
+    /// agent reports one (its state and numbers kept beside its programs), is
+    /// listed with both reasons; a failed health is named.
+    #[test]
+    fn a_limited_sampler_is_listed_with_its_programs() {
+        let health = parse(
+            &BTreeMap::new(),
+            r#"[{"name":"cpu_perf","state":"pmu_limited","cpus":4,"of":8,"health":"degraded",
+                 "programs":[{"name":"cgroup_switch","attached":false,"error":"permission denied",
+                              "label":"cgroup switch","expected":true,"verdict":"broken"}]},
+                {"name":"cpu_perf2","state":"pmu_limited","cpus":4,"of":8,"health":"failed"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            health.notable,
+            vec![
+                "cpu_perf: pmu_limited (degraded): running on 4 of 8 CPUs; \
+                 cgroup switch broken: permission denied",
+                "cpu_perf2: pmu_limited (failed): running on 4 of 8 CPUs",
+            ]
+        );
+    }
+
     #[test]
     fn a_runtime_condition_and_an_unknown_state_are_listed() {
         let health = parse(
