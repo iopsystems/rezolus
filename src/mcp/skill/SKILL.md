@@ -33,6 +33,17 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    selection shows none; describe each recording with a selector.
    `describe_metrics` puts a `Sampler health` line under each metric of such
    a sampler.
+   A Clock section, when present, says a recording's row timestamps and
+   its host's wall clock disagree by the offset it gives (wall clock minus
+   row timestamp): the clock was stepped, the host was suspended, or, on
+   macOS, the two clocks drifted apart. `clock_sync` reads synchronized
+   after a step and cannot show it. Before lining that recording up with
+   another host's by time, correct it as the section says for the cause.
+   For a Prometheus scrape the recorder stamps the rows, so the offset is
+   the recorder host's. An archive listed for selection shows no Clock
+   section; describe each recording with a selector. Otherwise, no section
+   means none of the offsets it read reached 100 ms, or the recording has
+   none (one upgraded from parquet or a v2 `.rez`).
 2. **`describe_metrics`** before any query. Metric names, types and labels
    come from the recording, not from memory. A counter is queried with
    `irate(name[1m])` (the per-step rate; `rate(name[5m])` is the average
@@ -75,9 +86,32 @@ Rules that hold on every recording:
   `intervals`) list aligned with `values`. In a series returned as
   `buckets` it is each bucket's `unc_lo` and `unc_hi`: the median of the
   bucket's points' band lows and the median of their highs, not the widest
-  band in the bucket. A difference inside the band is not a difference. A recording with no acquisition windows (for example a
-  parquet file upgraded to a `.dendro`) has no band, which says nothing about its
-  precision.
+  band in the bucket. A difference inside the band is not a difference. A
+  recording with no acquisition windows has no band, which says nothing
+  about its precision. A parquet file upgraded to a `.dendro` has a band
+  when it has a `duration` column (the window is `[timestamp, timestamp +
+  duration]`), and none otherwise. In one upgraded from a combined 5.x
+  parquet file (5.x `parquet combine`, or 5.x `record` with several
+  endpoints and parquet output) the band is not a bound: 5.x rounded every
+  row's timestamp in such a file to the interval, and kept one input's
+  `duration` for every host, so rates there are off by the difference
+  between the real and the stored spacing (up to 8.8% seen). A `.rez` that
+  5.x `record` wrote was not rounded; one that 5.x `recording combine` made
+  from combined parquet files was.
+- A per-CPU query must group by every label that tells hosts apart, or it
+  adds the same CPU id of different machines: `sum by (id, host)
+  (irate(cpu_usage[1m])) / 1e9`, or `sum by (id, node) (...)`. This holds in
+  a single recording too. `recording upgrade` gives each input of a combined
+  parquet file its own recording, with `node` as a recording label, but one
+  recording still holds several hosts, with `node` as a series label, when
+  it is an arm of an A/B tarball that was itself a combined file, when it
+  comes from a `.rez` that 5.x `recording combine` made from combined parquet
+  files, or when it was converted by a 6.0 pre-release older than
+  6.0.0-alpha.108, which added that split. A per-CPU rate over one interval
+  can read a tick or a few above 1.0 (ticks are sometimes counted an interval
+  or more late, and an earlier interval, usually the one before, reads low by
+  as much); average over more intervals, and do not report it as more than one
+  core of work.
 - Correlation does not establish causation. Report it as co-movement.
 - On a multi-recording archive of one run, the tools read every recording
   together unless a `recording` selector (e.g. `{"alias": "redis"}`) names

@@ -5,6 +5,7 @@ pub mod display_json;
 pub mod display_wire;
 pub mod errata;
 pub mod events;
+pub mod fidelity;
 pub mod identity;
 pub mod keys;
 pub mod metric_catalog;

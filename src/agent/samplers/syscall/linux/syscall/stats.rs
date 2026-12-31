@@ -871,4 +871,31 @@ mod op_class_tests {
             );
         }
     }
+
+    /// The `op` values the telemetry page lists in its syscall section are
+    /// the op classes, in index order with `other` moved to the end.
+    #[test]
+    fn telemetry_page_lists_every_op_class() {
+        let page = include_str!("../../../../../../site/docs/telemetry.html");
+        let section = page
+            .split_once(r#"id="syscall""#)
+            .expect("the page has a syscall section")
+            .1;
+        let section = section
+            .split_once("</section>")
+            .expect("the syscall section ends")
+            .0;
+        let list = section
+            .split_once("(<code>op</code> values):")
+            .expect("the syscall section lists the op values")
+            .1;
+        let listed: Vec<&str> = list
+            .split("</code>")
+            .filter_map(|chunk| chunk.rsplit_once('>').map(|(_, op)| op))
+            .filter(|op| !op.trim().is_empty())
+            .collect();
+        let mut expect: Vec<&str> = OPS[1..].to_vec();
+        expect.push(OPS[0]);
+        assert_eq!(listed, expect);
+    }
 }
