@@ -918,13 +918,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   from where they stopped, so they do not go backwards. A CPU that is
   offline when the agent starts is still left out. On AMD, `cpu_l3` opens a
   domain whose first CPU is offline at startup on the domain's next online
-  CPU, where it left the domain out before. `cpu_power`'s core-scope
-  counters (`cpu_core_energy`, `core_cN_residency`, `core_cstate_residency`)
-  still stop when every thread of a core goes offline, which is any
-  offlined CPU on a host with SMT off, and its package-scope counters
-  (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
-  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) when a
-  whole package (a die, on multi-die Intel parts) goes offline.
+  CPU, where it left the domain out before.
+- **`cpu_power` counts again after every CPU of a core or package went
+  offline and came back.** After a whole core went offline (any one CPU, on
+  a host with SMT off), its core-scope counters (`cpu_core_energy`,
+  `core_cN_residency`, `core_cstate_residency`) read 0 W or zero residency,
+  under fresh sample windows, until the agent restarted. The package-scope
+  counters (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
+  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) did the
+  same after a whole package (or a die, where the kernel counts per die)
+  went offline. This affects every release with `cpu_power`: 5.21.0 through
+  5.33.2 and the 6.0 prereleases. The agent now writes nothing for such a
+  counter and reopens it, at most once a second, once the kernel lists a
+  reader CPU for its core, die or package again; it continues from where it
+  stopped and keeps its index. While the core or package is offline its
+  series stays flat. A core or package that is offline when the agent starts
+  is still not counted.
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a
