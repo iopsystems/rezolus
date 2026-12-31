@@ -97,7 +97,7 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // 16: Durability: calls that block until data reaches the
         // device. Split from filesystem (9) and memory (10) so their
         // latency, which is a device round trip, is not diluted by
-        // metadata calls that complete from cache.
+        // path lookups that complete from cache.
         "fsync" | "fdatasync" | "sync" | "syncfs" | "msync" => 16,
 
         // 17: Transfer: calls that move or duplicate data without a read
