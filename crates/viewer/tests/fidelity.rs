@@ -866,7 +866,7 @@ fn an_absent_name_beside_a_measured_one_does_not_decide() {
     assert_eq!((gone.kind, gone.measured), ("absent", false));
     // The measured one degraded (one sample in view): degraded.
     let f = fid(&r, "here or gone", 0.0, 0.5, 0.1, None);
-    assert_eq!(reasons(&f), vec!["few_samples"], "{f:?}");
+    assert_eq!(reasons(&f), vec!["coarse", "few_samples"], "{f:?}");
     assert_eq!(f.absent, vec!["gone".to_string()]);
     // Alone, nothing is measured: unknown.
     let f = fid(&r, "gone", 0.0, 600.0, 1.0, None);
