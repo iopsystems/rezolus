@@ -1,8 +1,9 @@
 // The expanded chart's Fidelity panel (features/fidelity_panel.js): closed,
 // it sends nothing; open, it sends one request with the parameters of the
 // chart's own query (data.js chartQueryParams, checked against what
-// processDashboardData sends), and one more for each range or step change.
-// And the words it uses for each reason.
+// processDashboardData sends), and one more for each change of them; the
+// zoom of the expanded chart (zoomedParams; driven through SingleChartView
+// in fidelity_single_chart.test.mjs). And the words it uses for each reason.
 import { test } from 'node:test';
 import assert from 'node:assert';
 import {
@@ -10,7 +11,8 @@ import {
 } from '../src/viewer/assets/lib/data.js';
 import { ViewerApi } from '../src/viewer/assets/lib/viewer_api.js';
 import {
-    FidelityPanel, FidelityRequests, fidelityText, reasonText, unknownText, formatSpan,
+    FidelityPanel, FidelityRequests, fidelityText, reasonText, unknownText, formatSpan, formatInstant,
+    zoomedParams,
 } from '../src/viewer/assets/lib/features/fidelity_panel.js';
 import { parseViewState, applyViewState } from '../src/viewer/assets/lib/ui/url_state.js';
 
@@ -26,10 +28,10 @@ const linePlot = () => ({
 
 // A data API whose range query, display query and fidelity request are
 // recorded instead of sent.
-const recorder = () => {
+const recorder = (metadata = meta) => {
     const calls = { range: [], display: [], fidelity: [] };
     const api = createDataApi({
-        getMetadata: async () => ({ status: 'success', data: meta }),
+        getMetadata: async () => ({ status: 'success', data: metadata }),
         queryRange: async (query, start, end, step, captureId, signal, rateMode, scope) => {
             calls.range.push({ query, start, end, step, rateMode, scope });
             return { status: 'success', data: { resultType: 'matrix', result: [] } };
@@ -85,6 +87,41 @@ test('a chart drawn by a display query is measured with its budget', async () =>
         ViewerApi.queryRangeDisplay = original;
         reset();
     }
+});
+
+test('a per-entity rate heatmap is measured at the step it was fetched with', async () => {
+    reset();
+    setDisplayMode(true);
+    // Long enough for the display bucket to be coarser than the native step.
+    const long = { minTime: 1000, maxTime: 101000, interval: 1 };
+    const { api, calls } = recorder(long);
+    try {
+        const plot = {
+            promql_query: 'sum by (id) (irate(cpu_usage[5m]))',
+            opts: { id: 'c2', type: 'line', title: 'CPU per core' },
+        };
+        await api.processDashboardData(section([plot]), null, '/cpu');
+        assert.strictEqual(calls.range.length, 1);
+        const sent = calls.range[0];
+        assert.ok(sent.step > 1, `${sent.step}`);
+        const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), long);
+        assert.deepStrictEqual(params, { ...sent, points: null });
+    } finally {
+        reset();
+    }
+});
+
+test('a zoom narrows the range and keeps the drawn one', () => {
+    const params = { query: 'x', start: 100, end: 700, step: 1, points: 200, rateMode: 'grid', scope: null };
+    assert.strictEqual(zoomedParams(params, null), params);
+    assert.strictEqual(zoomedParams(params, { start: 0, end: 100 }), params);
+    assert.deepStrictEqual(zoomedParams(params, { startValue: 200_000, endValue: 300_000 }),
+        { ...params, start: 200, end: 300, drawnStart: 100, drawnEnd: 700 });
+    assert.deepStrictEqual(zoomedParams(params, { start: 50, end: 100 }),
+        { ...params, start: 400, end: 700, drawnStart: 100, drawnEnd: 700 });
+    // Clipped to the drawn range.
+    assert.deepStrictEqual(zoomedParams(params, { startValue: 0, endValue: 200_000 }),
+        { ...params, start: 100, end: 200, drawnStart: 100, drawnEnd: 700 });
 });
 
 test('a query the view ran itself is measured as a plain range query', () => {
@@ -174,13 +211,36 @@ test('the panel shows what it was answered, and a failed request', async () => {
 test('each degraded reason in words', () => {
     assert.strictEqual(
         reasonText({ reason: 'coarse', selector: 'drive_temp', median_interval: 60, plotted_step: 1.8 }),
-        'Read every 1m, drawn every 1.8s: most points of drive_temp fall between two samples.',
+        'Read every 1m, drawn every 1.8s: about one point in 33 is at a sample of drive_temp, '
+            + 'and the others fall between two.',
     );
     assert.strictEqual(
-        reasonText({ reason: 'few_samples', selector: 'x', samples: 0 }),
-        'No sample of x in view: what is drawn comes from samples outside it.',
+        reasonText({ reason: 'coarse', selector: 'x', median_interval: 2, plotted_step: 1 }),
+        'Read every 2s, drawn every 1s: about one point in 2 is at a sample of x, and the others fall between two.',
     );
-    assert.strictEqual(reasonText({ reason: 'few_samples', selector: 'x', samples: 1 }), 'Only one sample of x in view.');
+    assert.strictEqual(
+        reasonText({ reason: 'few_samples', selector: 'x', kind: 'gauge', samples: 0 }),
+        'No sample of x in view: anything drawn comes from samples outside it.',
+    );
+    assert.strictEqual(reasonText({ reason: 'few_samples', selector: 'x', kind: 'gauge', samples: 1 }), 'Only one sample of x in view.');
+    // A counter's or histogram's count is of its read's points, not its
+    // rows: no number.
+    for (const kind of ['counter', 'histogram']) {
+        for (const samples of [0, 1]) {
+            assert.strictEqual(
+                reasonText({ reason: 'few_samples', selector: 'x', kind, samples }),
+                'Too few samples of x in view to draw a line.',
+            );
+        }
+    }
+    assert.strictEqual(
+        reasonText({ reason: 'missing_before', selector: 'ttft', first: 1700000182 }),
+        `No sample of ttft before ${formatInstant(1700000182)}.`,
+    );
+    assert.strictEqual(
+        reasonText({ reason: 'missing_after', selector: 'ttft', last: 1700000030 }),
+        `No sample of ttft after ${formatInstant(1700000030)}.`,
+    );
     assert.strictEqual(
         reasonText({ reason: 'gaps', selector: 'cpu_usage', count: 1 }),
         'cpu_usage misses samples in 1 place the chart can show.',
@@ -191,17 +251,23 @@ test('each degraded reason in words', () => {
     );
     assert.strictEqual(
         reasonText({ reason: 'jitter', selector: 'x', jitter: 0.7, median_interval: 1 }),
-        'x is read at irregular times: intervals vary by up to 700ms around 1s.',
+        'x is read at irregular times: 95% of its intervals, gaps aside, are within 700ms of 1s.',
     );
 });
 
 test('an unknown verdict says why', () => {
     assert.strictEqual(unknownText({ selector: 'occ', kind: 'gauge_histogram', measured: false }),
         'occ is a gauge histogram, whose sample times cannot be read.');
-    assert.strictEqual(unknownText({ selector: 'a|b', kind: 'unknown', measured: false }),
-        'The recording holds no metric named a|b.');
+    assert.strictEqual(unknownText({ selector: 'a|b', kind: 'pattern', measured: false }),
+        'a|b is a pattern on the metric name, which cannot be resolved to the metrics it matches.');
+    assert.strictEqual(unknownText({ selector: 'gone', kind: 'absent', measured: false }),
+        'The recording holds no metric named gone.');
     assert.strictEqual(unknownText({ selector: 'rare', kind: 'gauge', measured: true, samples: 0 }),
         'No sample of rare in or near the view to measure an interval from.');
+    for (const kind of ['counter', 'histogram']) {
+        assert.strictEqual(unknownText({ selector: 'rare', kind, measured: true, samples: 0 }),
+            'Too few samples of rare in or near the view to measure an interval.');
+    }
     const base = {
         step: 1, plotted_step: 1, statistic: 'point', evaluations_per_point: 1,
         evaluated_at: null, coarsest: null, samples_per_point: null, degraded: [],
@@ -235,6 +301,30 @@ test('a degraded answer reads as a headline, reasons, a summary and a row per se
     const ok = fidelityText({ ...f, verdict: 'faithful', degraded: [], evaluated_at: null });
     assert.strictEqual(ok.headline, 'This chart shows its samples faithfully.');
     assert.deepStrictEqual(ok.reasons, []);
+
+    // Degraded with an unknown selector and an absent name beside it: each
+    // says why.
+    const occ = { metric: 'occ', selector: 'occ', kind: 'gauge_histogram', measured: false, samples: 0, gaps: [] };
+    const gone = { metric: 'gone', selector: 'gone', kind: 'absent', measured: false, samples: 0, gaps: [] };
+    const mixed = fidelityText({
+        ...f, metrics: [...f.metrics, occ, gone], unknown: ['occ'], absent: ['gone'],
+    });
+    assert.deepStrictEqual(mixed.reasons, [
+        'slow_g misses samples in 1 place the chart can show.',
+        'occ is a gauge histogram, whose sample times cannot be read.',
+        'The recording holds no metric named gone, so it draws nothing; the other selectors are judged.',
+    ]);
+    // A late start and an early stop are listed with the gaps.
+    const late = fidelityText({
+        ...f,
+        metrics: [{
+            ...f.metrics[0], gaps: [],
+            missing_before: { start: 1000, end: 1182, interval: 182 },
+            missing_after: { start: 1300, end: 1323, interval: 23 },
+        }],
+    });
+    assert.match(late.rows[0].gaps[0], /\(none before\)$/);
+    assert.match(late.rows[0].gaps[1], /\(none after\)$/);
 });
 
 test('durations are written as the viewer writes them', () => {
