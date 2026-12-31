@@ -619,6 +619,14 @@ fn fewer_than_two_samples_is_never_faithful() {
         (1, None)
     );
     assert_eq!(reasons(&f), vec!["few_samples"]);
+    assert_eq!(
+        f.degraded,
+        vec![Degraded::FewSamples {
+            selector: "g30".into(),
+            kind: "gauge",
+            samples: 1,
+        }]
+    );
     // Its counter: no sample before the only row, so none in view and no
     // interval. Unknown.
     let f = fid(&r, "irate(g30_total[5m])", 0.0, 30.0, 1.0, None);
@@ -632,6 +640,14 @@ fn fewer_than_two_samples_is_never_faithful() {
         (1, None)
     );
     assert_eq!(reasons(&f), vec!["few_samples"]);
+    assert_eq!(
+        f.degraded,
+        vec![Degraded::FewSamples {
+            selector: "c100_total".into(),
+            kind: "counter",
+            samples: 1,
+        }]
+    );
     // A histogram read twice (100 s): the first two rows give no point.
     let r = hist(dir.path(), "h100", &every(60 * SEC, 100));
     let f = fid(&r, "histogram_quantile(0.5, h100)", 0.0, 100.0, 1.0, None);
@@ -649,6 +665,14 @@ fn fewer_than_two_samples_is_never_faithful() {
         (1, None)
     );
     assert_eq!(reasons(&f), vec!["few_samples"]);
+    assert_eq!(
+        f.degraded,
+        vec![Degraded::FewSamples {
+            selector: "h150".into(),
+            kind: "histogram",
+            samples: 1,
+        }]
+    );
 }
 
 #[test]

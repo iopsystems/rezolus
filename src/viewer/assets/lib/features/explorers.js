@@ -1,4 +1,4 @@
-import { ChartsState } from '../charts/chart.js';
+import { ChartsState, specTimeAxis } from '../charts/chart.js';
 import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
@@ -8,7 +8,7 @@ import {
     FidelityPanel, FidelityRequests, zoomedParams, ZOOM_SETTLE_MS,
 } from './fidelity_panel.js';
 import { runCgroupVariants } from './cgroup_selection.js';
-import { isHistogramPlot, buildHistogramHeatmapSpec } from '../charts/metric_types.js';
+import { isHistogramPlot, buildHistogramHeatmapSpec, resolvedStyle } from '../charts/metric_types.js';
 import { collectGroupPlots } from './group_utils.js';
 import { readViewState, writeViewState } from '../ui/url_state.js';
 import { scopeText, parseScopeText } from './scope_text.js';
@@ -482,12 +482,11 @@ export const SingleChartView = {
         // The parameters of the query that drew the chart: the heatmap's
         // while it is shown, else the section's fetch (as
         // processDashboardData built it: a histogram chart's quantile
-        // query) until the view runs its own; over the part the zoom shows.
-        // undefined until the metadata is in, null when there is no query
-        // to measure.
-        const fidelityParams = () => {
+        // query) until the view runs its own. undefined until the metadata
+        // is in, null when there is no query to measure.
+        const drawnParams = () => {
             if (!st.meta) return undefined;
-            if (st.heatmapMode && st.heatmapParams) return zoomedParams(st.heatmapParams, st.zoom);
+            if (st.heatmapMode && st.heatmapParams) return st.heatmapParams;
             if (!st.ranQuery) return null;
             let params;
             if (st.drawnBy === 'section') {
@@ -501,7 +500,7 @@ export const SingleChartView = {
                 const queries = effectiveQueries(st.ranQuery);
                 params = queries && rangeQueryParams(queries[0].query, st.meta, st.drawnBy, st.ranScope ?? null);
             }
-            return params ? zoomedParams(params, st.zoom) : null;
+            return params || null;
         };
 
         // Resolves to whether the query ran and its result was drawn.
@@ -653,6 +652,21 @@ export const SingleChartView = {
         if (st.heatmapMode && st.heatmapData) {
             chartSpec = buildHistogramHeatmapSpec(spec, st.heatmapData);
         }
+        // The chart's axis spans the range its data was queried over, not
+        // the data's own extent, so a stretch with no sample shows as blank
+        // at its place, where the panel names it. A per-entity heatmap's
+        // axis is of categories, which `time_range` does not pin: it spans
+        // the columns drawn, and the panel describes those.
+        const drawn = drawnParams();
+        let axis = null;
+        if (drawn && resolvedStyle(chartSpec) === 'heatmap') {
+            const times = specTimeAxis(chartSpec);
+            if (times && times.length >= 2) axis = [times[0], times[times.length - 1]];
+        } else if (drawn) {
+            chartSpec = { ...chartSpec, time_range: [drawn.start, drawn.end] };
+        }
+        // Over the part of the axis the settled zoom shows.
+        const fidelityParams = () => (drawn ? zoomedParams(drawn, st.zoom, axis) : drawn);
 
         return m('div.single-chart-view', [
             m('div.section-header-row', [

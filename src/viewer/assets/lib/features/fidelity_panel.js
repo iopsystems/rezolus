@@ -51,25 +51,36 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // `Cadence::samples`).
 const countsRows = (kind) => kind !== 'counter' && kind !== 'histogram';
 
-// The parameters of a chart's query (`params`) over the part of it a zoom
-// shows: `zoom` as ChartsState holds it (`startValue`/`endValue` in ms, or
-// `start`/`end` percentages of the drawn range). The range the data was
-// fetched over is kept as `drawnStart`/`drawnEnd`, since the chart is not
-// fetched again on a zoom and its points keep their bucket width. `params`
-// itself when there is no zoom, or it shows the whole range.
-export const zoomedParams = (params, zoom) => {
-    if (!params || !zoom) return params;
-    let start;
-    let end;
-    if (Number.isFinite(zoom.startValue) && Number.isFinite(zoom.endValue)) {
+// The parameters of a chart's query (`params`) over the part of it the
+// chart shows: `axis`, `[start, end]` in seconds, when the chart's axis
+// spans less than the queried range (a per-entity heatmap's columns; the
+// expanded chart pins every other axis to `params`' range), narrowed by
+// `zoom` as ChartsState holds it (`startValue`/`endValue` in ms, or
+// `start`/`end` percentages of the axis). The range the data was fetched
+// over is kept as `drawnStart`/`drawnEnd`, since the chart is not fetched
+// again on a zoom and its points keep their bucket width. `params` itself
+// when that is the whole range.
+export const zoomedParams = (params, zoom, axis = null) => {
+    if (!params) return params;
+    let from = params.start;
+    let to = params.end;
+    if (Array.isArray(axis) && Number.isFinite(axis[0]) && Number.isFinite(axis[1]) && axis[1] > axis[0]) {
+        from = Math.max(axis[0], params.start);
+        to = Math.min(axis[1], params.end);
+        if (!(to > from)) {
+            from = params.start;
+            to = params.end;
+        }
+    }
+    let start = from;
+    let end = to;
+    if (zoom && Number.isFinite(zoom.startValue) && Number.isFinite(zoom.endValue)) {
         start = zoom.startValue / 1000;
         end = zoom.endValue / 1000;
-    } else if (Number.isFinite(zoom.start) && Number.isFinite(zoom.end)) {
-        const span = params.end - params.start;
-        start = params.start + (zoom.start / 100) * span;
-        end = params.start + (zoom.end / 100) * span;
-    } else {
-        return params;
+    } else if (zoom && Number.isFinite(zoom.start) && Number.isFinite(zoom.end)) {
+        const span = to - from;
+        start = from + (zoom.start / 100) * span;
+        end = from + (zoom.end / 100) * span;
     }
     start = Math.max(start, params.start);
     end = Math.min(end, params.end);

@@ -315,3 +315,138 @@ test('an answer to an older request is dropped', async () => {
         assert.deepEqual(requests.data, { which: 'new' });
     }
 });
+
+// The spec the view hands its chart.
+const chartSpec = (v) => walk(v.draw().tree).find((n) => n.attrs?.chartsState && n.attrs?.spec)?.attrs.spec;
+
+test('after SHOW SAMPLES, a zoom sends one request for the zoomed window', async () => {
+    reset();
+    const v = mount('?fidelity=1');
+    await flush();
+    v.draw();
+    await flush();
+    await v.action('SHOW SAMPLES').attrs.onclick();
+    await flush();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 2);
+    assert.equal(asked[1].rateMode, 'raw');
+    // The rerun drew the chart afresh: a zoom of the new chart is watched.
+    v.state.singleChartsState.setZoom({ startValue: 10_000, endValue: 20_000 }, { source: 'local' });
+    await settle();
+    v.draw();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 3);
+    assert.deepEqual(
+        [asked[2].start, asked[2].end, asked[2].rateMode, asked[2].drawnStart, asked[2].drawnEnd],
+        [10, 20, 'raw', 0, 60],
+    );
+});
+
+test('after a heatmap switch, a zoom sends one request for the zoomed window', async () => {
+    reset();
+    const v = mount('?fidelity=1', histogram);
+    await flush();
+    v.draw();
+    await flush();
+    await v.action('SHOW HEATMAP').attrs.onclick();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 2);
+    v.state.singleChartsState.setZoom({ startValue: 15_000, endValue: 30_000 }, { source: 'local' });
+    await settle();
+    v.draw();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 3);
+    assert.equal(asked[2].query, 'histogram_heatmap(ttft)');
+    assert.deepEqual([asked[2].start, asked[2].end], [15, 30]);
+});
+
+test('a zoom before an Execute does not survive it', async () => {
+    reset();
+    const v = mount('?fidelity=1');
+    await flush();
+    v.draw();
+    await flush();
+    v.state.singleChartsState.setZoom({ startValue: 10_000, endValue: 20_000 }, { source: 'local' });
+    await settle();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 2);
+    // The rerun draws the whole range again: so is the request.
+    v.state.query = 'sum(irate(cpu_usage[1m]))';
+    await walk(v.draw().tree).find((n) => n.tag === 'button.execute-btn').attrs.onclick();
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 3);
+    assert.deepEqual([asked[2].start, asked[2].end, asked[2].drawnStart], [0, 60, null]);
+});
+
+test('unmounting clears a zoom still settling', async () => {
+    reset();
+    const v = mount('?fidelity=1');
+    await flush();
+    v.draw();
+    await flush();
+    const cleared = [];
+    const clear = globalThis.clearTimeout;
+    globalThis.clearTimeout = (id) => { cleared.push(id); return clear(id); };
+    try {
+        v.state.singleChartsState.setZoom({ startValue: 10_000, endValue: 20_000 }, { source: 'local' });
+        const timer = v.state.zoomTimer;
+        assert.ok(timer != null);
+        cleared.length = 0;
+        SingleChartView.onremove(v.vnode);
+        assert.ok(cleared.includes(timer), 'the settle timer is cleared');
+    } finally {
+        globalThis.clearTimeout = clear;
+    }
+    await settle();
+    assert.equal(v.state.zoom, null);
+    assert.equal(asked.length, 1);
+});
+
+test('the chart\'s axis spans the range its query was run over', async () => {
+    reset();
+    const v = mount('?fidelity=1');
+    await flush();
+    assert.deepEqual(chartSpec(v).time_range, [0, 60]);
+    // SHOW SAMPLES, and a query typed into the view.
+    await v.action('SHOW SAMPLES').attrs.onclick();
+    await flush();
+    assert.deepEqual(chartSpec(v).time_range, [0, 60]);
+    v.state.query = 'sum(irate(cpu_usage[1m]))';
+    await walk(v.draw().tree).find((n) => n.tag === 'button.execute-btn').attrs.onclick();
+    assert.deepEqual(chartSpec(v).time_range, [0, 60]);
+    // The heatmap of a histogram chart.
+    const h = mount('?fidelity=1', histogram);
+    await flush();
+    assert.deepEqual(chartSpec(h).time_range, [0, 60]);
+    await h.action('SHOW HEATMAP').attrs.onclick();
+    assert.equal(chartSpec(h).opts.style, 'histogram_heatmap');
+    assert.deepEqual(chartSpec(h).time_range, [0, 60]);
+});
+
+test('a per-entity heatmap, whose axis is of categories, is measured over its columns', async () => {
+    reset();
+    const v = mount('?fidelity=1', {
+        opts: { id: 'busy', title: 'Busy', type: 'line', style: 'heatmap' },
+        time_data: [10, 11, 12, 50],
+        data: [[0, 0, 1]],
+    });
+    await flush();
+    const spec = chartSpec(v);
+    assert.equal(spec.time_range, undefined);
+    v.draw();
+    await flush();
+    assert.equal(asked.length, 1);
+    assert.deepEqual([asked[0].start, asked[0].end, asked[0].drawnStart, asked[0].drawnEnd], [10, 50, 0, 60]);
+    // A zoom in percent is of the columns' span.
+    v.state.singleChartsState.setZoom({ start: 50, end: 100 }, { source: 'local' });
+    await settle();
+    v.draw();
+    await flush();
+    assert.deepEqual([asked[1].start, asked[1].end], [30, 50]);
+});
