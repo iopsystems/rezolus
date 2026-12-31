@@ -643,8 +643,11 @@ mod tests {
     /// x86.
     struct Fake {
         dir: tempfile::TempDir,
-        online: RefCell<std::collections::BTreeMap<usize, (i64, Option<i64>, i64)>>,
+        online: RefCell<std::collections::BTreeMap<usize, Topo>>,
     }
+
+    /// An online CPU's package, die and core id in [`Fake`].
+    type Topo = (i64, Option<i64>, i64);
 
     impl Fake {
         fn new() -> Self {
@@ -700,7 +703,7 @@ mod tests {
 
         fn relist(&self) {
             let online = self.online.borrow();
-            let list = |keep: &dyn Fn(&(i64, Option<i64>, i64)) -> bool| -> String {
+            let list = |keep: &dyn Fn(&Topo) -> bool| -> String {
                 online
                     .iter()
                     .filter(|(_, ids)| keep(ids))
