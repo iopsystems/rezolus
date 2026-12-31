@@ -63,19 +63,23 @@
 //! stamps no window. After the reads, outside every acquisition bracket, a
 //! closed counter is reopened: in the refresh that retired it, then at most
 //! once per `perf_group::RETRY_INTERVAL`, and at most
-//! `MAX_REOPENS_PER_REFRESH` counters per refresh. It is opened on the PMU's
-//! current cpumask entry that lies in its scope, recorded at startup as the
-//! topology ids of the CPU it was opened on: package, die and core for core
-//! scope; the die, or the package where the startup cpumask has one entry
-//! per package, for package scope. The event parsed at startup is kept, so a
-//! reopen reads no sysfs for it. The first read after a reopen is a baseline,
-//! so the time offline is not attributed, and the counter writes at the index
-//! it was given at startup.
+//! `MAX_REOPENS_PER_REFRESH` counters per refresh, the next refresh starting
+//! after the last counter tried. It is opened on the PMU's current cpumask
+//! entry that lies in its scope, recorded at startup as the topology ids of
+//! the CPU it was opened on: package, die and core for core scope; for
+//! package scope the die, or the package where the startup cpumask has one
+//! entry in it and another die of it is online (see `Scope::package`). The
+//! event parsed at startup is kept, so a reopen reads no sysfs for it. The
+//! first read after a reopen is a baseline, so the time offline is not
+//! attributed, and the counter writes at the index it was given at startup.
 //!
 //! While a scope is offline its series is flat. Windows are per metric, so
 //! when another member of the same metric (another package or core) is still
 //! read, the group's window advances over the flat series. A CPU whose scope
-//! was offline at startup is never opened. `energy-psys` follows the package
+//! was offline at startup is never opened. On a per-package PMU whose
+//! package had a die wholly offline at startup, the counter stays closed when
+//! its package returns with only that die online, until a CPU of its startup
+//! die is the reader again. `energy-psys` follows the package
 //! of the first startup cpumask entry, the one that holds CPU0.
 //!
 //! # Why perf only
@@ -437,17 +441,21 @@ impl PowerInner {
         }
 
         let now = Instant::now();
-        self.reopener.begin();
+        let mut readers: Vec<&mut Reader> = self
+            .groups
+            .iter_mut()
+            .flat_map(|g| g.readers.iter_mut())
+            .collect();
 
-        for reader in self.groups.iter_mut().flat_map(|g| g.readers.iter_mut()) {
+        self.reopener.pass(&mut readers, |reader, reopener| {
             let (pmu, event) = (reader.pmu, reader.event);
 
-            reader.counter.reopen(now, pmu, &mut self.reopener, |cpu| {
+            reader.counter.reopen(now, pmu, reopener, |cpu| {
                 open_on(event, cpu)
                     .map_err(|e| debug!("{NAME}: {pmu}: reopen on cpu{cpu}: {e}"))
                     .ok()
             });
-        }
+        });
     }
 }
 
@@ -578,8 +586,8 @@ impl Index {
     /// which says whether a package-scope PMU is divided by die.
     fn scope(self, cpu: usize, cpumask: &[usize], reopener: &mut Reopener) -> Scope {
         match self {
-            Index::Cpu => Scope::core(cpu, reopener.ids(cpu)),
-            Index::Ordinal | Index::Zero => Scope::package(cpu, cpumask, |c| reopener.ids(c)),
+            Index::Cpu => reopener.core_scope(cpu),
+            Index::Ordinal | Index::Zero => reopener.package_scope(cpu, cpumask),
         }
     }
 
@@ -767,7 +775,9 @@ fn parse_event(pmu: &str, event: &str) -> Option<Dynamic> {
     }
 }
 
-/// Open a parsed event on `cpu`, enabled. One `perf_event_open`.
+/// Open a parsed event on `cpu`, enabled. One `perf_event_open` and one
+/// `ioctl` (perf-event2 reads the event id); the caller's baseline read is a
+/// third system call.
 ///
 /// Enabled at open rather than by a later `enable()`: a CPU that went
 /// offline between the two would leave an event that is off and never

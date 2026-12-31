@@ -60,11 +60,15 @@
 //!
 //! A live counter costs one `read` per refresh (`read_full` returns the times
 //! in the same system call), and the reopen pass does no system call for it.
-//! A closed counter whose retry time has come costs, per pass, one read of its
-//! PMU's `cpumask` (shared by every counter of that PMU), a read of the
-//! topology ids of each cpumask entry not seen before, and, when a CPU of its
-//! scope is back, one `perf_event_open` and one `read`. At most
-//! [`MAX_REOPENS_PER_REFRESH`] counters are opened per pass.
+//! A pass runs only in a refresh in which a counter is closed. It reads the
+//! `cpumask` of each PMU with a due counter once, the topology ids of each
+//! cpumask entry not seen before (and kept), and groups the entries by scope,
+//! so each due counter's entry is a lookup. When a CPU of its scope is back,
+//! a counter is reopened. A reopen costs one `perf_event_open`, one `ioctl`
+//! (perf-event2 reads the event id) and one `read`. At most
+//! [`MAX_REOPENS_PER_REFRESH`] counters are opened, or fail to open, per pass,
+//! and a pass starts after the last counter the pass before tried to open, so
+//! counters that keep failing do not hold the budget against the others.
 
 use super::perf_group::{judge, Judgement, RETRY_INTERVAL};
 
@@ -98,7 +102,7 @@ pub trait Readable: Send {
 
 /// A CPU's topology ids, from its sysfs `topology` directory. `None` for a
 /// file that is absent or reads a negative value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ids {
     pub package: Option<i64>,
     pub die: Option<i64>,
@@ -137,17 +141,31 @@ impl Scope {
     }
 
     /// The scope of a package-scope PMU's counter opened on `cpu`, from the
-    /// PMU's `cpumask` at startup and the topology ids `ids` returns.
+    /// PMU's `cpumask` at startup, the topology ids `ids` returns, and
+    /// `one_die`, whether a CPU's online die CPUs are its online package CPUs
+    /// (`None` when that is unreadable).
     ///
     /// These PMUs are per die or per package, depending on the part and the
     /// kernel version. The cpumask says which: it names one CPU per scope, so
     /// a package holding more than one of its entries is divided by die.
     /// Taking the package there would reopen a die's counter on the other
     /// die's reader and write that die's energy at this one's index.
+    ///
+    /// A package holding one entry is counted per package, or per die with
+    /// every other die of the package offline. When the CPU's die holds every
+    /// online CPU of its package, the two cannot be told apart, so the scope
+    /// is the die: taking the package would, once the other die came back and
+    /// this one went, reopen this counter on the other die's reader. The cost
+    /// falls on a per-package PMU whose package returns with only another die
+    /// online: the counter stays closed (a flat series) until a CPU of its
+    /// startup die is the package's reader. When the die holds fewer CPUs
+    /// than the package, another die is online without an entry, so the PMU
+    /// is per package. When the lists are unreadable, the die is taken.
     pub fn package(
         cpu: usize,
         cpumask: &[usize],
         mut ids: impl FnMut(usize) -> Option<Ids>,
+        one_die: impl FnOnce(usize) -> Option<bool>,
     ) -> Self {
         let Some(me) = ids(cpu) else {
             return Scope::Cpu(cpu);
@@ -164,7 +182,10 @@ impl Scope {
             .collect();
 
         if mates.len() <= 1 {
-            return Scope::Package(package);
+            return match me.die {
+                Some(die) if one_die(cpu) != Some(false) => Scope::Die { package, die },
+                _ => Scope::Package(package),
+            };
         }
 
         // Divided by die. Only a die id that names this entry alone in the
@@ -175,18 +196,6 @@ impl Scope {
                 Scope::Die { package, die }
             }
             _ => Scope::Cpu(cpu),
-        }
-    }
-
-    /// Whether a CPU with topology ids `ids` lies in this scope.
-    fn holds(&self, ids: Ids) -> bool {
-        match *self {
-            Scope::Cpu(_) => false,
-            Scope::Package(package) => ids.package == Some(package),
-            Scope::Die { package, die } => ids.package == Some(package) && ids.die == Some(die),
-            Scope::Core { package, die, core } => {
-                ids.package == Some(package) && ids.die == die && ids.core == Some(core)
-            }
         }
     }
 }
@@ -217,19 +226,25 @@ impl Sysfs {
             .join(pmu)
             .join("cpumask");
 
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| crate::agent::pmu::parse_cpu_list(&raw))
-            .unwrap_or_default()
+        read_list(&path).unwrap_or_default()
+    }
+
+    fn topology(&self, cpu: usize) -> PathBuf {
+        self.root
+            .join(format!("devices/system/cpu/cpu{cpu}/topology"))
     }
 
     /// A CPU's topology ids. `None` when neither the package nor the core id
-    /// is readable: the CPU is offline (its `topology` directory is removed)
-    /// or the kernel publishes no topology.
+    /// is readable (the CPU is offline, its `topology` directory removed, or
+    /// the kernel publishes no topology), and when the CPU is going offline.
+    ///
+    /// x86's `remove_siblinginfo()` clears the CPU's sibling masks and then
+    /// sets its core id to 0 while the CPU is going down, before its
+    /// `topology` directory is removed. Ids read then would be cached as the
+    /// CPU's. An online CPU's `thread_siblings_list` names the CPU itself, so
+    /// the ids are taken only when that list, read after them, still does.
     pub fn ids(&self, cpu: usize) -> Option<Ids> {
-        let dir = self
-            .root
-            .join(format!("devices/system/cpu/cpu{cpu}/topology"));
+        let dir = self.topology(cpu);
 
         let read = |file: &str| -> Option<i64> {
             let raw = std::fs::read_to_string(dir.join(file)).ok()?;
@@ -243,11 +258,75 @@ impl Sysfs {
             return None;
         }
 
-        Some(Ids {
+        let ids = Ids {
             package,
             die: read("die_id"),
             core,
-        })
+        };
+
+        // Read after the ids. A list that does not name the CPU, or a
+        // directory gone since, is a CPU going or gone offline.
+        match read_list(&dir.join("thread_siblings_list")) {
+            Some(siblings) if siblings.contains(&cpu) => Some(ids),
+            Some(_) => None,
+            None if dir.is_dir() => Some(ids),
+            None => None,
+        }
+    }
+
+    /// Whether a CPU's `die_cpus_list` equals its `package_cpus_list`: on
+    /// x86 both name only online CPUs, so `true` says no other die of the
+    /// package has an online CPU. `None` when either is unreadable.
+    pub fn one_die(&self, cpu: usize) -> Option<bool> {
+        let dir = self.topology(cpu);
+        let die = read_list(&dir.join("die_cpus_list"))?;
+        let package = read_list(&dir.join("package_cpus_list"))?;
+        Some(die == package)
+    }
+}
+
+/// A CPU list file (`0-3,8`), parsed. `None` when absent or unparseable.
+fn read_list(path: &std::path::Path) -> Option<Vec<usize>> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    crate::agent::pmu::parse_cpu_list(&raw)
+}
+
+/// A CPU's topology ids from `cache`, else read and, when readable, kept.
+fn cached_ids(sysfs: &Sysfs, cache: &mut HashMap<usize, Ids>, cpu: usize) -> Option<Ids> {
+    if let Some(ids) = cache.get(&cpu) {
+        return Some(*ids);
+    }
+
+    let ids = sysfs.ids(cpu)?;
+    cache.insert(cpu, ids);
+    Some(ids)
+}
+
+/// A PMU's cpumask as read in one pass, with its first entry per scope.
+struct Mask {
+    pmu: String,
+    cpus: Vec<usize>,
+    package: HashMap<i64, usize>,
+    die: HashMap<(i64, i64), usize>,
+    core: HashMap<Ids, usize>,
+}
+
+impl Mask {
+    /// The entry in `scope`, or `None` while every CPU of it is offline.
+    fn find(&self, scope: &Scope) -> Option<usize> {
+        match *scope {
+            Scope::Cpu(cpu) => self.cpus.contains(&cpu).then_some(cpu),
+            Scope::Package(package) => self.package.get(&package).copied(),
+            Scope::Die { package, die } => self.die.get(&(package, die)).copied(),
+            Scope::Core { package, die, core } => self
+                .core
+                .get(&Ids {
+                    package: Some(package),
+                    die,
+                    core: Some(core),
+                })
+                .copied(),
+        }
     }
 }
 
@@ -256,8 +335,10 @@ impl Sysfs {
 pub struct Reopener {
     sysfs: Sysfs,
     ids: HashMap<usize, Ids>,
-    masks: Vec<(String, Vec<usize>)>,
+    masks: Vec<Mask>,
     budget: usize,
+    /// Where the next pass starts: after the last counter that used an open.
+    next: usize,
 }
 
 impl Reopener {
@@ -267,6 +348,7 @@ impl Reopener {
             ids: HashMap::new(),
             masks: Vec::new(),
             budget: MAX_REOPENS_PER_REFRESH,
+            next: 0,
         }
     }
 
@@ -277,47 +359,98 @@ impl Reopener {
 
     /// A CPU's topology ids, read the first time they are readable and kept.
     pub fn ids(&mut self, cpu: usize) -> Option<Ids> {
-        if let Some(ids) = self.ids.get(&cpu) {
-            return Some(*ids);
-        }
+        cached_ids(&self.sysfs, &mut self.ids, cpu)
+    }
 
-        let ids = self.sysfs.ids(cpu)?;
-        self.ids.insert(cpu, ids);
-        Some(ids)
+    /// A core-scope PMU's counter scope; see [`Scope::core`].
+    pub fn core_scope(&mut self, cpu: usize) -> Scope {
+        Scope::core(cpu, self.ids(cpu))
+    }
+
+    /// A package-scope PMU's counter scope; see [`Scope::package`].
+    pub fn package_scope(&mut self, cpu: usize, cpumask: &[usize]) -> Scope {
+        let (sysfs, cache) = (&self.sysfs, &mut self.ids);
+        Scope::package(
+            cpu,
+            cpumask,
+            |c| cached_ids(sysfs, cache, c),
+            |c| sysfs.one_die(c),
+        )
+    }
+
+    /// One reopen pass over `items`, calling `visit` on each, which calls
+    /// [`ScopedCounter::reopen`]. Cpumasks are read again and the open
+    /// budget is refilled. The pass starts after the last item that used an
+    /// open in the pass before, so items whose opens keep failing do not take
+    /// the whole budget of every pass from those behind them.
+    pub fn pass<T>(&mut self, items: &mut [T], mut visit: impl FnMut(&mut T, &mut Self)) {
+        self.begin();
+
+        let n = items.len();
+        let start = if self.next < n { self.next } else { 0 };
+
+        for k in 0..n {
+            if self.budget == 0 {
+                break;
+            }
+
+            let i = (start + k) % n;
+            let budget = self.budget;
+            visit(&mut items[i], self);
+
+            if self.budget < budget {
+                self.next = i + 1;
+            }
+        }
     }
 
     /// Start a reopen pass: cpumasks are read again, and the open budget is
     /// refilled.
-    pub fn begin(&mut self) {
+    fn begin(&mut self) {
         self.masks.clear();
         self.budget = MAX_REOPENS_PER_REFRESH;
     }
 
     /// The entry of `pmu`'s current cpumask to open a counter of `scope` on:
     /// the first that lies in the scope, or `None` while every CPU of the
-    /// scope is offline. The cpumask is read once per pass.
+    /// scope is offline. The cpumask is read, and its entries grouped by
+    /// scope, once per pass, so finding an entry is a lookup.
     fn target(&mut self, pmu: &str, scope: &Scope) -> Option<usize> {
-        let i = match self.masks.iter().position(|(p, _)| p == pmu) {
-            Some(i) => i,
-            None => {
-                self.masks.push((pmu.to_string(), self.sysfs.cpumask(pmu)));
-                self.masks.len() - 1
-            }
+        if let Some(mask) = self.masks.iter().find(|m| m.pmu == pmu) {
+            return mask.find(scope);
+        }
+
+        let cpus = self.sysfs.cpumask(pmu);
+        let mut mask = Mask {
+            pmu: pmu.to_string(),
+            cpus: Vec::new(),
+            package: HashMap::new(),
+            die: HashMap::new(),
+            core: HashMap::new(),
         };
 
-        if let Scope::Cpu(cpu) = *scope {
-            return self.masks[i].1.contains(&cpu).then_some(cpu);
-        }
+        for &cpu in &cpus {
+            let Some(ids) = self.ids(cpu) else {
+                continue;
+            };
 
-        for k in 0..self.masks[i].1.len() {
-            let cpu = self.masks[i].1[k];
+            if let Some(package) = ids.package {
+                mask.package.entry(package).or_insert(cpu);
 
-            if self.ids(cpu).is_some_and(|ids| scope.holds(ids)) {
-                return Some(cpu);
+                if let Some(die) = ids.die {
+                    mask.die.entry((package, die)).or_insert(cpu);
+                }
+
+                if ids.core.is_some() {
+                    mask.core.entry(ids).or_insert(cpu);
+                }
             }
         }
 
-        None
+        mask.cpus = cpus;
+        let found = mask.find(scope);
+        self.masks.push(mask);
+        found
     }
 }
 
@@ -505,15 +638,19 @@ mod tests {
         Err(io::Error::from(io::ErrorKind::UnexpectedEof))
     }
 
-    /// A sysfs tree in a temporary directory.
+    /// A sysfs tree in a temporary directory. The CPU lists of every online
+    /// CPU are rewritten as CPUs come and go, naming online CPUs only, as on
+    /// x86.
     struct Fake {
         dir: tempfile::TempDir,
+        online: RefCell<std::collections::BTreeMap<usize, (i64, Option<i64>, i64)>>,
     }
 
     impl Fake {
         fn new() -> Self {
             Self {
                 dir: tempfile::tempdir().unwrap(),
+                online: RefCell::default(),
             }
         }
 
@@ -527,7 +664,8 @@ mod tests {
             std::fs::write(dir.join("cpumask"), format!("{list}\n")).unwrap();
         }
 
-        /// Bring `cpu` online with these ids; a `None` die writes no file.
+        /// Bring `cpu` online with these ids; a `None` die writes no die
+        /// files, as on a kernel without a die level.
         fn online(&self, cpu: usize, package: i64, die: Option<i64>, core: i64) {
             let dir = self.cpu_dir(cpu);
             std::fs::create_dir_all(&dir).unwrap();
@@ -536,11 +674,52 @@ mod tests {
             if let Some(die) = die {
                 std::fs::write(dir.join("die_id"), format!("{die}\n")).unwrap();
             }
+            self.online.borrow_mut().insert(cpu, (package, die, core));
+            self.relist();
         }
 
         /// Take `cpu` offline: the kernel removes its topology directory.
         fn offline(&self, cpu: usize) {
             std::fs::remove_dir_all(self.cpu_dir(cpu)).unwrap();
+            self.online.borrow_mut().remove(&cpu);
+            self.relist();
+        }
+
+        /// `cpu` in the middle of going offline: `remove_siblinginfo()` has
+        /// cleared its masks and set its core id to 0, and its topology
+        /// directory is still there.
+        fn going_down(&self, cpu: usize) {
+            self.online.borrow_mut().remove(&cpu);
+            self.relist();
+            let dir = self.cpu_dir(cpu);
+            std::fs::write(dir.join("core_id"), "0\n").unwrap();
+            for file in ["thread_siblings_list", "die_cpus_list", "package_cpus_list"] {
+                std::fs::write(dir.join(file), "\n").unwrap();
+            }
+        }
+
+        fn relist(&self) {
+            let online = self.online.borrow();
+            let list = |keep: &dyn Fn(&(i64, Option<i64>, i64)) -> bool| -> String {
+                online
+                    .iter()
+                    .filter(|(_, ids)| keep(ids))
+                    .map(|(cpu, _)| cpu.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+
+            for (&cpu, &(package, die, core)) in online.iter() {
+                let dir = self.cpu_dir(cpu);
+                let siblings = list(&|i| *i == (package, die, core));
+                let package_cpus = list(&|i| i.0 == package);
+                std::fs::write(dir.join("thread_siblings_list"), siblings).unwrap();
+                std::fs::write(dir.join("package_cpus_list"), package_cpus).unwrap();
+                if die.is_some() {
+                    let die_cpus = list(&|i| i.0 == package && i.1 == die);
+                    std::fs::write(dir.join("die_cpus_list"), die_cpus).unwrap();
+                }
+            }
         }
 
         fn cpu_dir(&self, cpu: usize) -> PathBuf {
@@ -811,7 +990,7 @@ mod tests {
         fake.mask(PMU, "0,4");
         let mut r = fake.reopener();
         let mask = r.cpumask(PMU);
-        let scope = Scope::package(4, &mask, |cpu| r.ids(cpu));
+        let scope = r.package_scope(4, &mask);
         assert_eq!(scope, Scope::Die { package: 0, die: 1 });
 
         let t = Instant::now();
@@ -850,7 +1029,7 @@ mod tests {
         fake.mask(PMU, "0,8");
         let mut r = fake.reopener();
         let mask = r.cpumask(PMU);
-        let scope = Scope::package(0, &mask, |cpu| r.ids(cpu));
+        let scope = r.package_scope(0, &mask);
         assert_eq!(scope, Scope::Package(0));
 
         let mut c = counter(0, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
@@ -872,8 +1051,9 @@ mod tests {
         fake.mask(PMU, "0,64");
         let mut r = fake.reopener();
         let mask = r.cpumask(PMU);
-        let scope = Scope::package(64, &mask, |cpu| r.ids(cpu));
-        assert_eq!(scope, Scope::Package(1));
+        let scope = r.package_scope(64, &mask);
+        // One die online in package 1 at startup: the die.
+        assert_eq!(scope, Scope::Die { package: 1, die: 0 });
 
         let t = Instant::now();
         let mut c = counter(1, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
@@ -896,7 +1076,7 @@ mod tests {
         let mut r = fake.reopener();
         let mask = r.cpumask(PMU);
         // Package 1 is ordinal 1 in the startup cpumask.
-        let scope = Scope::package(64, &mask, |cpu| r.ids(cpu));
+        let scope = r.package_scope(64, &mask);
         let mut c = counter(1, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
         retire(&mut c);
 
@@ -1000,7 +1180,7 @@ mod tests {
         fake.mask(PMU, "0,64");
         let mut r = fake.reopener();
         let mask = r.cpumask(PMU);
-        let scope = Scope::package(64, &mask, |cpu| r.ids(cpu));
+        let scope = r.package_scope(64, &mask);
         let t = Instant::now();
         let mut a = counter(1, scope, vec![s(1, 1, 1), s(1, 1, 1)]);
         let mut b = counter(1, scope, vec![s(1, 1, 1), s(1, 1, 1)]);
@@ -1024,14 +1204,14 @@ mod tests {
         let mut r = fake.reopener();
         assert_eq!(r.ids(3), None);
         assert_eq!(Scope::core(3, None), Scope::Cpu(3));
-        assert_eq!(Scope::package(3, &[3], |cpu| r.ids(cpu)), Scope::Cpu(3));
+        assert_eq!(r.package_scope(3, &[3]), Scope::Cpu(3));
 
         // A cpumask with two entries in one package but no die ids: not the
         // package, which holds the other die's reader.
         fake.online(0, 0, None, 0);
         fake.online(4, 0, None, 4);
         let mut r = fake.reopener();
-        assert_eq!(Scope::package(0, &[0, 4], |cpu| r.ids(cpu)), Scope::Cpu(0));
+        assert_eq!(r.package_scope(0, &[0, 4]), Scope::Cpu(0));
     }
 
     #[test]
@@ -1048,5 +1228,240 @@ mod tests {
         assert_eq!(sysfs.ids(2), Some(no_die(2)));
         assert_eq!(sysfs.ids(3), Some(no_die(3)));
         assert_eq!(sysfs.ids(4), None, "offline: no topology directory");
+    }
+
+    #[test]
+    fn a_die_alone_in_its_package_at_startup_is_its_scope() {
+        // Die 1 is wholly offline at startup, so a per-die PMU's cpumask has
+        // one entry in the package, as a per-package PMU's would.
+        let fake = Fake::new();
+        for cpu in 0..4 {
+            fake.online(cpu, 0, Some(0), cpu as i64);
+        }
+        fake.mask(PMU, "0");
+        let mut r = fake.reopener();
+        let mask = r.cpumask(PMU);
+        let scope = r.package_scope(0, &mask);
+        assert_eq!(scope, Scope::Die { package: 0, die: 0 });
+
+        let t = Instant::now();
+        let mut c = counter(0, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
+        retire(&mut c);
+
+        // Die 1 comes online and die 0 goes: the only reader is die 1's,
+        // whose energy must not be written at die 0's index.
+        for cpu in 4..8 {
+            fake.online(cpu, 0, Some(1), cpu as i64 % 4);
+        }
+        for cpu in 0..4 {
+            fake.offline(cpu);
+        }
+        fake.mask(PMU, "4");
+        assert_eq!(pass(&mut c, t, &mut r, vec![]), None);
+
+        // Die 0 back.
+        for cpu in 0..4 {
+            fake.online(cpu, 0, Some(0), cpu as i64);
+        }
+        fake.mask(PMU, "0,4");
+        let later = t + Duration::from_secs(1);
+        assert_eq!(pass(&mut c, later, &mut r, vec![s(0, 1, 1)]), Some(0));
+        assert_eq!(c.index(), 0);
+    }
+
+    #[test]
+    fn a_per_package_pmu_with_two_dies_online_reopens_on_the_other_die() {
+        let fake = Fake::new();
+        two_dies(&fake);
+        fake.mask(PMU, "0");
+        let mut r = fake.reopener();
+        let mask = r.cpumask(PMU);
+        let scope = r.package_scope(0, &mask);
+        assert_eq!(scope, Scope::Package(0));
+
+        let mut c = counter(0, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
+        retire(&mut c);
+        for cpu in 0..4 {
+            fake.offline(cpu);
+        }
+        fake.mask(PMU, "5");
+        assert_eq!(
+            pass(&mut c, Instant::now(), &mut r, vec![s(0, 1, 1)]),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn unreadable_die_lists_take_the_die() {
+        let fake = Fake::new();
+        two_dies(&fake);
+        fake.mask(PMU, "0");
+        std::fs::remove_file(fake.cpu_dir(0).join("package_cpus_list")).unwrap();
+        let mut r = fake.reopener();
+        assert_eq!(r.package_scope(0, &[0]), Scope::Die { package: 0, die: 0 });
+
+        // Without a die id there is no die to take.
+        let fake = Fake::new();
+        fake.online(0, 0, None, 0);
+        fake.online(1, 0, None, 1);
+        let mut r = fake.reopener();
+        assert_eq!(r.package_scope(0, &[0]), Scope::Package(0));
+    }
+
+    #[test]
+    fn a_die_id_shared_by_two_entries_of_a_package_names_neither() {
+        let fake = Fake::new();
+        fake.online(0, 0, Some(0), 0);
+        fake.online(4, 0, Some(0), 4);
+        let mut r = fake.reopener();
+        assert_eq!(r.package_scope(0, &[0, 4]), Scope::Cpu(0));
+    }
+
+    #[test]
+    fn a_die_is_matched_with_its_package() {
+        // die_id numbered within a package (5.x): die 1 of package 1 is not
+        // die 1 of package 0.
+        let fake = Fake::new();
+        for cpu in 0..16 {
+            fake.online(
+                cpu,
+                cpu as i64 / 8,
+                Some(cpu as i64 / 4 % 2),
+                cpu as i64 % 4,
+            );
+        }
+        fake.mask(PMU, "0,4,8,12");
+        let mut r = fake.reopener();
+        let mask = r.cpumask(PMU);
+        let scope = r.package_scope(4, &mask);
+        assert_eq!(scope, Scope::Die { package: 0, die: 1 });
+
+        let mut c = counter(1, scope, vec![s(100, 10, 10), s(100, 10, 10)]);
+        retire(&mut c);
+        for cpu in 4..8 {
+            fake.offline(cpu);
+        }
+        fake.mask(PMU, "0,8,12");
+        assert_eq!(pass(&mut c, Instant::now(), &mut r, vec![]), None);
+    }
+
+    #[test]
+    fn a_core_is_matched_with_its_package_when_the_dies_agree() {
+        // Both packages number their die 0: only the package tells core 1 of
+        // package 1 from core 1 of package 0.
+        let fake = Fake::new();
+        fake.online(1, 0, Some(0), 1);
+        fake.online(33, 1, Some(0), 1);
+        let mut r = fake.reopener();
+        let mut c = counter(1, r.core_scope(1), vec![s(100, 10, 10), s(100, 10, 10)]);
+        retire(&mut c);
+        fake.offline(1);
+        fake.mask(PMU, "33");
+        assert_eq!(pass(&mut c, Instant::now(), &mut r, vec![]), None);
+    }
+
+    #[test]
+    fn topology_ids_are_kept_once_read() {
+        let fake = Fake::new();
+        fake.online(5, 0, Some(0), 5);
+        let mut r = fake.reopener();
+        let ids = r.ids(5);
+        assert!(ids.is_some());
+        // Ids read after this would be wrong; the kept ones are used.
+        fake.going_down(5);
+        assert_eq!(r.ids(5), ids);
+        fake.offline(5);
+        assert_eq!(r.ids(5), ids);
+    }
+
+    #[test]
+    fn a_cpu_going_offline_is_not_read_or_kept() {
+        let fake = Fake::new();
+        fake.online(0, 0, Some(0), 0);
+        fake.online(5, 0, Some(0), 5);
+        let mut r = fake.reopener();
+        let mut c = counter(0, r.core_scope(0), vec![s(100, 10, 10), s(100, 10, 10)]);
+        retire(&mut c);
+        fake.offline(0);
+
+        // CPU 5 is still the cpumask's entry for core 5 and reads core id 0
+        // while it goes down: it is not core 0's reader.
+        fake.going_down(5);
+        fake.mask(PMU, "5");
+        let t = Instant::now();
+        assert_eq!(pass(&mut c, t, &mut r, vec![]), None);
+        assert_eq!(r.ids(5), None);
+
+        // Not kept: once back, its real ids are read.
+        fake.offline(5);
+        fake.online(5, 0, Some(0), 5);
+        assert_eq!(
+            r.ids(5),
+            Some(Ids {
+                package: Some(0),
+                die: Some(0),
+                core: Some(5)
+            })
+        );
+    }
+
+    /// Reopen passes over `cs` at `now`, with `open` deciding each open.
+    fn run_pass(
+        r: &mut Reopener,
+        cs: &mut [ScopedCounter<Script>],
+        now: Instant,
+        open: &mut dyn FnMut(usize) -> bool,
+    ) {
+        let mut index = Vec::new();
+        r.pass(cs, |c, r| {
+            let i = c.index();
+            c.reopen(now, PMU, r, |_| {
+                index.push(i);
+                open(i).then(|| script(vec![s(0, 1, 1)]))
+            });
+        });
+    }
+
+    #[test]
+    fn a_failed_open_uses_the_budget() {
+        let fake = Fake::new();
+        fake.mask(PMU, "3");
+        let mut r = fake.reopener();
+        let n = MAX_REOPENS_PER_REFRESH + 8;
+        let mut cs: Vec<_> = (0..n)
+            .map(|i| counter(i, Scope::Cpu(3), vec![s(100, 10, 10), s(100, 10, 10)]))
+            .collect();
+        cs.iter_mut().for_each(retire);
+
+        let mut attempts = 0;
+        run_pass(&mut r, &mut cs, Instant::now(), &mut |_| {
+            attempts += 1;
+            false
+        });
+        assert_eq!(attempts, MAX_REOPENS_PER_REFRESH);
+    }
+
+    #[test]
+    fn counters_that_keep_failing_do_not_starve_the_rest() {
+        let fake = Fake::new();
+        fake.mask(PMU, "3");
+        let mut r = fake.reopener();
+        let failing = MAX_REOPENS_PER_REFRESH;
+        let mut cs: Vec<_> = (0..=failing)
+            .map(|i| counter(i, Scope::Cpu(3), vec![s(100, 10, 10), s(100, 10, 10)]))
+            .collect();
+        cs.iter_mut().for_each(retire);
+
+        // Refreshes a second apart: every failing counter is due every pass.
+        let t = Instant::now();
+        for k in 0..3 {
+            let now = t + Duration::from_secs(k);
+            run_pass(&mut r, &mut cs, now, &mut |i| i == failing);
+        }
+        assert!(
+            !cs[failing].is_closed(),
+            "the healthy counter never got a turn"
+        );
+        assert!(cs[..failing].iter().all(|c| c.is_closed()));
     }
 }
