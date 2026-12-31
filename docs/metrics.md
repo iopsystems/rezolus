@@ -12,10 +12,10 @@ hook that reads the task's cgroup, checks whether the cgroup is new, and adds
 to a per-cgroup counter. That path is a share of the sampler's cost: in most
 of these samplers it runs on every event the hook sees, and in
 `memory_writeback` only when a writer is made to sleep. The config option
-`cgroup_attribution` removes it. With `cgroup_attribution = false` in a sampler's section (or in
-`[defaults]`, which reaches every sampler that has the option), the path is
-folded out of the loaded program, the `cgroup_*` series are absent, and the
-host-level series are unchanged.
+`cgroup_attribution` removes it. With `cgroup_attribution = false` in a
+sampler's section (or in `[defaults]`, which reaches every sampler that has
+the option), the path is folded out of the loaded program, the `cgroup_*`
+series are absent, and the host-level series are unchanged.
 
 | Sampler | `cgroup_attribution` default | Series it controls |
 |---|---|---|

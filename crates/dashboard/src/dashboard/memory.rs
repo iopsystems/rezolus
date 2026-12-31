@@ -777,11 +777,11 @@ mod tests {
         );
         let j = json(&view);
         assert!(j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"));
+        // The whole query: time over events is already in nanoseconds, the
+        // base of `Unit::Time`, so any scaling would be wrong.
         assert!(j.contains(
-            "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
-             sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+            "\"promql_query\":\"sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+             sum by (name) (irate(cgroup_writeback_throttle_events[5m]))\""
         ));
-        // Time over events is already in nanoseconds, the base of `Unit::Time`.
-        assert!(!j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m])) /"));
     }
 }
