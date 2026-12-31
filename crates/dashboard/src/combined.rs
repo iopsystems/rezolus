@@ -633,82 +633,99 @@ const AGGREGATORS: &[&str] = &[
     "limit_ratio",
 ];
 
-/// `query` with `matchers` added to every series selector: a bare metric
-/// name gains `{k="v",...}`, and each `or` branch of a selector's braces
-/// (`x{a="b"}`, `{__name__="x"}`, `{a="1" or b="2"}`) gains each matcher.
-/// A branch that already has a matcher, written with [`Matcher`]'s quoting
-/// (`source="vllm"`; whitespace around the operator does not matter), does
-/// not gain it again. Any other matcher of the branch's own on a matcher's
-/// label (`host="h9"`, `host!=""`) is kept and the matcher added too; the
-/// archive reader refuses a selector that matches a label twice, so such a
-/// query errors rather than reading every recording.
-///
-/// The query is read by its tokens rather than parsed, so it works for the
-/// histogram functions PromQL does not have (`histogram_quantiles([0.5],
-/// x)`), and every character outside the inserted matchers is kept as
-/// written. Strings, `#` comments, `[...]` ranges and quantile lists, the
-/// label lists of `by`, `without`, `on`, `ignoring`, `group_left` and
-/// `group_right`, and an `offset` duration are skipped; an identifier
-/// followed by `(` is a function or an aggregation.
-pub fn restrict_query(query: &str, matchers: &[Matcher]) -> String {
-    if matchers.is_empty() {
-        return query.to_string();
+/// One series selector of a query as [`selector_spans`] finds it: byte
+/// ranges into the query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectorSpan {
+    /// The metric name before the braces, if the selector has one.
+    pub name: Option<std::ops::Range<usize>>,
+    /// The braces, `{` and `}` included, if the selector has them (an
+    /// unclosed `{` runs to the end of the query).
+    pub braces: Option<std::ops::Range<usize>>,
+}
+
+impl SelectorSpan {
+    /// The whole selector: from its name, or its `{`, to the end of its
+    /// braces or its name.
+    pub fn range(&self) -> std::ops::Range<usize> {
+        let start = self
+            .name
+            .as_ref()
+            .or(self.braces.as_ref())
+            .map_or(0, |r| r.start);
+        let end = self
+            .braces
+            .as_ref()
+            .or(self.name.as_ref())
+            .map_or(0, |r| r.end);
+        start..end
     }
+
+    /// The metric the selector reads by name: its name before the braces,
+    /// else a `__name__="m"` matcher of its braces (one `or` branch, the
+    /// `=` operator, a double-quoted value with no escape). `None` for a
+    /// selector naming its metric otherwise (`{__name__=~"a|b"}`).
+    pub fn metric<'q>(&self, query: &'q str) -> Option<&'q str> {
+        if let Some(name) = &self.name {
+            return Some(&query[name.clone()]);
+        }
+        let braces = self.braces.clone()?;
+        let inner = query[braces].strip_prefix('{')?;
+        let inner = inner.strip_suffix('}').unwrap_or(inner);
+        if !or_separators(inner).is_empty() {
+            return None;
+        }
+        let (spans, _) = matcher_spans(inner);
+        let m = spans
+            .iter()
+            .find(|m| m.label == "__name__" && m.op == "=")?;
+        let text = &inner[m.span.clone()];
+        let value = text[text.find('"')?..]
+            .strip_prefix('"')?
+            .strip_suffix('"')?;
+        (!value.contains('\\')).then_some(value)
+    }
+}
+
+/// Every series selector of `query`, in order: a bare metric name, a name
+/// with braces, or braces alone. The query is read by its tokens rather
+/// than parsed: strings, `#` comments, `[...]` ranges and quantile lists,
+/// the label lists of `by`, `without`, `on`, `ignoring`, `group_left` and
+/// `group_right`, and an `offset` duration are skipped; an identifier
+/// followed by `(` is a function or an aggregation, and the keywords
+/// (`bool`, `and`, `or`, ...) are not names.
+pub fn selector_spans(query: &str) -> Vec<SelectorSpan> {
     let bytes = query.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(query.len() + 32);
+    let mut out = Vec::new();
+    // A name followed by `{`, waiting for its braces.
+    let mut pending: Option<std::ops::Range<usize>> = None;
     let mut i = 0;
     while i < len {
         let c = bytes[i];
         match c {
-            b'"' | b'\'' | b'`' => {
-                let end = skip_string(bytes, i);
-                out.push_str(&query[i..end]);
-                i = end;
-            }
-            b'#' => {
-                let end = skip_comment(bytes, i);
-                out.push_str(&query[i..end]);
-                i = end;
-            }
-            b'[' => {
-                let end = skip_until(bytes, i + 1, b']');
-                out.push_str(&query[i..end]);
-                i = end;
-            }
+            b'"' | b'\'' | b'`' => i = skip_string(bytes, i),
+            b'#' => i = skip_comment(bytes, i),
+            b'[' => i = skip_until(bytes, i + 1, b']'),
             b'{' => {
                 let end = skip_until(bytes, i + 1, b'}');
-                let closed = end <= len && bytes[end - 1] == b'}';
-                let inner = if closed {
-                    &query[i + 1..end - 1]
-                } else {
-                    &query[i + 1..end]
-                };
-                out.push_str(&restrict_braces(inner, matchers));
+                out.push(SelectorSpan {
+                    name: pending.take(),
+                    braces: Some(i..end),
+                });
                 i = end;
             }
-            b'0'..=b'9' => {
-                let end = skip_number(bytes, i);
-                out.push_str(&query[i..end]);
-                i = end;
-            }
-            b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => {
-                let end = skip_number(bytes, i);
-                out.push_str(&query[i..end]);
-                i = end;
-            }
+            b'0'..=b'9' => i = skip_number(bytes, i),
+            b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => i = skip_number(bytes, i),
             c if is_ident_start(c) => {
+                let begin = i;
                 let end = skip_ident(bytes, i);
-                let ident = &query[i..end];
-                out.push_str(ident);
+                let lower = query[begin..end].to_ascii_lowercase();
                 i = end;
-                let lower = ident.to_ascii_lowercase();
                 let next = skip_ws(bytes, i);
                 if LABEL_LIST_KEYWORDS.contains(&lower.as_str()) {
                     if bytes.get(next) == Some(&b'(') {
-                        let close = skip_until(bytes, next + 1, b')');
-                        out.push_str(&query[i..close]);
-                        i = close;
+                        i = skip_until(bytes, next + 1, b')');
                     }
                     continue;
                 }
@@ -720,7 +737,6 @@ pub fn restrict_query(query: &str, matchers: &[Matcher]) -> String {
                     while j < len && bytes[j].is_ascii_alphanumeric() {
                         j += 1;
                     }
-                    out.push_str(&query[i..j]);
                     i = j;
                     continue;
                 }
@@ -730,8 +746,11 @@ pub fn restrict_query(query: &str, matchers: &[Matcher]) -> String {
                 match bytes.get(next) {
                     // A function call or an aggregation.
                     Some(b'(') => continue,
-                    // A selector with braces: they are handled next.
-                    Some(b'{') => continue,
+                    // A selector with braces: they come next.
+                    Some(b'{') => {
+                        pending = Some(begin..end);
+                        continue;
+                    }
                     _ => {}
                 }
                 if AGGREGATORS.contains(&lower.as_str()) {
@@ -741,18 +760,57 @@ pub fn restrict_query(query: &str, matchers: &[Matcher]) -> String {
                         continue;
                     }
                 }
+                out.push(SelectorSpan {
+                    name: Some(begin..end),
+                    braces: None,
+                });
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// `query` with `matchers` added to every series selector: a bare metric
+/// name gains `{k="v",...}`, and each `or` branch of a selector's braces
+/// (`x{a="b"}`, `{__name__="x"}`, `{a="1" or b="2"}`) gains each matcher.
+/// A branch that already has a matcher, written with [`Matcher`]'s quoting
+/// (`source="vllm"`; whitespace around the operator does not matter), does
+/// not gain it again. Any other matcher of the branch's own on a matcher's
+/// label (`host="h9"`, `host!=""`) is kept and the matcher added too; the
+/// archive reader refuses a selector that matches a label twice, so such a
+/// query errors rather than reading every recording.
+///
+/// The selectors are [`selector_spans`]'s, so it works for the histogram
+/// functions PromQL does not have (`histogram_quantiles([0.5], x)`), and
+/// every character outside the inserted matchers is kept as written.
+pub fn restrict_query(query: &str, matchers: &[Matcher]) -> String {
+    if matchers.is_empty() {
+        return query.to_string();
+    }
+    let mut out = String::with_capacity(query.len() + 32);
+    let mut at = 0;
+    for sel in selector_spans(query) {
+        let range = sel.range();
+        out.push_str(&query[at..range.start]);
+        match &sel.braces {
+            Some(braces) => {
+                out.push_str(&query[range.start..braces.start]);
+                let text = &query[braces.clone()];
+                let inner = &text[1..];
+                let inner = inner.strip_suffix('}').unwrap_or(inner);
+                out.push_str(&restrict_braces(inner, matchers));
+            }
+            None => {
+                out.push_str(&query[range.clone()]);
                 out.push('{');
                 push_matchers(&mut out, matchers.iter());
                 out.push('}');
             }
-            _ => {
-                // Copy one character (a multi-byte one whole).
-                let ch = query[i..].chars().next().expect("i is a char boundary");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
         }
+        at = range.end;
     }
+    out.push_str(&query[at..]);
     out
 }
 
