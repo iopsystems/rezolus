@@ -62,6 +62,11 @@ pub mod pmu;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod perf_group;
 
+// Like `perf_group`: the state machine and target selection build and are
+// tested everywhere; only `cpu_power` on Linux uses them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod scoped_counter;
+
 #[cfg(target_os = "linux")]
 use bpf::*;
 
