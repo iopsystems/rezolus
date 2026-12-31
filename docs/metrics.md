@@ -752,6 +752,17 @@ The error depends on how a workload's runs line up with the tick, so it
 changes between runs of the same workload. A recording holds no `usage_usec`
 to compare against, so the error does not show in it.
 
+A tick is not always counted in the interval it fired in. One interval can
+hold a tick that belongs to an earlier one, so a per-CPU rate over one
+interval, such as `sum by (id) (irate(cpu_usage[1m])) / 1e9`, can read above
+1.0 on a busy CPU: usually by one tick (1/HZ s: 1 ms at HZ=1000, 4 ms at
+HZ=250, 10 ms at HZ=100), and occasionally by several (5 ticks, 50 ms at
+HZ=100, is the most seen). Earlier intervals on that CPU, usually the one
+before, read low by as much. Average over more intervals
+(`rate(cpu_usage[1m])`, or a coarser step) rather than clamping each point at
+1.0: a clamp removes CPU time the counter holds, so sums and averages over a
+range read low.
+
 The sampler accounts CPU per task in every configuration: the per-CPU and
 per-cgroup deltas are computed from each thread's `utime`/`stime` whether
 or not per-task series are exported, so turning the export off does not
@@ -3118,15 +3129,16 @@ There are two guards:
 
 By attach type:
 
-- **`tp_btf` and `raw_tp`.** The per-program guard exists from Linux 6.1;
+- **`tp_btf` and `raw_tp`.** The per-program guard exists from mainline 6.1;
   before that no run of these programs is skipped, and the series reads 0.
-  Through 6.19 a tracepoint runs its programs with preemption off, so the
-  guard can be found held only by a run that an interrupt arrived inside.
+  Through 6.19 a tracepoint runs its programs with preemption off, so a run
+  is skipped only when its hook fires inside another run of the program, as
+  from an interrupt.
   **From 7.0**, a tracepoint calls its programs with preemption on: a program
   at a hook called from preemptible code can be preempted while it holds the
   guard, and every run of that program on that CPU is skipped until the
-  preempted task runs again. On x86_64 and arm64, 7.0 can no longer be built
-  or booted without kernel preemption. On arm64 from 7.0 the guard is kept
+  preempted task runs again. On x86_64 and arm64, 7.0 and later cannot be
+  built or booted without kernel preemption. On arm64 from 7.0 the guard is kept
   per interrupt level. **From 7.2** the same holds for `sys_enter` and
   `sys_exit`, which through 7.1 disable preemption around their programs
   themselves. These are the `syscall` sampler's hooks.
@@ -3138,8 +3150,10 @@ By attach type:
   way: `sched_switch`, `sched_wakeup`, `tlb_flush`, `netif_receive_skb` and
   `net_dev_start_xmit` among them.
 - **`kprobe` and classic `tracepoint`** programs run with preemption off and
-  are skipped under the shared guard above. The kernel counts those skips
-  from 6.7 only; on an older kernel these programs have no series (see below).
+  are skipped under the shared guard above. Mainline counts those skips from
+  6.7. The agent goes by the release number, so these programs have no series
+  on an older kernel, including a distribution kernel with a lower number
+  that backports the count (such as 5.14 in CentOS Stream 9).
 
 **What it counts.** Skipped runs of one program, not skipped events of one
 metric. A program can update several metrics, and one metric can be updated

@@ -42,9 +42,11 @@ pub const BPF_PROG_TYPE_TRACEPOINT: u32 = 5;
 /// is a reading rather than a zero nothing writes.
 ///
 /// `kprobe` and classic `tracepoint` programs are skipped in
-/// `trace_call_bpf`, which counts the skip from Linux 6.7 only; on an older
-/// kernel, or one whose release cannot be read, they have no reading. Every
-/// other kind is counted wherever the field exists (5.12).
+/// `trace_call_bpf`, which counts the skip from mainline 6.7. This goes by
+/// the release number: on an older kernel they have no reading, even where a
+/// distribution backported the count, and neither have they when the release
+/// cannot be read. Every other kind is counted wherever the field exists
+/// (5.12).
 ///
 /// `prog_type` is `bpf_prog_info.type`; `release` the running kernel's
 /// `(major, minor)`.

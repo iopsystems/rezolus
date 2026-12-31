@@ -172,17 +172,17 @@ fn kallsyms_lists(kallsyms: &str, name: &str) -> bool {
 
 /// `(major, minor)` from a kernel release string such as `6.12.75+deb13-arm64`
 /// or `6.4-rc1`, or `None` when it does not start with two numbers.
-/// The running kernel's `(major, minor)`, from `/proc/sys/kernel/osrelease`,
-/// or `None` when it cannot be read or parsed.
-pub(crate) fn kernel_release() -> Option<(u32, u32)> {
-    release_version(&std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?)
-}
-
 fn release_version(release: &str) -> Option<(u32, u32)> {
     let mut parts = release.trim().split(['.', '-', '+']);
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     Some((major, minor))
+}
+
+/// The running kernel's `(major, minor)`, from `/proc/sys/kernel/osrelease`,
+/// or `None` when it cannot be read or parsed.
+pub(crate) fn kernel_release() -> Option<(u32, u32)> {
+    release_version(&std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?)
 }
 
 /// The number of parameters kernel function `name` takes, from its BTF
