@@ -218,6 +218,34 @@ const ViewerApi = {
         return { buffer: await resp.arrayBuffer() };
     },
 
+    // The sampling fidelity of a chart's query (dashboard::fidelity), from
+    // the same parameters as its range query; `points` is the display
+    // budget, null for a plain range query. The WASM adapter answers the
+    // same from Viewer::fidelity. `start`/`end` are the part of the chart
+    // in view; `drawnStart`/`drawnEnd` the range its data was fetched over,
+    // when that differs.
+    async getFidelity(query, start, end, step, { points = null, captureId = 'baseline', signal = undefined, rateMode = 'grid', scope = null, drawnStart = null, drawnEnd = null } = {}) {
+        const params = new URLSearchParams({
+            query,
+            start: String(start),
+            end: String(end),
+            step: String(step),
+        });
+        if (points) params.set('points', String(points));
+        if (drawnStart != null) params.set('drawn_start', String(drawnStart));
+        if (drawnEnd != null) params.set('drawn_end', String(drawnEnd));
+        if (captureId && captureId !== 'baseline') params.set('capture', captureId);
+        if (rateMode && rateMode !== 'grid') params.set('rate_mode', rateMode);
+        const scopeParam = scopeArg(scope);
+        if (scopeParam !== null) params.set('scope', scopeParam);
+        return backendRequest({
+            method: 'GET',
+            url: `/api/v1/fidelity?${params.toString()}`,
+            background: true,
+            signal,
+        });
+    },
+
     async getMetrics(source = null, captureId = 'baseline') {
         const params = new URLSearchParams();
         if (source) params.set('source', source);
