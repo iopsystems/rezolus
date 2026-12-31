@@ -52,10 +52,11 @@ fn syscall_group(syscall_name: &str) -> u64 {
 
         // 9: Filesystem lookup: calls that open, close, look up or read a
         // path, a descriptor's position or an inode's attributes, without
-        // changing a directory or an inode. Calls that do change one are
-        // class 20; durability calls are class 16. aarch64 has only the
-        // `*at` forms of the path calls (`openat`, `newfstatat`,
-        // `readlinkat`, `faccessat`).
+        // changing a directory or an inode. `creat`, and an `open` that
+        // creates a file, are here too: the class is by call, not by flags.
+        // Calls that change a directory or an inode are class 20; durability
+        // calls are class 16. aarch64 has no `open`, `stat`, `readlink` or
+        // `access`, only their `*at` forms.
         "open" | "openat" | "openat2" | "close" | "creat" | "lseek" | "readlink" | "readlinkat"
         | "stat" | "fstat" | "lstat" | "newfstatat" | "statx" | "access" | "faccessat"
         | "faccessat2" | "chdir" | "fchdir" | "getcwd" | "getdents" | "getdents64" | "readdir"
@@ -125,10 +126,9 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // take the directory's or the inode's lock and, on a journaling
         // filesystem, a transaction. Split from filesystem (9) so that a
         // move in their latency is not hidden among, or mistaken for, path
-        // lookups that complete from the dentry cache. aarch64 has only the
-        // `*at` forms of the path calls (`unlinkat`, `mkdirat`, `linkat`,
-        // `symlinkat`, `mknodat`, `renameat`, `renameat2`, `fchmodat`,
-        // `fchownat`, `utimensat`).
+        // lookups that complete from the dentry cache. aarch64 has no
+        // `unlink`, `rename`, `link`, `symlink`, `mkdir`, `mknod`, `chmod`
+        // or `chown`, only their `*at` forms.
         "unlink" | "unlinkat" | "rename" | "renameat" | "renameat2" | "link" | "linkat"
         | "symlink" | "symlinkat" | "mkdir" | "mkdirat" | "rmdir" | "mknod" | "mknodat"
         | "truncate" | "ftruncate" | "chmod" | "fchmod" | "fchmodat" | "fchmodat2" | "chown"
@@ -220,8 +220,7 @@ mod tests {
         "file_getattr",
     ];
 
-    /// The filesystem calls that aarch64 lacks: it has only the `*at` forms
-    /// of the path calls, and no `getdents`.
+    /// The filesystem calls that aarch64 lacks.
     const FILESYSTEM_NOT_AARCH64: &[&str] = &[
         "open", "creat", "readlink", "stat", "lstat", "access", "getdents",
     ];
@@ -267,8 +266,7 @@ mod tests {
         "file_setattr",
     ];
 
-    /// The metadata calls that aarch64 lacks: it has only the `*at` forms of
-    /// the path calls.
+    /// The metadata calls that aarch64 lacks.
     const METADATA_NOT_AARCH64: &[&str] = &[
         "unlink",
         "rename",
@@ -458,9 +456,7 @@ mod tests {
         );
     }
 
-    /// aarch64 has 24 of the 37 metadata calls, so `op="metadata"` is not
-    /// left nearly empty there by counting only the calls x86_64 names
-    /// without `at`.
+    /// aarch64 has 24 of the 37 metadata calls.
     #[test]
     fn metadata_group_aarch64() {
         let expect = without(METADATA, METADATA_NOT_AARCH64);

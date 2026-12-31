@@ -2814,60 +2814,58 @@ aarch64 kernels do not trace it.
 
 Agents before 6.0.0-alpha.224 count `execve`, `execveat`, `clone`, `fork` and
 `vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
-lower than in a recording from an earlier agent. To compare the counts with
-such a recording, compare the sum of `process`, `exec`, `clone` and `other`
-with its sum of `process` and `other` (and `transfer` with its `other`, for a
-5.x agent or one before 6.0.0-alpha.217); `clone3` cannot be told apart from
-the other task-creation calls. For `syscall_latency`, merge the histograms the
-same way before taking a quantile, since quantiles do not add. On x86_64,
-earlier agents also recorded the new task's return from a task-creation call,
-under `process` for `clone`, `fork` and `vfork` and under `other` for
-`clone3`, timed from whatever entry its thread id last left unmatched (often
-the `exit` of the previous thread with that id), so their `process` and
-`other` latencies can hold values of any length that this agent does not
-record. aarch64 kernels do not trace that return.
+lower than in a recording from an earlier agent. How to compare the two is at
+the end of this section. `clone3` cannot be told apart from the other
+task-creation calls. On x86_64, earlier agents also recorded the new task's
+return from a task-creation call, under `process` for `clone`, `fork` and
+`vfork` and under `other` for `clone3`, timed from whatever entry its thread
+id last left unmatched (often the `exit` of the previous thread with that id),
+so their `process` and `other` latencies can hold values of any length that
+this agent does not record. aarch64 kernels do not trace that return.
 
 The `filesystem` and `metadata` classes split the filesystem calls by what
 they cost. `filesystem` is the calls that open, close or look up a path, move
 a descriptor's position, or read an inode's attributes, without changing a
-directory or an inode: `open`, `openat`, `openat2`, `creat`, `close`,
-`lseek`, `stat`, `fstat`, `lstat`, `newfstatat`, `statx`, `access`,
-`faccessat`, `faccessat2`, `readlink`, `readlinkat`, `getdents`,
-`getdents64`, `getcwd`, `chdir`, `fchdir`, the calls that read extended
-attributes (`getxattr`, `lgetxattr`, `fgetxattr`, `getxattrat`, `listxattr`,
-`llistxattr`, `flistxattr`, `listxattrat`) and `file_getattr`. On a cached
-path most complete in a path walk. `metadata` is the calls that change a
-directory or an inode, which take the directory's or the inode's lock and, on
-a journaling filesystem, a transaction: `unlink`, `unlinkat`, `rename`,
-`renameat`, `renameat2`, `link`, `linkat`, `symlink`, `symlinkat`, `mkdir`,
-`mkdirat`, `rmdir`, `mknod`, `mknodat`, `truncate`, `ftruncate`, `chmod`,
-`fchmod`, `fchmodat`, `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`,
-`utime`, `utimes`, `utimensat`, `futimesat`, the calls that set or remove
-extended attributes (`setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
-`removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat`) and
-`file_setattr`. Kept together, a move in `filesystem` latency could come from
-any of these, and a flat reading could hide a large move in a rare one.
-`creat`, and an `open` that creates a file, stay in `filesystem`: the class
-is by call, not by flags. aarch64 has only the `*at` forms of the path calls
-(`openat`, `newfstatat`, `readlinkat`, `faccessat`, `unlinkat`, `mkdirat`,
-`renameat`, and so on), and glibc's `stat()`, `lstat()` and `readlink()` call
-`newfstatat` or `readlinkat` on aarch64, and on x86_64 since glibc 2.33.
+directory or an inode: `open`, `openat`, `openat2`, `creat`, `close`, `lseek`,
+`stat`, `fstat`, `lstat`, `newfstatat`, `statx`, `access`, `faccessat`,
+`faccessat2`, `readlink`, `readlinkat`, `getdents`, `getdents64`, `getcwd`,
+`chdir`, `fchdir`, the calls that read extended attributes (`getxattr`,
+`lgetxattr`, `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`,
+`flistxattr`, `listxattrat`) and `file_getattr`. On a cached path most
+complete in a path walk. `metadata` is the calls that change a directory or an
+inode, which take the directory's or the inode's lock and, on a journaling
+filesystem, a transaction: `unlink`, `unlinkat`, `rename`, `renameat`,
+`renameat2`, `link`, `linkat`, `symlink`, `symlinkat`, `mkdir`, `mkdirat`,
+`rmdir`, `mknod`, `mknodat`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`fchmodat`, `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`, `utime`,
+`utimes`, `utimensat`, `futimesat`, the calls that set or remove extended
+attributes (`setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`, `removexattr`,
+`lremovexattr`, `fremovexattr`, `removexattrat`) and `file_setattr`. `creat`,
+and an `open` that creates a file, are in `filesystem`: the class is by call,
+not by flags. aarch64 has no `open`, `stat`, `readlink`, `access`, `unlink`,
+`rename`, `mkdir` or `chmod`, only their `*at` forms (`openat`, `newfstatat`,
+and so on). glibc's `stat()` and `lstat()` call `newfstatat` on aarch64, and
+on x86_64 since glibc 2.33. Its `readlink()` calls `readlinkat` on aarch64 and
+`readlink` on x86_64.
 
-Agents before 6.0.0-alpha.236 count the `metadata` calls without `at` in
-their names, and `renameat`, `utimensat`, `truncate`, `ftruncate`, `fchmod`
-and `fchown`, as `filesystem`. They count as `other` every call this agent
-added to either class: `openat2`, `newfstatat`, `readlinkat`, `faccessat2`,
-the extended-attribute calls, `file_getattr`, `unlinkat`, `renameat2`,
-`linkat`, `symlinkat`, `mkdirat`, `mknod`, `mknodat`, `fchmodat`,
-`fchmodat2`, `fchownat`, `futimesat` and `file_setattr`. So in a recording
-from an earlier agent, `filesystem` holds part of what is `metadata` here,
-`other` holds a share of both, and on aarch64 that share is most of a
-program's path lookups and changes. To compare the counts with such a
-recording, compare the sum of `filesystem`, `metadata` and `other` with its
-sum of `filesystem` and `other`, adding to both sides the classes the
-paragraphs above name when the earlier agent predates those splits too. For
-`syscall_latency`, merge the histograms the same way before taking a
-quantile. No earlier class can be compared with `metadata` alone.
+Agents before 6.0.0-alpha.236 count `unlink`, `rename`, `renameat`, `link`,
+`symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`chown`, `fchown`, `lchown`, `utime`, `utimes` and `utimensat` as
+`filesystem`. They count these calls of the two classes as `other`: `openat2`,
+`newfstatat`, `readlinkat`, `faccessat2`, the extended-attribute calls,
+`file_getattr`, `unlinkat`, `renameat2`, `linkat`, `symlinkat`, `mkdirat`,
+`mknod`, `mknodat`, `fchmodat`, `fchmodat2`, `fchownat`, `futimesat` and
+`file_setattr`. No class of an earlier agent can be compared with `metadata`
+alone.
+
+To compare the counts with a recording from an agent from 6.0.0-alpha.224 up
+to 6.0.0-alpha.235, compare the sum of `filesystem`, `metadata` and `other`
+with its sum of `filesystem` and `other`. Calls moved between more classes
+after older agents, so for one of those compare the sum of `filesystem`,
+`metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+`other` in each recording, leaving out the classes it does not have. For
+`syscall_latency`, merge the histograms of the same classes before taking a
+quantile, since quantiles do not add.
 
 ## TCP
 
