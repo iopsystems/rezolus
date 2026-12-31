@@ -29,10 +29,10 @@ one per unsharded slot:
 | `scheduler` | `scheduler/linux/scheduler/mod.bpf.c:353` (`resolve_cgroup`) | 5 runqueue maps, `cgroup_cpu_migrations` | up to 96 | tp_btf/raw_tp `sched_switch` |
 | `syscall` | `syscall/linux/syscall/mod.bpf.c:463` | 20 maps | 320 | tp_btf/raw_tp `sys_enter` |
 | `cpu_perf` | `cpu/linux/perf/mod.bpf.c:160` | 2 maps | 32 | tp_btf/raw_tp `sched_switch` |
-| `cpu_tlb_flush` | `cpu/linux/tlb_flush/mod.bpf.c:141`, `:205` | 5 maps; 1 on the arm64 kprobe | 80; 16 | tp_btf/raw_tp `tlb_flush`; kprobe `tlb_finish_mmu` |
-| `ext4` | `ext4/linux/ops/mod.bpf.c:250` | 8 maps | 128 | tp_btf `ext4_sync_file_exit`, `ext4_unlink_exit`; fexit `ext4_file_write_iter`, `ext4_rename2` |
-| `xfs` | `xfs/linux/log/mod.bpf.c:221` | 4 maps | 64 | tp_btf `xfs_log_grant_wake`; fexit `xfs_log_force`, `xfs_log_force_seq`, `xfs_log_force_lsn` |
-| `pagecache` | `memory/linux/pagecache/mod.bpf.c:289` | 3 maps | 48 | fentry `filemap_read`/`generic_file_buffered_read`; tp_btf `mm_filemap_add_to_page_cache` |
+| `cpu_tlb_flush` | `cpu/linux/tlb_flush/mod.bpf.c:145`, `:209` | 5 maps; 1 on the arm64 kprobe | 80; 16 | tp_btf/raw_tp `tlb_flush`; kprobe `tlb_finish_mmu` |
+| `ext4_ops` | `ext4/linux/ops/mod.bpf.c:250` | 8 maps | 128 | tp_btf `ext4_sync_file_exit`, `ext4_unlink_exit`; fexit `ext4_file_write_iter`, `ext4_rename2` |
+| `xfs_log` | `xfs/linux/log/mod.bpf.c:221` | 4 maps | 64 | tp_btf `xfs_log_grant_wake`; fexit `xfs_log_force`, `xfs_log_force_seq`, `xfs_log_force_lsn` |
+| `memory_pagecache` | `memory/linux/pagecache/mod.bpf.c:289` | 3 maps | 48 | fentry `filemap_read`/`generic_file_buffered_read`; tp_btf `mm_filemap_add_to_page_cache` |
 | `cpu_bandwidth` | `cpu/linux/bandwidth/mod.bpf.c:215`, `:266`, `:381` | 3 slots, plus the 2 period counters on the first two | 3–5 | fexit/kprobe `tg_set_bandwidth`/`tg_set_cfs_bandwidth`, fentry/kprobe `throttle_cfs_rq`, fexit/kprobe `sched_cfs_period_timer` |
 
 The serial number is stored at `src/agent/bpf/cgroup.h:168`, after the
@@ -78,8 +78,9 @@ A, B, C are runs of programs of one sampler on different CPUs; X is the id.
    the lowest free id.
 
 How long the window of interleavings 1 and 2 lasts depends on preemption:
-- With preemption disabled, the window is the zeroing itself (the update
-  counts above; their time is not measured). Adds from other CPUs land in it,
+- With preemption disabled, the window of interleaving 1 is the zeroing
+  itself (the update counts above; their time is not measured), and that of
+  interleaving 2 also includes B's ringbuf reservation and name reads. Adds from other CPUs land in it,
   and so can adds on the same CPU from an interrupt: `cpu_usage` zeroes from
   `sched_process_exit` and `sched_process_exec`, which run with interrupts
   on, and the tick's `cpuacct_account_field` program can add on that CPU
@@ -212,8 +213,8 @@ bandwidth timers: `destroy_cfs_bandwidth` runs through `sched_free_group` and
 task group through its own container (`handle_period_timer` steps back from
 `&tg->cfs_bandwidth.period_timer`), not under RCU, so it can run after an
 entry hook has zeroed and write the old `throttled_time` back through
-`array_set_if_larger`. At v7.4 `destroy_cfs_bandwidth` also flushes pending
-unthrottles (`__cfsb_csd_unthrottle`), which reach the `unthrottle_cfs_rq`
+`array_set_if_larger`. At v6.12 and v7.4 `destroy_cfs_bandwidth` also flushes
+pending unthrottles (`__cfsb_csd_unthrottle`), which reach the `unthrottle_cfs_rq`
 probe. The bandwidth zeroing would have to run at exit; on v5.8 the exit
 runs after `sched_free_group` has freed the task group, so the id must be
 saved at entry.
@@ -255,5 +256,5 @@ Reopen this as a build task when a lost first count matters enough to pay for
 one of the designs above. The measurement that would size the present loss:
 create cgroups at a fixed rate with a known number of events each on several
 CPUs (for example, threads running a fixed number of syscalls), and compare
-`cgroup_syscall_*` with the known count per cgroup. Do it on a preemptible 7.x
+`cgroup_syscall`, summed over `op`, with the known count per cgroup. Do it on a preemptible 7.x
 kernel and on 6.12, with ids reused within one refresh and without.
