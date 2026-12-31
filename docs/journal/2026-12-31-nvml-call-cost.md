@@ -39,8 +39,9 @@ Confirmed: 22.0 + 22.1 ms, 83-85 % of the sweep.
 - Load: an NVENC H.264 encode of a CPU-generated 1080p60 stream running
   throughout, a new probe process, 10 s settle, 300 sweeps 100 ms apart.
 - [`analyze.sh`](2026-12-31-nvml-call-cost/analyze.sh) prints p50/p90/max
-  per call and per sweep, shares, and p50 per tenth of each part in time
-  order.
+  per call and per sweep, shares, the p50 per tenth of each part in time
+  order, the time outside the two PCIe calls, the sweep without the five
+  video calls, and the p50 of each 60-sweep block.
 
 ## Results (measured, one run)
 
@@ -84,17 +85,17 @@ sweeps), the load part in P0 (300 of 300).
 - **Agreement with the agent.** The settled-idle agent figures in the
   earlier entry's run (13 s or more after start, median of four session
   p50s) are 48.65 ms without the video calls and 52.69 ms with them; the
-  probe gives 48.7-49.0 and 52.6-52.8 ms. The 47.6 ms p50 that the earlier
-  entry quotes pools refreshes from before and after the GPU dropped from
-  P0 to P8, and so sits lower. The probe and the agent agree once the state
-  is matched, and the earlier entry's open question is answered: the two
-  PCIe calls are the slow ones.
+  probe gives 48.7-49.0 and 52.6-52.8 ms. The 47.55 ms p50 that the earlier
+  entry quotes pools refreshes from before and after a step about 12 s in,
+  when the GPU appears to drop from P0 to P8, and so sits lower. The probe
+  and the agent agree once the state is matched, and the earlier entry's
+  open question is answered: the two PCIe calls are the slow ones.
 - **The PCIe call's time.** 22 ms per call matches the 20 ms sampling
   interval nvml.h documents, plus about 2 ms, at either spacing and in
   either pstate. Whether the calling thread sleeps or spins during it was
   not measured.
 - **What the block does to the agent** (read from the code at bf23af07).
-  `NvidiaSampler::refresh` makes these calls synchronously inside an
+  `Nvidia::refresh` makes these calls synchronously inside an
   `async fn`. The agent's runtime has one worker thread
   (`src/agent/mod.rs`, `.worker_threads(1)`), and a sampling pass polls
   every sampler in one task (`join_all` in
@@ -112,10 +113,11 @@ Read the sweep as principle 17 asks of an expensive read: on
 `BlockingWorker` (`src/agent/samplers/blocking.rs`) with its own
 configurable minimum interval. `refresh` admits a sweep when one is due,
 returns at once without waiting for it, and publishes the last completed
-sweep. A value is then up to about one interval (or one consumer period,
-if that is longer) plus one sweep old, and its acquisition window, stamped
-by the blocking task around the NVML calls, says when it was read. This is
-a documented departure from principle 10, as for `drivehealth`.
+sweep. A value can be up to about one interval plus one consumer period
+plus one sweep old, for a sweep shorter than the interval, and its
+acquisition window, stamped by the blocking task around the NVML calls,
+says when it was read. This is a documented departure from principle 10,
+as for `drivehealth`.
 
 Two alternatives fall short:
 

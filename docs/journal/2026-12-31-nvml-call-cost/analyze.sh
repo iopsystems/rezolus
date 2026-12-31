@@ -29,7 +29,7 @@ for part in $(awk '/^PART/ {print $2}' "$f"); do
   awk -v n=$n '{b=int(10*(NR-1)/n); print b, $6}' /tmp/nvml-calls.$$ | sort -k1,1n -k2,2n | awk '{a[$1]=a[$1]" "$2; c[$1]++} END {for (b=0;b<10;b++) {split(substr(a[b],2),v," "); printf "%s ", v[int(c[b]/2+0.5)]}; print ""}'
   echo -n "pcie_rx p50 by tenth: "
   awk -v n=$n '{b=int(10*(NR-1)/n); print b, $11}' /tmp/nvml-calls.$$ | sort -k1,1n -k2,2n | awk '{a[$1]=a[$1]" "$2; c[$1]++} END {for (b=0;b<10;b++) {split(substr(a[b],2),v," "); printf "%s ", v[int(c[b]/2+0.5)]}; print ""}'
-  echo "sweep minus sum of calls, per round, p50/max: $(awk '{s=0; for(i=7;i<=25;i++)s+=$i; print $6-s}' /tmp/nvml-calls.$$ | pct 50) $(awk '{s=0; for(i=7;i<=25;i++)s+=$i; print $6-s}' /tmp/nvml-calls.$$ | pct 100)"
+  echo "sweep minus sum of calls, per round, p50/max: $(awk '{s=0; for(i=7;i<=NF;i++)s+=$i; print $6-s}' /tmp/nvml-calls.$$ | pct 50) $(awk '{s=0; for(i=7;i<=NF;i++)s+=$i; print $6-s}' /tmp/nvml-calls.$$ | pct 100)"
   echo "outside pcie (sweep-rx-tx) p50: $(awk '{print $6-$11-$12}' /tmp/nvml-calls.$$ | pct 50)  sweep without the five video calls p50: $(awk '{print $6-($21+$22+$23+$24+$25)}' /tmp/nvml-calls.$$ | pct 50)"
   for b in 0 1 2 3 4; do
     [ "$n" -ge $(( (b+1)*60 )) ] || continue
