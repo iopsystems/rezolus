@@ -1453,8 +1453,9 @@ while the GPU did both.
 Each refresh makes five NVML calls per GPU for them:
 `nvmlDeviceGetEncoderUtilization`, `nvmlDeviceGetDecoderUtilization`,
 `nvmlDeviceGetJpgUtilization`, `nvmlDeviceGetOfaUtilization` and
-`nvmlDeviceGetEncoderStats`. On that L4 they added about 2.4 ms to an idle
-GPU's refresh, which took about 47.6 ms without them (p50, built without LTO).
+`nvmlDeviceGetEncoderStats`. On that L4 they added about 4.0 ms to a refresh
+once the idle GPU had settled (48.6 to 52.7 ms), and about 2.5 ms while it was
+transcoding (48.4 to 50.9 ms) (p50, built without LTO).
 
 A query that gives no value (NVML returns `NOT_SUPPORTED`, the driver's NVML
 library lacks the JPEG or optical-flow function, or any other error) leaves
@@ -1500,9 +1501,9 @@ active sessions, and `gpu_encoder_latency_average` as the encode latency in
 microseconds (recorded here in nanoseconds), without saying what it averages
 over. On an NVIDIA L4 encoding one unpaced stream at 439 fps, the average
 latency NVML returned cycled between about 0.3 and 9.7 s, so do not read it as
-the time to encode one frame. NVML does not say what either reads with no session; both are absent
-when `gpu_encoder_sessions` is 0. `nvmlDeviceGetEncoderStats` covers NVENC
-only; NVML has no decoder equivalent.
+the time to encode one frame. NVML does not say what either reads with no
+session; both are absent when `gpu_encoder_sessions` is 0.
+`nvmlDeviceGetEncoderStats` covers NVENC only; NVML has no decoder equivalent.
 
 ### gpu_intel_pmu
 

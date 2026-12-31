@@ -1,8 +1,9 @@
 # NVIDIA video engine metrics on one L4: values and refresh cost
 
-Status: measured. The metrics match an independent NVML reader, the added cost
-is about the time of the five calls, and the added calls do not change the idle
-GPU's pstate or power. Opened and closed 2026-12-31.
+Status: measured. The metrics match an independent NVML reader, the five calls
+add about 4.0 ms to a refresh on a settled idle GPU and 2.5 ms under transcode,
+and they do not change the idle GPU's pstate or power. Opened and closed
+2026-12-31.
 
 ## Question
 
@@ -20,7 +21,7 @@ and do they wake an idle GPU?
 - One EC2 g6.xlarge (one NVIDIA L4, 4 vCPU), Debian 13, kernel 6.12.111,
   NVIDIA driver 550.163.01 from Debian. Two runs on fresh hosts.
 - The first run gave the idle power, the idle cost and one encode phase. Its
-  decode and transcode loads stopped after about 1 s, so its results under
+  decode and transcode loads stopped after 1 to 1.5 s, so its results under
   those loads are not used. The second run repeated encode and gave the
   decode, transcode and loaded-cost results. Each load therefore rests on one
   run, except encode, which rests on two.
@@ -32,7 +33,7 @@ and do they wake an idle GPU?
   use. Every start checked that the process owned the port and that
   `/status` gave the expected version. The recording's metadata names the
   branch build.
-- Independent reader: a 100-line C program that `dlopen`s
+- Independent reader: a C program of about 100 lines that `dlopen`s
   `libnvidia-ml.so.1` and prints the same five queries once a second, beside
   `nvidia-smi dmon -s u` and `nvidia-smi encodersessions`. Its `bench` mode
   times the five calls.
@@ -64,19 +65,26 @@ and do they wake an idle GPU?
 NVML's encoder latency average reads 0.3–9.7 s for an unpaced encode at
 439 fps, rising and falling in a cycle. `nvidia-smi encodersessions` shows
 the same numbers. The agent reports what NVML returns, and this run does
-not explain the values. When a session starts, NVML reports one sample with
-`sessions=1 fps=0`.
+not explain the values. In two of the four session starts the probe saw, its
+first sample read `sessions=1 fps=0`.
 
 Refresh cost, as the median of 4 session p50s per arm:
 
 | condition | base | branch | branch − base | within-arm range | probe, five calls |
 |---|---|---|---|---|---|
-| idle | 47.55 ms | 49.96 ms | +2.40 ms | 0.94 ms | 2.52 ms |
+| idle, under 10 s after agent start | 46.29 ms | 49.26 ms | +2.97 ms | 1.46 ms | 2.52 ms |
+| idle, 13 s or more after agent start | 48.65 ms | 52.69 ms | +4.04 ms | 0.20 ms | not measured |
 | transcode | 48.37 ms | 50.87 ms | +2.50 ms | 1.49 ms | 3.05 ms |
 
-The added cost is consistent with the five calls' own time: 0.95 times the
-probe's figure idle and 0.82 times under transcode. The base refresh, which
-makes none of these calls, already takes about 47.6 ms for one GPU on this L4.
+The idle sessions step up about 12 s after the agent starts, about when the
+idle GPU goes from P0 to P8 in the power windows (pstate was not logged during
+the cost sessions), so they are split there: 47 refreshes per session before
+10 s and 34 or 35 from 13 s. The p50 over all 100 refreshes, 47.55 against
+49.96 ms, mixes the two states and understates the added cost in both. The probe
+timed the five calls right after NVML initialised, so its idle figure compares
+with the first row only. Under transcode the added cost is 0.82 times the
+probe's figure. The base refresh, which makes none of these calls, already takes
+46 to 49 ms for one GPU on this L4.
 Its 13 NVML calls would take about 6.5 ms at the video calls' average of 0.5 ms,
 so some of them must be much slower. `nvmlDeviceGetPcieThroughput` is documented
 to sample for 20 ms and is called twice, but the calls were not timed one by
