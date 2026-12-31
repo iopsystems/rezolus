@@ -3,7 +3,9 @@ import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
     currentMetadata, chartQueryParams, heatmapQueryParams, rangeQueryParams, fetchFidelity,
+    queryInstant,
 } from '../data.js';
+import { ContributorPanel, ContributorRequests, matchPair } from './cgroup_contributors.js';
 import {
     FidelityPanel, FidelityRequests, zoomedParams, ZOOM_SETTLE_MS,
 } from './fidelity_panel.js';
@@ -343,6 +345,11 @@ export const QueryExplorer = {
 // the link carries `fidelity=1`; open, it describes the query that drew the
 // chart (the section's, the view's own, or the heatmap's), over the part of
 // it the chart's zoom shows once the zoom has settled.
+// The Top cgroups panel (cgroup_contributors.js) is there only for a chart
+// of a host-wide counter with a per-cgroup counterpart that the recording
+// has; it is closed unless the link carries `contributors=1`, and reads the same
+// range in view. `instance`, the section's recording in a combined view,
+// names the recording its values come from.
 export const SingleChartView = {
     oninit(vnode) {
         vnode.state.singleChartsState = new ChartsState();
@@ -396,6 +403,8 @@ export const SingleChartView = {
         vnode.state.drawnBy = 'section';
         vnode.state.fidelityOpen = readViewState().fidelity === true;
         vnode.state.fidelity = new FidelityRequests(fetchFidelity);
+        vnode.state.cgroupsOpen = readViewState().contributors === true;
+        vnode.state.contributors = new ContributorRequests(queryInstant);
         vnode.state.meta = null;
         currentMetadata().then((meta) => {
             if (vnode.state.removed) return;
@@ -407,6 +416,7 @@ export const SingleChartView = {
     onremove(vnode) {
         vnode.state.removed = true;
         vnode.state.fidelity.abort();
+        vnode.state.contributors.abort();
         clearTimeout(vnode.state.zoomTimer);
         vnode.state.singleChartsState.clear();
     },
@@ -661,6 +671,21 @@ export const SingleChartView = {
         // Over the part of the axis the settled zoom shows.
         const fidelityParams = () => (drawn ? zoomedParams(drawn, st.zoom) : drawn);
 
+        // The Top cgroups panel reads the pair of the query that drew the
+        // chart, as the section ran it (its node selection applied), over
+        // the range in view, and is offered once a probe over the drawn
+        // range finds per-cgroup data. Not in heatmap mode: a heatmap is of
+        // a histogram, which has no pair.
+        const ranQueries = st.ranQuery && !isHistogram ? effectiveQueries(st.ranQuery) : null;
+        const contributorMatch = ranQueries && ranQueries.length === 1
+            ? matchPair(ranQueries[0].query) : null;
+        const inView = drawn ? zoomedParams(drawn, st.zoom) : null;
+        const contributorParams = inView
+            ? { start: inView.start, end: inView.end, scope: st.ranScope ?? null } : null;
+        st.contributors.probe(contributorMatch,
+            drawn ? { start: drawn.start, end: drawn.end, scope: st.ranScope ?? null } : null,
+            () => m.redraw());
+
         return m('div.single-chart-view', [
             m('div.section-header-row', [
                 m('h1.section-title', 'Single Chart View'),
@@ -763,8 +788,27 @@ export const SingleChartView = {
                     ? 'Describes the baseline recording, which this chart draws.'
                     : null,
             }),
+            contributorMatch && m(ContributorPanel, {
+                open: st.cgroupsOpen,
+                onToggle: (open) => {
+                    st.cgroupsOpen = open;
+                    writeViewState({ contributors: open || null });
+                },
+                requests: st.contributors,
+                params: contributorParams,
+                recording: contributorRecording(vnode.attrs),
+            }),
         ]);
     },
+};
+
+// The line naming the recording the Top cgroups panel reads: the baseline
+// in a comparison (the view draws it alone), the section's recording in a
+// combined view of several, nothing for a single recording.
+export const contributorRecording = ({ comparing, instance }) => {
+    if (comparing) return 'Values from the baseline recording, which this chart draws.';
+    if (instance) return `Values from ${instance}, the recording this chart reads.`;
+    return null;
 };
 
 // Two scopes are the same when they list the same uuids, in any order.

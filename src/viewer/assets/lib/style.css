@@ -3238,3 +3238,68 @@ main {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
+
+/* ── Top cgroups panel (expanded chart; features/cgroup_contributors.js) ── */
+.contributors-panel {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--border-default);
+    padding-top: 0.75rem;
+}
+.contributors-toggle {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--fg-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+.contributors-toggle:hover {
+    color: var(--fg);
+}
+.contributors-panel p {
+    margin: 0.6rem 0;
+}
+.contributors-recording,
+.contributors-note,
+.contributors-unaccounted {
+    color: var(--fg-secondary);
+    font-size: 0.85rem;
+}
+.contributors-error {
+    color: var(--danger-fg);
+}
+.contributors-table {
+    border-collapse: collapse;
+    font-size: 0.8rem;
+    width: 100%;
+}
+.contributors-table th,
+.contributors-table td {
+    text-align: left;
+    padding: 0.3rem 0.6rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.contributors-table th {
+    color: var(--fg-secondary);
+    font-weight: 500;
+}
+.contributors-table td.cgroup {
+    font-family: var(--font-mono);
+    word-break: break-all;
+}
+.contributors-table td.num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-align: right;
+}
+.contributors-table tr.rest td,
+.contributors-table tr.unaccounted td {
+    color: var(--fg-secondary);
+}
+.contributors-table tr.host td {
+    font-weight: 600;
+    border-top: 1px solid var(--border-default);
+}

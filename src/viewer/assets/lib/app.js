@@ -1550,6 +1550,7 @@ const initDashboard = (config = {}) => {
                                     sectionRoute: `/${sectionKey}`,
                                     activeCgroupPattern: activeCgroupPattern ?? selectedCgroupSelection(`/${sectionKey}`),
                                     comparing: !!compareMode,
+                                    instance: activeSection?.instance || null,
                                 }),
                             ]),
                         ]);

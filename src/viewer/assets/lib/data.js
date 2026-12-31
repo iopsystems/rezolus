@@ -1686,6 +1686,11 @@ const createDataApi = ({
         },
     );
 
+    // `query` evaluated at the one instant `at` (Unix seconds), through the
+    // range query API both backends answer: a matrix of one point a series.
+    const queryInstant = (query, at, signal = undefined, scope = null) =>
+        queryRange(query, at, at, 1, 'baseline', signal, 'grid', scope);
+
     return {
         executePromQLRangeQuery,
         currentMetadata,
@@ -1693,6 +1698,7 @@ const createDataApi = ({
         heatmapQueryParams,
         rangeQueryParams,
         fetchFidelity,
+        queryInstant,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1714,6 +1720,7 @@ const {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
+    queryInstant,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1741,6 +1748,7 @@ export {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
+    queryInstant,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
