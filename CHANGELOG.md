@@ -40,23 +40,29 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   closed by default (`contributors=1` in the link opens it). It lists the ten
   cgroups that counted the most over the range in view, each with its value
   and its share of the host's value, the rest summed, and the part no cgroup
-  accounts for, or by how much the cgroups exceed the host. The range is
-  read in steps of a ten-thousandth of its length (at least a tenth of the
-  sampling interval, at most a tenth of the range): a cgroup that exits
-  inside the range loses what it counted after the last step before its
-  last sample, less than one step, and one whose samples all fall between
-  two steps is not counted. Over a long range with many short-lived cgroups
-  that adds up (with one 6 s job a minute, each in its own cgroup, about two
-  thirds of the host's value over a day), and the panel names the step
-  beside the remainder. Every event is charged to one cgroup, the task's cpu
-  task group, never also to its ancestors; what no cgroup accounts for can
-  also be counts in cgroups the agent had no name for yet, in cgroups with an
-  id of 4096 or above, or counts lost when a removed cgroup's slot was
-  reused. The chart's query must be a plain sum of the counter, filtered
-  only on labels the pair allows (a migrations chart on one `direction`,
-  which only the host side has); other charts, histogram charts and
-  recordings without per-cgroup series show nothing new. In a combined view
-  it names the recording it reads, and in a comparison it reads the
+  accounts for, or by how much the cgroups exceed the host, with the
+  reasons that can apply to the chart. Each task's events are charged to one
+  cgroup, the task's cpu task group, never also to its ancestors. The host's
+  CPU usage also has softirq time on an idle CPU, which it counts as system
+  time and charges to no cgroup; for cycles and instructions, what a task
+  has counted since its CPU last switched tasks is in no cgroup yet. A
+  cgroup's increase runs from its first sample to its last, so what it
+  counted before its first sample or after its last is in no cgroup's value.
+  The range is read in steps of a ten-thousandth of its length (at least a
+  tenth of the sampling interval, at most a tenth of the range): a cgroup
+  also loses what it counted after the last step before its last sample,
+  less than one step, and one whose samples all fall between two steps is
+  not counted. Over a long range with many short-lived cgroups that adds up
+  (with one 6 s job a minute, each in its own cgroup, 6 to 16% of the host's
+  value over 2 h and about two thirds over a day), and the panel names the
+  step. What no cgroup accounts for can also be counts in cgroups the agent
+  had no name for yet, in cgroups with an id of 4096 or above, or counts
+  lost when a removed cgroup's slot was reused. The chart's query must be a
+  plain sum of the counter, filtered only on labels the pair allows (a
+  migrations chart on one `direction`, which only the host side has); other
+  charts, histogram charts and recordings without per-cgroup series show
+  nothing new. In a combined view where more than one recording has the
+  section it names the recording it reads, and in a comparison it reads the
   baseline, which the expanded chart draws.
 - The viewer's expanded chart has a Fidelity panel, closed by default
   (`fidelity=1` in the link opens it). It says whether the chart shows its
