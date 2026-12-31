@@ -8,7 +8,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long [`remove_dir`] retries a removal that fails.
+/// How long [`remove_dir`] retries a removal that fails, counted from its
+/// first failure. A single attempt is not bounded: it takes as long as
+/// removing what is in the directory takes.
 const REMOVE_FOR: Duration = Duration::from_millis(500);
 
 /// Remove `dir` and everything in it while other threads of this process may
@@ -21,9 +23,10 @@ const REMOVE_FOR: Duration = Duration::from_millis(500);
 /// directory being removed, or anywhere else. Files already open stay
 /// writable until closed, on Linux and macOS alike, and their names are
 /// removed regardless. A path resolved just before the rename can still put a
-/// file in the renamed directory, so the removal is retried, for at most
-/// [`REMOVE_FOR`]. If the rename fails, the directory is removed in place,
-/// retried likewise. A `dir` that does not exist is not an error.
+/// file in the renamed directory, so the removal is retried, for up to
+/// [`REMOVE_FOR`] after its first failure. If the rename fails, the directory
+/// is removed in place, retried likewise. A `dir` that does not exist is not
+/// an error.
 ///
 /// On failure, returns the path that is left behind with the error.
 pub fn remove_dir(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
@@ -41,13 +44,18 @@ pub fn remove_dir(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(_) => dir.to_path_buf(),
     };
-    let deadline = Instant::now() + REMOVE_FOR;
+    let mut deadline = None;
     loop {
         match std::fs::remove_dir_all(&target) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) if Instant::now() >= deadline => return Err((target, e)),
-            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            Err(e) => {
+                let deadline = *deadline.get_or_insert_with(|| Instant::now() + REMOVE_FOR);
+                if Instant::now() >= deadline {
+                    return Err((target, e));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
@@ -113,9 +121,10 @@ mod tests {
 
     /// The directory is gone after a removal while another thread keeps
     /// creating files in it, and nothing is left in its parent: no renamed
-    /// copy, and no file created after the rename. A single `remove_dir_all`
-    /// failed every attempt with "directory not empty". Repeated, because the
-    /// race is between two threads.
+    /// copy, and no file created after the rename. Here a single
+    /// `remove_dir_all` of the directory in place fails with "directory not
+    /// empty", since the writer keeps creating files in it.
+    /// Repeated, because the race is between two threads.
     #[test]
     fn a_directory_is_removed_while_files_are_created_in_it() {
         for attempt in 0..20 {

@@ -52,12 +52,16 @@ pub fn finish_live_sessions(within: Duration) {
 }
 
 /// Remove every live archive directory. For an exit while sessions are still
-/// alive, whose recording threads will not finish first.
+/// alive, whose recording threads will not finish first. The lock is held
+/// until the removal is done, so that a second caller (a second Ctrl-C, or
+/// the Ctrl-C handler during a normal exit's removal) waits for it before it
+/// exits, rather than exiting mid-removal.
 pub fn remove_live_dirs() {
-    let dirs = std::mem::take(&mut *LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner()));
-    for dir in dirs {
+    let mut live_dirs = LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    for dir in std::mem::take(&mut *live_dirs) {
         crate::common::remove_dir::remove_dir_or_report(&dir, "the live archive directory");
     }
+    drop(live_dirs);
 }
 
 /// A live archive's directory, deleted when the last holder drops it: the
@@ -76,11 +80,14 @@ impl LiveDir {
 }
 
 impl Drop for LiveDir {
+    /// Remove the directory, then unlist it, holding the list's lock
+    /// throughout, so that [`remove_live_dirs`] finds the directory listed or
+    /// gone, never unlisted and still there. Its last holder is dropping it,
+    /// so nothing writes in it any more.
     fn drop(&mut self) {
-        LIVE_DIRS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(self.0.path());
+        let mut live_dirs = LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::fs::remove_dir_all(self.0.path());
+        live_dirs.remove(self.0.path());
     }
 }
 

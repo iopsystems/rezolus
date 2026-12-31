@@ -508,7 +508,7 @@ pub fn run(config: Config) {
     // Reached once the loop has stopped: remove the buffer directory, saying
     // where it is if that fails. It has to happen here because
     // `std::process::exit`, which `exit` calls, runs no destructors; `exit`
-    // drops the log drain first. Until here, `staging` removes it on an unwind.
+    // drops the log drain first.
     let _ = staging.keep();
     signals::remove_buffer_dir();
     if agent_lost || capture_failed {
@@ -536,11 +536,15 @@ mod signals {
 
     /// Remove the buffer directory, saying on stderr where it is if that
     /// fails. Called on a clean exit and on a forced one, which skips
-    /// destructors.
+    /// destructors. The lock is held until the removal is done, so that a
+    /// second caller (a second stop during a clean exit's removal) waits for
+    /// it, then finds nothing to remove, rather than exiting mid-removal.
     pub fn remove_buffer_dir() {
-        if let Some(dir) = BUFFER_DIR.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let mut buffer_dir = BUFFER_DIR.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = buffer_dir.take() {
             crate::common::remove_dir::remove_dir_or_report(&dir, "the buffer directory");
         }
+        drop(buffer_dir);
     }
 
     /// What signals have asked of the daemon. Read and written by the signal
@@ -602,11 +606,13 @@ fn on_signal(request: Request) {
         }
         (Request::Stop, false, _) => {
             // A second stop exits at once: `std::process::exit` runs no
-            // destructors, so the buffer directory is removed here, and the
+            // destructors, so the buffer directory and the staging directory
+            // of the capture in progress are removed here, and the
             // line goes straight to stderr rather than through the log, whose
             // flush in [`exit`] can wait up to about a second.
             eprintln!("second stop requested: exiting now");
             signals::remove_buffer_dir();
+            buffer::remove_staging_dirs();
             std::process::exit(2);
         }
     }

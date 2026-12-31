@@ -311,6 +311,52 @@ fn bytes_on_disk(path: &Path) -> u64 {
     total
 }
 
+/// The directories dumps in progress are staged in, for an exit that skips
+/// destructors to remove ([`remove_staging_dirs`]).
+static STAGING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A dump's staging directory, listed in [`STAGING`] while it exists.
+struct Staging(Option<tempfile::TempDir>);
+
+impl Staging {
+    fn new(dir: tempfile::TempDir) -> Self {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        staging.push(dir.path().to_path_buf());
+        Self(Some(dir))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_ref().expect("held until dropped").path()
+    }
+}
+
+impl Drop for Staging {
+    /// Remove the directory, then unlist it, holding the list's lock
+    /// throughout, so that [`remove_staging_dirs`] finds the directory listed
+    /// or gone, never unlisted and still there.
+    fn drop(&mut self) {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = self.0.take() {
+            let path = dir.path().to_path_buf();
+            drop(dir);
+            staging.retain(|p| *p != path);
+        }
+    }
+}
+
+/// Remove the staging directories of the dumps in progress, saying on stderr
+/// where one is left if its removal fails. For a second stop, which exits
+/// without waiting for the capture in progress and runs no destructors. A
+/// dump that has completed has already moved its copy out to its output, so
+/// nothing it wrote is lost. The lock is held until the removal is done, so
+/// a dump that completes meanwhile waits for it.
+pub fn remove_staging_dirs() {
+    let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    for dir in staging.drain(..) {
+        crate::common::remove_dir::remove_dir_or_report(&dir, "the capture's staging directory");
+    }
+}
+
 /// Write the buffer out to `dest` as a standalone, finished dendro archive,
 /// replacing whatever was there.
 ///
@@ -335,7 +381,8 @@ fn bytes_on_disk(path: &Path) -> u64 {
 ///
 /// The copy is staged beside `dest` and renamed into place, so a failed dump
 /// leaves the previous one intact and no consumer ever sees a half-written
-/// file at `dest`.
+/// file at `dest`. A second stop, which does not wait for a dump, removes
+/// its staging directory ([`remove_staging_dirs`]).
 pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, String> {
     use dendro::archive::Archive;
     use dendro::rewrite::CopySpec;
@@ -347,6 +394,7 @@ pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, St
         None => tempfile::tempdir(),
     }
     .map_err(|e| format!("failed to stage the dump beside {}: {e}", dest.display()))?;
+    let staging = Staging::new(staging);
     let staged = staging.path().join("dump.dendro");
 
     // A second connection, deliberately: the writer thread owns its own.

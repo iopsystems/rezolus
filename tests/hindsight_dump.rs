@@ -1808,6 +1808,21 @@ fn a_second_stop_exits_at_once_and_removes_the_buffer() {
         "the buffer directory {} is left behind",
         dir.display()
     );
+    // Nothing else of the daemon's is left either: not the buffer directory
+    // under the name it is renamed to while it is removed, and not the
+    // directory the interrupted capture was staged in. Both are hidden
+    // entries in the test's directory, which also holds the config.
+    let left: Vec<String> = std::fs::read_dir(h._dir.path())
+        .expect("the test's directory")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "left beside the output: {left:?}");
 }
 
 /// An `output` not ending in `.dendro` is refused when the config is loaded,

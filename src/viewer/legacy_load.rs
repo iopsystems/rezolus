@@ -73,19 +73,27 @@ fn reserve_upload_output() -> Result<PathBuf, String> {
 }
 
 /// Remove the directory converted archives were written to.
+///
+/// The lock is held until the removal is done, so that a second caller (the
+/// Ctrl-C handler during the removal `run`'s return starts) waits for it
+/// before it exits the process, rather than finding nothing to do and
+/// exiting mid-removal. A reader of a converted archive may still be opening
+/// SQLite sidecars in it by path; see `remove_dir`.
 pub fn remove() {
-    let take = |dir: &Mutex<Option<tempfile::TempDir>>| {
-        dir.lock().unwrap_or_else(|e| e.into_inner()).take()
+    let remove_locked = |dir: &Mutex<Option<tempfile::TempDir>>| {
+        let mut locked = dir.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = locked.take() {
+            crate::common::remove_dir::remove_dir_or_report(
+                &dir.keep(),
+                "the conversion directory",
+            );
+        }
+        drop(locked);
     };
     #[cfg(not(test))]
-    let dir = take(&DIR);
+    remove_locked(&DIR);
     #[cfg(test)]
-    let dir = DIR.with(take);
-    // A reader of a converted archive may still be opening SQLite sidecars
-    // in it by path; see `remove_dir`.
-    if let Some(dir) = dir {
-        crate::common::remove_dir::remove_dir_or_report(&dir.keep(), "the conversion directory");
-    }
+    DIR.with(remove_locked);
 }
 
 /// The note logged when a file was converted to open it.
