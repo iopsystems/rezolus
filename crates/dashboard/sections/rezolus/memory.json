@@ -144,6 +144,29 @@
                   "id": "throttle-checks",
                   "unit": "count",
                   "query": "sum(irate(writeback_throttle_checks[5m]))"
+                },
+                {
+                  "when": {
+                    "present": "cgroup_writeback_throttle_events"
+                  },
+                  "then": [
+                    {
+                      "kind": "counter",
+                      "title": "Throttle Events (Per-Cgroup)",
+                      "id": "throttle-events-per-cgroup",
+                      "style": "multi",
+                      "unit": "count",
+                      "query": "sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    },
+                    {
+                      "kind": "counter",
+                      "title": "Mean Throttle Sleep (Per-Cgroup)",
+                      "id": "throttle-mean-sleep-per-cgroup",
+                      "style": "multi",
+                      "unit": "time",
+                      "query": "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    }
+                  ]
                 }
               ]
             },
@@ -870,6 +893,39 @@
                       "query": "sum(irate(memory_compaction_stalls[5m]))"
                     }
                   ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "when": {
+        "present": "memory_errors_corrected"
+      },
+      "then": [
+        {
+          "name": "Errors",
+          "id": "errors",
+          "subgroups": [
+            {
+              "name": "Memory Errors",
+              "description": "Memory errors the EDAC driver reported in the 5 minutes to each point, per memory controller. A corrected count that keeps rising is the usual early sign of a failing DIMM. Uncorrected errors (including deferred and fatal) were not corrected by ECC; the kernel notes that some are in memory not in use or are recovered by a retry. Absent where no EDAC driver is bound, and blind to errors firmware handles without forwarding them to EDAC and, on x86, to corrected errors the kernel's Corrected Errors Collector holds back.",
+              "plots": [
+                {
+                  "kind": "gauge",
+                  "title": "Corrected",
+                  "id": "memory-errors-corrected",
+                  "unit": "count",
+                  "query": "sum by (controller) (increase(memory_errors_corrected[5m]))"
+                },
+                {
+                  "kind": "gauge",
+                  "title": "Uncorrected",
+                  "id": "memory-errors-uncorrected",
+                  "unit": "count",
+                  "query": "sum by (controller) (increase(memory_errors_uncorrected[5m]))"
                 }
               ]
             }

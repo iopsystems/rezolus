@@ -41,6 +41,11 @@ let series = 1;
 let fail = false;
 ViewerApi.getMetadata = async () => ({ status: 'success', data: { minTime: 0, maxTime: 60, interval: 1 } });
 ViewerApi.queryRange = async (query, start, end, step, captureId, signal, rateMode, scope) => {
+    // The Top cgroups panel's probe for per-cgroup data (the chart is of
+    // cpu_usage): not one of the chart's queries, and it finds none.
+    if (query.startsWith('count(sum_over_time(increase(cgroup_')) {
+        return { status: 'success', data: { resultType: 'matrix', result: [] } };
+    }
     sent.push(scope);
     queries.push(query);
     if (hold) await hold;

@@ -7,6 +7,10 @@
 // (writeback_start), and the pages the flushers wrote (writeback_pages_written).
 // Filesystem-agnostic. Design: docs/journal/2026-09-28-filesystem-telemetry-gaps.md, C1.
 //
+// With `cgroup_attribution` on, each throttle sleep and its length are also
+// counted against the throttled task's cgroup (cgroup_throttle_events,
+// cgroup_throttled_time).
+//
 // Every hook is a tracepoint with a tp_btf twin and a raw_tp twin sharing one
 // handler; mod.rs disables the unused twin per hook on kernel_btf_has_tracepoints.
 //
@@ -24,6 +28,7 @@
 // and reports the hook unsupported rather than guessing.
 
 #include <vmlinux.h>
+#include "../../../agent/bpf/cgroup.h"
 #include "../../../agent/bpf/helpers.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
@@ -75,6 +80,54 @@ struct {
     __uint(max_entries, 1);
 } jiffy_ns SEC(".maps");
 
+// Per-cgroup attribution of the throttle is the config option
+// `cgroup_attribution`, off by default. Written into read-only data before
+// load, so with it off the verifier removes the per-cgroup path (the task-group
+// read, the new-cgroup check and the per-cgroup adds) rather than testing a flag
+// on every event.
+const volatile __u8 cgroup_attribution = 0;
+
+// dummy instance for skeleton to generate definition
+struct cgroup_info _cgroup_info = {};
+
+// ringbuf to pass cgroup info
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(key_size, 0);
+    __uint(value_size, 0);
+    __uint(max_entries, RINGBUF_CAPACITY);
+} cgroup_info SEC(".maps");
+
+// holds known cgroup serial numbers to help determine new or changed groups
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS);
+} cgroup_serial_numbers SEC(".maps");
+
+/*
+ * per-cgroup counters: throttle sleeps and the time slept, by the cgroup of
+ * the task that was throttled
+ */
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_throttle_events SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_throttled_time SEC(".maps");
+
 static __always_inline u64 tick_ns(void) {
     u32 idx = 0;
     u64* v = bpf_map_lookup_elem(&jiffy_ns, &idx);
@@ -92,28 +145,65 @@ static __always_inline void counter_incr(u32 counter) {
     counter_add(counter, 1);
 }
 
+// The throttled task's cgroup slot, with the counters zeroed when the slot
+// holds a cgroup this program has not seen (a new cgroup, or a new one that
+// reuses a destroyed cgroup's id: the serial number tells them apart), or
+// MAX_CGROUPS for none. The calling task is current here: balance_dirty_pages
+// runs on the thread that dirtied the pages. `btf` is a compile-time constant
+// from each program (see current_task_group() in cgroup.h).
+static __always_inline u32 cgroup_slot(bool btf) {
+    u32 cgroup_id = 0;
+    u64 serial_nr = 0;
+    struct task_group* tg = current_task_group(btf, &cgroup_id, &serial_nr);
+
+    if (!tg || cgroup_id >= MAX_CGROUPS) {
+        return MAX_CGROUPS;
+    }
+
+    if (handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr, &cgroup_serial_numbers,
+                               &cgroup_info) == 0) {
+        // New cgroup detected, zero all counters
+        cgroup_zero(&cgroup_throttle_events, cgroup_id);
+        cgroup_zero(&cgroup_throttled_time, cgroup_id);
+    }
+
+    return cgroup_id;
+}
+
 // balance_dirty_pages() returns before this tracepoint while dirty pages are
 // under the free-run ceiling (midway between the background and hard
 // limits), so every event here is a task that was in the throttle zone.
 // `pause` is the sleep about to be imposed on it, in jiffies; zero or
 // negative means no sleep this time (negative is the "think time" credit the
 // kernel carries between calls, traced as min(pause, 0)).
-static int __always_inline handle_balance_dirty_pages(long pause) {
+//
+// Only a sleep is attributed to a cgroup: the per-cgroup path runs once per
+// throttle event, not once per check.
+static int __always_inline handle_balance_dirty_pages(long pause, bool btf) {
     counter_incr(C_THROTTLE_CHECKS);
 
     if (pause > 0) {
         u64 tick = tick_ns();
-        u64 ns;
+        u64 ns = (u64)pause * tick;
+        u32 cg = MAX_CGROUPS;
 
         counter_incr(C_THROTTLE_EVENTS);
+
+        if (cgroup_attribution) {
+            cg = cgroup_slot(btf);
+            cgroup_incr(&cgroup_throttle_events, cg);
+        }
 
         if (tick == 0) {
             return 0;
         }
 
-        ns = (u64)pause * tick;
         counter_add(C_THROTTLED_TIME, ns);
         histogram_incr(&throttle_latency, HISTOGRAM_POWER, ns);
+
+        if (cgroup_attribution) {
+            cgroup_add(&cgroup_throttled_time, cg, ns);
+        }
     }
 
     return 0;
@@ -193,7 +283,7 @@ int BPF_PROG(balance_dirty_pages_12_btf, struct bdi_writeback* wb, unsigned long
              unsigned long bg_thresh, unsigned long dirty, unsigned long bdi_thresh,
              unsigned long bdi_dirty, unsigned long dirty_ratelimit, unsigned long task_ratelimit,
              unsigned long dirtied, unsigned long period, long pause, unsigned long start_time) {
-    return handle_balance_dirty_pages(pause);
+    return handle_balance_dirty_pages(pause, true);
 }
 
 SEC("raw_tp/balance_dirty_pages")
@@ -201,21 +291,21 @@ int BPF_PROG(balance_dirty_pages_12_raw, struct bdi_writeback* wb, unsigned long
              unsigned long bg_thresh, unsigned long dirty, unsigned long bdi_thresh,
              unsigned long bdi_dirty, unsigned long dirty_ratelimit, unsigned long task_ratelimit,
              unsigned long dirtied, unsigned long period, long pause, unsigned long start_time) {
-    return handle_balance_dirty_pages(pause);
+    return handle_balance_dirty_pages(pause, false);
 }
 
 SEC("tp_btf/balance_dirty_pages")
 int BPF_PROG(balance_dirty_pages_8_btf, struct bdi_writeback* wb, void* dtc,
              unsigned long dirty_ratelimit, unsigned long task_ratelimit, unsigned long dirtied,
              unsigned long period, long pause, unsigned long start_time) {
-    return handle_balance_dirty_pages(pause);
+    return handle_balance_dirty_pages(pause, true);
 }
 
 SEC("raw_tp/balance_dirty_pages")
 int BPF_PROG(balance_dirty_pages_8_raw, struct bdi_writeback* wb, void* dtc,
              unsigned long dirty_ratelimit, unsigned long task_ratelimit, unsigned long dirtied,
              unsigned long period, long pause, unsigned long start_time) {
-    return handle_balance_dirty_pages(pause);
+    return handle_balance_dirty_pages(pause, false);
 }
 
 SEC("tp_btf/writeback_start")

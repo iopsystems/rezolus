@@ -37,13 +37,32 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("network_interfaces"),
+    "network_interfaces_bpf_programs",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "network_interfaces", acq_group = "network_interfaces_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);
+
 /*
  * system-wide
  */
 
 #[metric(
     name = "network_drop",
-    description = "Packets freed with a drop reason that indicates a device error, resource exhaustion, a checksum error, a malformed packet, or a neighbour or route failure (23 reasons). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
+    description = "Packets freed with a drop reason that indicates a device error, resource exhaustion (including a full qdisc queue, and a qdisc's congestion drops on kernels that report them with the same reason), a checksum error, a malformed packet, or a neighbour or route failure (27 reasons). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
     metadata = { unit = "packets", acq_group = "network_interfaces_counters" }
 )]
 pub static NETWORK_DROP: LazyCounter = LazyCounter::new(Counter::default);

@@ -75,6 +75,7 @@ pub(crate) const EXPECTED_SUBSYSTEMS: &[&str] = &[
     "gpu_nvidia",
     "hw_sensors",
     "memory_cgroup",
+    "memory_edac",
     "memory_meminfo",
     "memory_pagecache",
     "memory_slabinfo",
@@ -178,6 +179,8 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cgroup_scheduler_runqueue_wait", "scheduler"),
     ("cgroup_scheduler_uninterruptible_wait", "scheduler"),
     ("cgroup_syscall", "syscall"),
+    ("cgroup_writeback_throttle_events", "memory_writeback"),
+    ("cgroup_writeback_throttled_time", "memory_writeback"),
     ("cgroup_xfs_log_wait_time", "xfs_log"),
     ("cgroup_xfs_log_waits", "xfs_log"),
     // Not prefix-recoverable: `clock_synchronized` is not `clock_sync_`.
@@ -208,6 +211,7 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cpu_package_energy", "cpu_power"),
     ("cpu_platform_energy", "cpu_power"),
     ("cpu_soc_energy", "cpu_power"),
+    ("cpu_throttle_duration", "cpu_bandwidth"),
     ("cpu_tsc", "cpu_frequency"),
     ("drive_performance_exceeded_time", "drivehealth"),
     ("drive_queue_length", "drivehealth"),
@@ -260,15 +264,23 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("gpmu_vram_write_requests", "gpu_amd_pmu"),
     ("gpmu_wave_cycles", "gpu_amd_pmu"),
     ("gpmu_waves", "gpu_amd_pmu"),
+    ("gpu_decoder_utilization", "gpu_nvidia"),
     ("gpu_dram_bandwidth_utilization", "gpu_nvidia"),
+    ("gpu_encoder_fps_average", "gpu_nvidia"),
+    ("gpu_encoder_latency_average", "gpu_nvidia"),
+    ("gpu_encoder_sessions", "gpu_nvidia"),
+    ("gpu_encoder_utilization", "gpu_nvidia"),
     ("gpu_engine_busy_time", "gpu_intel_pmu"),
     ("gpu_frequency_sample", "gpu_intel_pmu"),
+    ("gpu_jpg_utilization", "gpu_nvidia"),
+    ("gpu_ofa_utilization", "gpu_nvidia"),
     ("gpu_pcie_bandwidth", "gpu_nvidia"),
     ("gpu_rail_power", "gpu_amd_sysfs"),
     ("gpu_sm_occupancy", "gpu_nvidia"),
     ("gpu_sm_utilization", "gpu_nvidia"),
     ("gpu_tensor_utilization", "gpu_nvidia"),
     ("gpu_throttle_status", "gpu_amd_sysfs"),
+    ("gpu_video_utilization_sampling_period", "gpu_nvidia"),
     ("memory_active", "memory_meminfo"),
     ("memory_anon", "memory_meminfo"),
     ("memory_available", "memory_meminfo"),
@@ -279,6 +291,8 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("memory_compressed", "memory_meminfo"),
     ("memory_compressed_stored", "memory_meminfo"),
     ("memory_dirty", "memory_meminfo"),
+    ("memory_errors_corrected", "memory_edac"),
+    ("memory_errors_uncorrected", "memory_edac"),
     ("memory_free", "memory_meminfo"),
     ("memory_hardware_corrupted", "memory_meminfo"),
     ("memory_hugepages_anon", "memory_meminfo"),
@@ -479,7 +493,8 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
 ];
 
 /// The samplers that self-report `rezolus_bpf_run_count`/
-/// `rezolus_bpf_run_time`: every eBPF-backed sampler declares its own pair
+/// `rezolus_bpf_run_time` (and `rezolus_bpf_recursion_misses`, declared
+/// beside them): every eBPF-backed sampler declares its own pair
 /// of these two metrics under its own module (self-timing instrumentation
 /// baked into each BPF-backed `stats.rs`), so the name alone can't tell you
 /// which one ran. Harvested by reading every `stats.rs` that declares
@@ -500,6 +515,7 @@ const BPF_SAMPLERS: &[&str] = &[
     "ext4_alloc",
     "ext4_journal",
     "ext4_ops",
+    "memory_edac",
     "memory_pagecache",
     "memory_writeback",
     "network_interfaces",
@@ -556,7 +572,8 @@ const BPF_SAMPLERS: &[&str] = &[
 ///   `gpu_amd_sysfs` (no macOS/`gpu_apple` equivalent —
 ///   `gpu/macos/apple/stats.rs` declares no metric under these names; and the
 ///   i915 PMU exposes no memory-controller or PCIe counter).
-/// - `rezolus_bpf_run_count`, `rezolus_bpf_run_time`: see [`BPF_SAMPLERS`].
+/// - `rezolus_bpf_recursion_misses`, `rezolus_bpf_run_count`,
+///   `rezolus_bpf_run_time`: see [`BPF_SAMPLERS`].
 ///
 /// Sorted alphabetically by name; each candidate list sorted alphabetically
 /// too.
@@ -588,6 +605,7 @@ pub(crate) const AMBIGUOUS_METRICS: &[(&str, &[&str])] = &[
         "gpu_utilization",
         &["gpu_amd_smi", "gpu_amd_sysfs", "gpu_apple", "gpu_nvidia"],
     ),
+    ("rezolus_bpf_recursion_misses", BPF_SAMPLERS),
     ("rezolus_bpf_run_count", BPF_SAMPLERS),
     ("rezolus_bpf_run_time", BPF_SAMPLERS),
 ];

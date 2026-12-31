@@ -7,6 +7,7 @@ import { setChartHost } from './charts/host.js';
 import {
     decodeDisplayBinary, decodeHeatmapBinary, displayBucketWidth, isEntityQuery,
     plotUsesDisplay, clearDisplayTiles, clipDecoded, tileLookup, tileStore, applyDisplayToPlot,
+    _displayTiles,
 } from './charts/display.js';
 // Re-exported from charts/display.js for importers of data.js
 // (viewer_core.js, and tests such as heatmap_step and display_wire_fixture).
@@ -206,6 +207,10 @@ export const defaultRangeFor = (meta) => {
 // step. Histograms still take a stride parameter (see
 // buildHistogramQuery / histogram_heatmap); gauges are sampled at step points.
 
+// The baseline's metric catalog (`/api/v1/metrics`): every metric it has, with
+// its series count. Both backends answer it from metadata, without a query.
+export const baselineCatalog = () => ViewerApi.getMetrics(null, 'baseline');
+
 const defaultGetMetadata = () => ViewerApi.getMetadata();
 const defaultQueryRange = (query, start, end, step, captureId = 'baseline', signal = undefined, rateMode = 'grid', scope = null) =>
     ViewerApi.queryRange(query, start, end, step, captureId, signal, rateMode, scope);
@@ -357,20 +362,60 @@ const tileKey = (query, scope) =>
 // it honors the zoom range override (drill-down) with the same point budget.
 // `scope`, the uuids of the sources to read (a plot's `scope`), reads every
 // source when null.
+//
+// The decoded result carries `fetched`, how the response its buckets came
+// from was asked for: `{ start, end, step, points }`. A tile served from the
+// cache was fetched over a wider range, perhaps with another budget or step,
+// and its buckets keep that width (`displayBucketWidth` of those), so
+// `fetched` is the tile's, not the present window's. null when the tile
+// holds no record.
 const fetchDisplaySeries = async (query, meta, signal, scope = null) => {
     const { start, end, step } = defaultRangeFor(meta);
     const budget = displayBudget();
     const key = tileKey(query, scope);
     const cached = tileLookup(key, start, end, step, budget);
-    if (cached) return cached; // covered at sufficient resolution — no network
+    if (cached) { // covered at sufficient resolution — no network
+        cached.fetched = servedTileFetch(key);
+        return cached;
+    }
     const res = await ViewerApi.queryRangeDisplay(query, start, end, step, { points: budget, signal, scope });
     if (!res.buffer) {
         throw new Error(res.json?.error || 'display query returned a non-series result');
     }
     const decoded = decodeDisplayBinary(res.buffer);
+    decoded.fetched = { start, end, step, points: budget };
     tileStore(key, start, end, displayBucketWidth(start, end, step, budget), decoded);
     return decoded;
 };
+
+// The `fetched` record of the tile `tileLookup` just served for `key`:
+// the one it touched last, so the one with the highest sequence number.
+const servedTileFetch = (key) => {
+    let best = null;
+    for (const tile of _displayTiles.get(key) || []) {
+        if (!best || tile.seq > best.seq) best = tile;
+    }
+    return best?.decoded?.fetched ?? null;
+};
+
+// What drew a dashboard chart, recorded on the plot as `plot.fetched` when
+// it is fetched (processDashboardData), for the Fidelity panel
+// (`chartQueryParams`): the range and step the query was run over, and for
+// a display fetch its budget (`points`) and the range its buckets were
+// sized over (`drawnStart`/`drawnEnd`, a cached tile's wider one). Read
+// from the layout again later, the budget would be another one when the
+// window was resized or the chart was fetched from another page.
+const plainFetch = ({ start, end, step }) => ({ start, end, step, points: null });
+const displayFetch = (queried, fetched) => (fetched
+    ? {
+        start: queried.start,
+        end: queried.end,
+        step: fetched.step,
+        points: fetched.points,
+        drawnStart: fetched.start,
+        drawnEnd: fetched.end,
+    }
+    : null);
 
 let _selectedNode = null;
 let _selectedInstances = {};  // { serviceName: instanceId | null }
@@ -1021,9 +1066,13 @@ const dropUnavailable = (data, keep, unavailable) => {
     data.groups = (data.groups || []).filter((g) => (g.subgroups || []).length > 0);
 };
 
+const defaultGetFidelity = (query, start, end, step, opts) =>
+    ViewerApi.getFidelity(query, start, end, step, opts);
+
 const createDataApi = ({
     getMetadata = defaultGetMetadata,
     queryRange = defaultQueryRange,
+    getFidelity = defaultGetFidelity,
     logHeatmapErrors = true,
 } = {}) => {
     let cachedMetadata = null;
@@ -1059,23 +1108,38 @@ const createDataApi = ({
     // not cover in full is left out. Anything else is fetched in display
     // mode, each column a bucket's median, falling back to the full matrix if
     // that fails.
-    const fetchEntityHeatmap = async (query, metadata, signal, scope = null) => {
+    //
+    // `record`, when given, receives as `record.fetched` what the columns
+    // were fetched with (see `plainFetch`/`displayFetch`).
+    const fetchEntityHeatmap = async (query, metadata, signal, scope = null, record = null) => {
         const meta = metadata || cachedMetadata || await fetchMetadata();
-        const { start, end } = defaultRangeFor(meta);
+        const queried = defaultRangeFor(meta);
+        const { start, end } = queried;
+        const note = (fetched) => { if (record) record.fetched = fetched; };
         if (isRateQuery(query)) {
             const step = heatmapStep(meta, start, end);
-            return restampRateColumns(
+            const res = restampRateColumns(
                 await queryRange(query, start, end, step, 'baseline', signal, 'grid', scope),
                 step,
             );
+            note(plainFetch({ start, end, step }));
+            return res;
         }
         try {
             const decoded = await fetchDisplaySeries(query, meta, signal, scope);
-            const width = displayBucketWidth(start, end, displayStep(meta), displayBudget());
+            // The columns have the width of the response they came from,
+            // which for a cached tile is not the present window's.
+            const f = decoded.fetched;
+            const width = f
+                ? displayBucketWidth(f.start, f.end, f.step, f.points)
+                : displayBucketWidth(start, end, displayStep(meta), displayBudget());
+            note(displayFetch(queried, f));
             return displayAsMatrix(decoded.series, width);
         } catch (_) {
             if (signal && signal.aborted) throw _;
-            return executePromQLRangeQuery(query, meta, signal, 'grid', scope);
+            const res = await executePromQLRangeQuery(query, meta, signal, 'grid', scope);
+            note(plainFetch(queried));
+            return res;
         }
     };
 
@@ -1258,27 +1322,33 @@ const createDataApi = ({
                         const decoded = await fetchDisplaySeries(queries[0].query, metadata, signal, scope);
                         if (superseded()) return;
                         applyDisplayResult(plot, decoded);
+                        plot.fetched = displayFetch(queried, decoded.fetched);
                     } catch (_) {
                         if (superseded()) return;
                         const res = await matrix((q) => executePromQLRangeQuery(q, metadata, signal, 'grid', scope));
                         if (superseded()) return;
                         applyResultToPlot(plot, res);
+                        plot.fetched = plainFetch(queried);
                     }
                 } else if (display && isEntityQuery(plot.promql_query)
                     && plot.opts?.type !== 'histogram') {
-                    const res = await matrix((q) => fetchEntityHeatmap(q, metadata, signal, scope));
+                    const record = { fetched: null };
+                    const res = await matrix((q) => fetchEntityHeatmap(q, metadata, signal, scope, record));
                     if (superseded()) return;
                     applyResultToPlot(plot, res);
+                    plot.fetched = record.fetched;
                 } else {
                     const res = await matrix((q) => executePromQLRangeQuery(q, metadata, signal, 'grid', scope));
                     if (superseded()) return;
                     applyResultToPlot(plot, res);
+                    plot.fetched = plainFetch(queried);
                 }
             } catch (e) {
                 if (superseded()) return;
                 console.error(`Failed to execute PromQL query "${plot.promql_query}":`, e);
                 plot.data = [];
                 plot.boxplot = null;
+                plot.fetched = null;
             }
             if (superseded()) return;
             pinTimeRange(plot, queried);
@@ -1330,10 +1400,12 @@ const createDataApi = ({
         return data;
     };
 
-    const fetchHeatmapForPlot = async (plot) => {
+    // The heatmap query of a histogram chart over the current range: `{
+    // query, start, end, step, stride }`, `stride` the heatmap's column
+    // width, `step` the range query's. null for a chart that has no heatmap.
+    const heatmapQuery = (plot, meta) => {
         const query = plot.promql_query;
         if (!query) return null;
-        const scope = plot.scope ?? null;
 
         // For typed histogram specs, promql_query is already the base metric selector
         let metricSelector;
@@ -1353,8 +1425,7 @@ const createDataApi = ({
         // RangeQuery evaluates over that same range, so a drill-down refetches a
         // finer stride for the narrower window and sharpens it. A manual step
         // override still wins.
-        const meta = cachedMetadata || await fetchMetadata();
-        const { start, end } = defaultRangeFor(meta);
+        const { start, end, step } = defaultRangeFor(meta);
         const span = Math.max(0, end - start);
         const native = nativeInterval(meta);
         const stride = (_stepOverride && _stepOverride > native)
@@ -1363,7 +1434,21 @@ const createDataApi = ({
         // Omit the argument at native resolution: the engine then emits one
         // column per tick, which is finer than any stride we could name.
         const strideSuffix = stride > native ? `, ${stride}` : '';
-        const q = `histogram_heatmap(${metricSelector}${strideSuffix})`;
+        return {
+            query: `histogram_heatmap(${metricSelector}${strideSuffix})`,
+            start,
+            end,
+            step,
+            stride: stride > native ? stride : null,
+        };
+    };
+
+    const fetchHeatmapForPlot = async (plot) => {
+        const scope = plot.scope ?? null;
+        const meta = cachedMetadata || await fetchMetadata();
+        const hq = heatmapQuery(plot, meta);
+        if (!hq) return null;
+        const { query: q, start, end } = hq;
 
         // Prefer the binary body (zero-copy typed arrays, no JSON parse of the
         // triples). queryRangeDisplay returns { buffer } for the octet-stream
@@ -1538,9 +1623,87 @@ const createDataApi = ({
     // The metadata executePromQLRangeQuery reads when given none.
     const currentMetadata = async () => cachedMetadata || await fetchMetadata();
 
+    // The parameters of the range query that drew a dashboard chart, as
+    // `run` in processDashboardData sent it for `plot` and its `queries`
+    // (buildEffectiveQueries): `{ query, start, end, step, points,
+    // rateMode, scope }`, `points` the display budget or null for a plain
+    // range query, and for a display fetch `drawnStart`/`drawnEnd`, the
+    // range its buckets were sized over. Taken from `plot.fetched`, what
+    // the fetch recorded; for a plot not fetched here, computed from the
+    // present range and layout. A chart of several cgroup queries gives
+    // its first: they read the same samplers. null when there is no query.
+    const chartQueryParams = (plot, queries, meta) => {
+        if (!queries || queries.length === 0) return null;
+        const query = queries[0].query;
+        const scope = plot.scope ?? null;
+        if (plot.fetched) return { query, ...plot.fetched, rateMode: 'grid', scope };
+        const { start, end, step } = defaultRangeFor(meta);
+        const base = { query, start, end, step, points: null, rateMode: 'grid', scope };
+        const display = _displayMode && queries.length === 1 && queries[0].label == null;
+        if (display && plotUsesDisplay(plot)) return { ...base, points: displayBudget() };
+        if (display && isEntityQuery(plot.promql_query) && plot.opts?.type !== 'histogram') {
+            return isRateQuery(query)
+                ? { ...base, step: heatmapStep(meta, start, end) }
+                : { ...base, points: displayBudget() };
+        }
+        return base;
+    };
+
+    // The parameters of a histogram chart's heatmap (fetchHeatmapForPlot):
+    // its query, and as the step the heatmap's stride when it has one, the
+    // width of a column; else the range query's step, at which the engine
+    // gives a column per histogram row. null for a chart with no heatmap.
+    const heatmapQueryParams = (plot, meta) => {
+        const hq = heatmapQuery(plot, meta);
+        if (!hq) return null;
+        return {
+            query: hq.query,
+            start: hq.start,
+            end: hq.end,
+            step: hq.stride ?? hq.step,
+            points: null,
+            rateMode: 'grid',
+            scope: plot.scope ?? null,
+        };
+    };
+
+    // The query a single-chart view ran itself (its Execute button, the
+    // samples toggle, a scope): a plain range query over the current range.
+    const rangeQueryParams = (query, meta, rateMode = 'grid', scope = null) => {
+        const { start, end, step } = defaultRangeFor(meta);
+        return { query, start, end, step, points: null, rateMode, scope };
+    };
+
+    // The sampling fidelity (dashboard::fidelity) of a query run with
+    // `params` (chartQueryParams, heatmapQueryParams, rangeQueryParams,
+    // narrowed by fidelity_panel.js zoomedParams), as the backend's
+    // `{ status, data }` or `{ status: 'error', error }`.
+    const fetchFidelity = (params, signal = undefined) => getFidelity(
+        params.query, params.start, params.end, params.step,
+        {
+            points: params.points,
+            rateMode: params.rateMode,
+            scope: params.scope,
+            drawnStart: params.drawnStart ?? null,
+            drawnEnd: params.drawnEnd ?? null,
+            signal,
+        },
+    );
+
+    // A range query of the baseline over [start, end] at `step`, on the step
+    // grid, with `scope`: with start = end, `query` evaluated at that one
+    // instant.
+    const queryBaseline = (query, start, end, step, signal = undefined, scope = null) =>
+        queryRange(query, start, end, step, 'baseline', signal, 'grid', scope);
+
     return {
         executePromQLRangeQuery,
         currentMetadata,
+        chartQueryParams,
+        heatmapQueryParams,
+        rangeQueryParams,
+        fetchFidelity,
+        queryBaseline,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1558,6 +1721,11 @@ const defaultDataApi = createDataApi();
 const {
     executePromQLRangeQuery,
     currentMetadata,
+    chartQueryParams,
+    heatmapQueryParams,
+    rangeQueryParams,
+    fetchFidelity,
+    queryBaseline,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1581,6 +1749,11 @@ setChartHost({
 export {
     executePromQLRangeQuery,
     currentMetadata,
+    chartQueryParams,
+    heatmapQueryParams,
+    rangeQueryParams,
+    fetchFidelity,
+    queryBaseline,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,

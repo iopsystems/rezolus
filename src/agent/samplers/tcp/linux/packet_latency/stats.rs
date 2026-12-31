@@ -38,3 +38,22 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
     metadata = { unit = "nanoseconds", sampler = "tcp_packet_latency"}
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
+
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("tcp_packet_latency"),
+    "tcp_packet_latency_bpf_programs",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "tcp_packet_latency", acq_group = "tcp_packet_latency_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);

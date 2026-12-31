@@ -10,9 +10,11 @@ mod bpf {
     include!(concat!(env!("OUT_DIR"), "/network_interfaces.bpf.rs"));
 }
 
+mod reasons;
 mod stats;
 
 use bpf::*;
+use reasons::*;
 use stats::*;
 
 use crate::agent::*;
@@ -23,6 +25,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
     if !config.enabled(NAME) {
         return Ok(None);
     }
+
+    let reasons = drop_reason_table(config.general().btf_path());
 
     let counters = vec![
         &NETWORK_DROP,
@@ -37,6 +41,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         BpfProgStats {
             run_time: &BPF_RUN_TIME,
             run_count: &BPF_RUN_COUNT,
+            recursion_misses: &BPF_RECURSION_MISSES,
+            programs: &BPF_PROGRAMS_ACQ,
         },
         ModSkelBuilder::default,
     )
@@ -58,9 +64,48 @@ fn init(config: Arc<Config>) -> SamplerResult {
         ("bnxt_tx_timeout", "bnxt_en"),
         ("tg3_tx_timeout", "tg3"),
     ])
+    // The drop reasons `kfree_skb` counts, by the running kernel's values.
+    // Read-only data: the verifier sees the table the agent wrote here.
+    .pre_load(move |open| {
+        let rodata = open
+            .maps
+            .rodata_data
+            .as_mut()
+            .expect("the program declares read-only data");
+        rodata.counted_reasons = reasons.counted;
+    })
     .build()?;
 
     Ok(Some(Box::new(bpf)))
+}
+
+/// The drop reasons to count, from `enum skb_drop_reason` in the BTF the
+/// program is relocated against. With no BTF to read, nothing is counted;
+/// libbpf then has none to relocate against either, and the load fails.
+fn drop_reason_table(btf_path: Option<&str>) -> ReasonTable {
+    let Some(enumerators) = btf_enum_values(btf_path, DROP_REASON_ENUM) else {
+        warn!("{NAME}: could not read the kernel's BTF; network_drop counts nothing");
+        return ReasonTable::new(std::iter::empty());
+    };
+
+    let table = ReasonTable::new(enumerators.iter().map(|(n, v)| (n.as_str(), *v)));
+
+    if enumerators.is_empty() {
+        debug!(
+            "{NAME}: the kernel's BTF has no enum {DROP_REASON_ENUM}; network_drop counts nothing"
+        );
+    } else if !table.missing.is_empty() {
+        debug!(
+            "{NAME}: drop reasons this kernel does not define, not counted: {}",
+            table.missing.join(", ")
+        );
+    }
+    for (name, value) in &table.out_of_range {
+        warn!("{NAME}: drop reason {name} is {value}, outside the table of {DROP_REASONS}; not counted");
+    }
+    debug!("{NAME}: counting {} drop reasons", table.count());
+
+    table
 }
 
 #[distributed_slice(SAMPLERS)]

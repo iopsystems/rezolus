@@ -42,6 +42,8 @@ mod cgroup_group_query_test;
 pub(crate) mod combined_test;
 #[cfg(test)]
 mod dashboard_queries_test;
+#[cfg(test)]
+mod fidelity_test;
 mod follow;
 pub(crate) mod legacy_load;
 mod live;

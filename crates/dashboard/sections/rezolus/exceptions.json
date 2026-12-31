@@ -248,6 +248,28 @@
               ]
             }
           ]
+        },
+        {
+          "name": "Throttle Duration",
+          "description": "How long each throttle lasted, host-wide: one value per throttle of one cgroup's runqueue on one CPU, added when the throttle ends. The per-cgroup Throttled Time plots and the Cgroups page show which cgroup was throttled.",
+          "plots": [
+            {
+              "when": {
+                "present": "cpu_throttle_duration"
+              },
+              "then": [
+                {
+                  "kind": "latency",
+                  "title": "Throttle Duration",
+                  "id": "cpu-throttle-duration",
+                  "axis_label": "Duration",
+                  "unit_system": "time",
+                  "query": "cpu_throttle_duration",
+                  "width": "full"
+                }
+              ]
+            }
+          ]
         }
       ]
     },

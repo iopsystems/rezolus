@@ -173,7 +173,7 @@ fn plot_values(data: &dyn MetricsSource, section: &serde_json::Value, id: &str) 
 
 /// The uuids of the sources of the recording of the archive at `path` whose
 /// labels include `key=value`.
-fn uuids_of(path: &Path, key: &str, value: &str) -> Vec<String> {
+pub(crate) fn uuids_of(path: &Path, key: &str, value: &str) -> Vec<String> {
     let readers = crate::rez_reader::RezReader::open_recordings(
         path,
         metriken_storage::BufferPool::new(16 << 20),

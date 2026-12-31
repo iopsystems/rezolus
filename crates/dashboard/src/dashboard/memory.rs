@@ -95,6 +95,30 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
             Plot::counter("Throttle Evaluations", "throttle-checks", Unit::Count),
             "sum(irate(writeback_throttle_checks[5m]))".to_string(),
         );
+        // Per cgroup of the throttled writer, with the sampler's
+        // `cgroup_attribution` on.
+        if has_metric(data, "cgroup_writeback_throttle_events") {
+            throttle.plot_promql(
+                Plot::counter(
+                    "Throttle Events (Per-Cgroup)",
+                    "throttle-events-per-cgroup",
+                    Unit::Count,
+                )
+                .with_style(ChartStyle::Multi),
+                "sum by (name) (irate(cgroup_writeback_throttle_events[5m]))".to_string(),
+            );
+            throttle.plot_promql(
+                Plot::counter(
+                    "Mean Throttle Sleep (Per-Cgroup)",
+                    "throttle-mean-sleep-per-cgroup",
+                    Unit::Time,
+                )
+                .with_style(ChartStyle::Multi),
+                "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+                 sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    .to_string(),
+            );
+        }
 
         let flusher = usage.subgroup("Flusher");
         flusher.describe(
@@ -519,6 +543,35 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
 
     view.group(usage);
 
+    if has_metric(data, "memory_errors_corrected") {
+        let mut errors = Group::new("Errors", "errors");
+
+        let edac = errors.subgroup("Memory Errors");
+        edac.describe(
+            "Memory errors the EDAC driver reported in the 5 minutes to each point, per memory \
+             controller. A corrected count that keeps rising is the usual early sign of a \
+             failing DIMM. Uncorrected errors (including deferred and fatal) were not \
+             corrected by ECC; the kernel notes that some are in memory not in use or are \
+             recovered by a retry. Absent where no EDAC driver is bound, and blind to errors \
+             firmware handles without forwarding them to EDAC and, on x86, to corrected errors \
+             the kernel's Corrected Errors Collector holds back.",
+        );
+        // increase, not irate: an error is rare, and a per-second rate shows
+        // one as a spike a sample wide that a zoomed-out chart can drop. A
+        // windowed count is a value at a point, so the plot is a gauge whose
+        // unit is errors, not errors per second.
+        edac.plot_promql(
+            Plot::gauge("Corrected", "memory-errors-corrected", Unit::Count),
+            "sum by (controller) (increase(memory_errors_corrected[5m]))".to_string(),
+        );
+        edac.plot_promql(
+            Plot::gauge("Uncorrected", "memory-errors-uncorrected", Unit::Count),
+            "sum by (controller) (increase(memory_errors_uncorrected[5m]))".to_string(),
+        );
+
+        view.group(errors);
+    }
+
     if has_metric(data, "memory_numa_local") {
         let mut numa = Group::new("NUMA", "numa");
 
@@ -735,5 +788,43 @@ mod tests {
         assert!(j.contains("\"writeback_throttle_latency\""));
         assert!(j.contains("sum by (reason) (irate(writeback_runs[5m]))"));
         assert!(j.contains("sum(irate(writeback_pages_written[5m]))"));
+        // No per-cgroup series in this recording: no per-cgroup plots.
+        assert!(!j.contains("cgroup_writeback"));
+    }
+
+    /// With the sampler's `cgroup_attribution` on, the throttle subgroup
+    /// adds events and mean sleep by cgroup.
+    #[test]
+    fn per_cgroup_throttle_series_add_per_cgroup_plots() {
+        let view = generate(
+            &store_with(&[
+                "memory_total",
+                "writeback_runs",
+                "cgroup_writeback_throttle_events",
+            ]),
+            vec![],
+        );
+        let j = json(&view);
+        assert!(j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"));
+        // The whole query: time over events is already in nanoseconds, the
+        // base of `Unit::Time`, so any scaling would be wrong.
+        assert!(j.contains(
+            "\"promql_query\":\"sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+             sum by (name) (irate(cgroup_writeback_throttle_events[5m]))\""
+        ));
+    }
+
+    #[test]
+    fn the_edac_sampler_adds_a_memory_errors_group() {
+        let view = generate(
+            &store_with(&["memory_total", "memory_errors_corrected"]),
+            vec![],
+        );
+        let j = json(&view);
+        assert!(j.contains("sum by (controller) (increase(memory_errors_corrected[5m]))"));
+        assert!(j.contains("sum by (controller) (increase(memory_errors_uncorrected[5m]))"));
+
+        let view = generate(&store_with(&["memory_total"]), vec![]);
+        assert!(!json(&view).contains("memory_errors"));
     }
 }
