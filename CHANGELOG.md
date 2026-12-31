@@ -522,6 +522,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
+  With `reserved_pmu_cpus` set and too few counters left on those CPUs,
+  `/samplers`, `/status`, `rezolus status` and a recording's sampler status
+  called it `active`, and `rezolus status` exited 0 instead of 1. The CPU
+  counts are now reported together with any program that did not attach.
+- **`cpu_dtlb` is charged one PMU counter on AMD Zen and ARM Neoverse/Graviton,
+  where it opens one.** It was planned with two everywhere, so with one
+  counter free it was reported `pmu-starved` although it would have fit, and
+  the logged core demand was one too high. On a processor it has no
+  events for, it is charged none and reads `unsupported`; it read `failed` or
+  `pmu-starved` before.
+- **An unknown name in `[general] pmu_priority` is warned about at startup**,
+  naming the entry and the PMU samplers. It is still ignored, as before.
 - **A per-entity gauge heatmap drawn from cached data after a zoom or a
   resize uses the width its columns were fetched at.** The 6.0 prereleases
   used the width that the present window would give. (#1768)
@@ -617,6 +630,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   thread with that id, and could be of any length. On x86_64, earlier agents
   recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
+- **`blockio_errors` files errors under their class on Linux 5.8 to 5.15,
+  and an invalid request under `error="other"` on 6.11 and later.** From
+  5.8 to 5.15 the `block_rq_complete` tracepoint reports a failed request's
+  errno rather than its `blk_status_t`, and the `blockio` sampler compared
+  it with status numbers only, so on those kernels every error was counted
+  under `other`. The errnos are now classified too, into the same classes
+  as the statuses they stand for. On 6.11 and later, status 19 is
+  `BLK_STS_INVAL`, an invalid size or alignment, which the sampler counted
+  under `target` as if it were a reservation conflict; it is now counted
+  under `other`. A reservation conflict is status 6 (`BLK_STS_NEXUS`, named
+  `BLK_STS_RESV_CONFLICT` from 6.5) and is still counted under `target`.
+  `docs/metrics.md` now lists `blockio_errors` and the statuses in each
+  class.
 - **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
   Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
   the query engine refuses, since `cpu_usage` is a counter, and

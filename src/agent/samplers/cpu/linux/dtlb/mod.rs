@@ -35,6 +35,13 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
+    if get_events().is_none() {
+        return Err(crate::agent::sampler_status::Unsupported(
+            "no DTLB miss events are known for this processor".to_string(),
+        )
+        .into());
+    }
+
     let inner = DtlbInner::new()?;
 
     Ok(Some(Box::new(Dtlb {
@@ -269,54 +276,23 @@ fn open_group(
     Ok(std::iter::once(load_miss).chain(store_miss).collect())
 }
 
+/// The events to open on this host, from the table the PMU plan charges the
+/// sampler by (`crate::agent::samplers::cpu::dtlb_events`). A CPU whose store
+/// event does not open uses one counter fewer than it was charged.
 fn get_events() -> Option<(LowLevelEvent, Option<LowLevelEvent>)> {
     const PERF_TYPE_RAW: u32 = 4;
 
-    if let Ok(uarch) = archspec::cpu::host().map(|u| u.name().to_owned()) {
-        let events = match uarch.as_str() {
-            // AMD Zen family
-            // L1_DTLB_MISS: Event 0x45, Umask 0xFF (all page sizes)
-            // AMD doesn't have a separate store miss event, uses same counter
-            "zen" | "zen2" | "zen3" | "zen4" | "zen5" => {
-                let load_config = (0xFF << 8) | 0x45; // L1_DTLB_MISS all
-                (
-                    LowLevelEvent::new(PERF_TYPE_RAW, load_config),
-                    None, // AMD uses same event for loads and stores
-                )
-            }
-
-            // Intel server CPUs
-            // DTLB_LOAD_MISSES.MISS_CAUSES_A_WALK: Event 0x08, Umask 0x01
-            // DTLB_STORE_MISSES.MISS_CAUSES_A_WALK: Event 0x49, Umask 0x01
-            "skylake" | "skylake_avx512" | "cascadelake" | "icelake" | "sapphirerapids"
-            | "emeraldrapids" | "graniterapids" | "haswell" | "broadwell" => {
-                let load_config = (0x01 << 8) | 0x08; // DTLB_LOAD_MISSES.MISS_CAUSES_A_WALK
-                let store_config = (0x01 << 8) | 0x49; // DTLB_STORE_MISSES.MISS_CAUSES_A_WALK
-                (
-                    LowLevelEvent::new(PERF_TYPE_RAW, load_config),
-                    Some(LowLevelEvent::new(PERF_TYPE_RAW, store_config)),
-                )
-            }
-
-            // ARM Graviton / Neoverse
-            // L1D_TLB_REFILL: Event 0x05 (L1 DTLB refill)
-            // ARM doesn't distinguish load vs store TLB misses at this level
-            "neoverse_n1" | "neoverse_v1" | "neoverse_n2" | "neoverse_v2" | "graviton2"
-            | "graviton3" | "graviton4" | "cortex_a72" => (
-                LowLevelEvent::new(PERF_TYPE_RAW, 0x05), // L1D_TLB_REFILL
-                None,                                    // No separate store event
-            ),
-
-            _ => {
-                debug!("unsupported microarchitecture for DTLB metrics: {uarch}");
-                return None;
-            }
-        };
-
-        Some(events)
-    } else {
-        None
-    }
+    let uarch = crate::agent::samplers::cpu::dtlb_events::host_uarch()?;
+    let Some(events) = crate::agent::samplers::cpu::dtlb_events::for_uarch(&uarch) else {
+        debug!("unsupported microarchitecture for DTLB metrics: {uarch}");
+        return None;
+    };
+    Some((
+        LowLevelEvent::new(PERF_TYPE_RAW, events.load),
+        events
+            .store
+            .map(|store| LowLevelEvent::new(PERF_TYPE_RAW, store)),
+    ))
 }
 
 fn logical_cores() -> Result<Vec<usize>, std::io::Error> {
