@@ -56,11 +56,11 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // class 20; durability calls are class 16. aarch64 has only the
         // `*at` forms of the path calls (`openat`, `newfstatat`,
         // `readlinkat`, `faccessat`).
-        "open" | "openat" | "openat2" | "close" | "creat" | "lseek" | "readlink"
-        | "readlinkat" | "stat" | "fstat" | "lstat" | "newfstatat" | "statx" | "access"
-        | "faccessat" | "faccessat2" | "chdir" | "fchdir" | "getcwd" | "getdents"
-        | "getdents64" | "readdir" | "getxattr" | "lgetxattr" | "fgetxattr" | "getxattrat"
-        | "listxattr" | "llistxattr" | "flistxattr" | "listxattrat" | "file_getattr" => 9,
+        "open" | "openat" | "openat2" | "close" | "creat" | "lseek" | "readlink" | "readlinkat"
+        | "stat" | "fstat" | "lstat" | "newfstatat" | "statx" | "access" | "faccessat"
+        | "faccessat2" | "chdir" | "fchdir" | "getcwd" | "getdents" | "getdents64" | "readdir"
+        | "getxattr" | "lgetxattr" | "fgetxattr" | "getxattrat" | "listxattr" | "llistxattr"
+        | "flistxattr" | "listxattrat" | "file_getattr" => 9,
 
         // 10: Memory management
         "mmap" | "munmap" | "mprotect" | "mremap" | "madvise" | "mincore" | "mlock" | "munlock"
