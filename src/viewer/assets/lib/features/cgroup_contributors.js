@@ -14,11 +14,12 @@
 // panel sends two instant queries at the end of the range in view
 // (`contributorQueries`): what the host counted over the range, and what
 // each cgroup did. Each is a subquery that sums the increase over every step
-// of the range (`subqueryStep`). A cgroup that exits inside the range, or
-// whose slot is given to another cgroup, loses what it counted after the
-// last step at or before its last sample, which is less than one step; a
-// cgroup whose samples all fall between two steps is not counted. The panel
-// names the step. A range reaching past the end of the data reads the part
+// of the range (`subqueryStep`). A series' increase runs from its first
+// sample to its last, so what a cgroup counted before its first sample or
+// after its last is in the host's value and in no cgroup's; a cgroup also
+// loses what it counted after the last step at or before its last sample,
+// which is less than one step, and a cgroup whose samples all fall between
+// two steps is not counted. The panel lists these with the step. A range reaching past the end of the data reads the part
 // the data cover, to within one sampling interval. Everything goes through
 // the range query and metric catalog APIs, which the server and the WASM
 // viewer both answer, so no backend has its own code for this panel.
@@ -27,14 +28,23 @@ import { formatInstant } from './fidelity_panel.js';
 
 // A pair of a host-wide counter and its per-cgroup counter whose sum over
 // cgroups should equal the host's value (see the BPF programs each `note`
-// names). Every event is charged to one cgroup, the task's cpu controller
-// task group, never also to its ancestors, so nested cgroups are not counted
-// twice; the root cgroup is recorded as `/`. What no cgroup accounts for can
-// be counts in a cgroup the agent had no name for yet (a slot with counts
-// but no name is not published), in cgroups whose id is past the sampler's
-// MAX_CGROUPS (4096), counts lost when a removed cgroup's slot was reused,
-// or what a cgroup counted after the last subquery step before it exited
-// (`subqueryStep`).
+// names). Each task's events are charged to one cgroup, the task's cpu
+// controller task group, never also to its ancestors, so nested cgroups are
+// not counted twice; the root cgroup is recorded as `/`. The host's CPU usage
+// also has softirq time on an idle CPU (`softirq_exit` adds it to the
+// host's system time when the current pid is 0), which no cgroup is charged
+// (`hostOnlyTime`). What else no cgroup accounts for (`unaccountedNote`):
+// for cycles and instructions, what a task has counted since its CPU last
+// switched tasks (`lags`); what a cgroup counted before its first sample or
+// after its last, or after the last subquery step before its last sample
+// (`subqueryStep`); counts in a cgroup the agent had no name for yet (a slot
+// with counts but no name is not published), in cgroups whose id is past
+// the sampler's MAX_CGROUPS (4096), and counts lost when a removed cgroup's
+// slot was reused.
+//
+// `hostOnlyTime`: a part of the host's value no cgroup is charged, `{ text,
+// label, value }`: it is in the host's series whose `label` is `value`
+// alone, so a chart filtered to other values is not told of it.
 //
 // `carry`: labels a host matcher may name; the matcher is sent to both
 // sides. `hostOnly`: a label the host must be filtered on (to one of the
@@ -42,12 +52,18 @@ import { formatInstant } from './fidelity_panel.js';
 // host must be filtered on (to one of the listed values), sent to both
 // sides. Any other label on the host side means the cgroup side cannot be
 // filtered the same way, and the chart is not offered the table. `unit` is
-// the counters' unit.
+// the counters' unit. `lags`: the cgroup side is charged at a context
+// switch, after the host's counter has counted.
 export const CGROUP_PAIRS = [
     {
         host: 'cpu_usage', cgroup: 'cgroup_cpu_usage', carry: ['state'],
         unit: 'nanoseconds',
-        note: 'cpu/linux/usage: both sides take the same utime/stime delta in cpuacct_account_field.',
+        hostOnlyTime: {
+            text: 'softirq time on an idle CPU, which the host counts as system time and charges to no cgroup',
+            label: 'state',
+            value: 'system',
+        },
+        note: 'cpu/linux/usage: both sides take the same utime/stime delta in cpuacct_account_field; softirq_exit adds softirq time on an idle CPU (pid 0) to the host\'s system time alone.',
     },
     {
         host: 'cpu_usage_exited_tasks', cgroup: 'cgroup_cpu_usage_exited_tasks',
@@ -56,7 +72,7 @@ export const CGROUP_PAIRS = [
     },
     {
         host: 'cpu_cycles', cgroup: 'cgroup_cpu_cycles', lags: true,
-        note: 'cpu/linux/perf: the cgroup side is charged at the next context switch, so over a short range it lags or exceeds the host.',
+        note: 'cpu/linux/perf: credit charges the counter\'s advance since the CPU\'s last switch to the task switched out, so over a short range the cgroups lag or exceed the host; a switch whose read failed charges nothing.',
     },
     {
         host: 'cpu_instructions', cgroup: 'cgroup_cpu_instructions', lags: true,
@@ -219,8 +235,15 @@ const selector = (metric, matchers) => (matchers.length === 0
     ? metric
     : `${metric}{${matchers.map((x) => `${x.label}${x.op}${x.value}`).join(', ')}}`);
 
-// A range in seconds as a PromQL duration, in whole milliseconds.
-export const promDuration = (seconds) => `${Math.max(1, Math.round(seconds * 1000))}ms`;
+// A range in seconds as a PromQL duration, in whole milliseconds. PromQL's
+// parser reads each number of a duration as 32 bits, so a range of 2^32 ms
+// (49.7 days) or more is written in seconds and milliseconds.
+export const promDuration = (seconds) => {
+    const ms = Math.max(1, Math.round(seconds * 1000));
+    if (ms < 2 ** 32) return `${ms}ms`;
+    const rest = ms % 1000;
+    return `${Math.floor(ms / 1000)}s${rest ? `${rest}ms` : ''}`;
+};
 
 // How many subquery steps a range is cut into at most, the fraction of the
 // sampling interval a step need not be finer than, and how many steps a
@@ -239,7 +262,8 @@ export const MIN_SUBQUERY_POINTS = 10;
 // ends, so each end of the range is read up to one step off. A series that
 // ends inside the range loses what it counted after the last step at or
 // before its last sample, which is less than one step, and a series whose
-// samples all fall between two steps is not counted. A short range has a
+// samples all fall between two steps is not counted. What a cgroup counted
+// before its first sample or after its last is lost at any step. A short range has a
 // short step and loses little (a 31 s zoom of a 1 s recording read 1.4% low
 // at a 1 s step and 0.1% at 100 ms); over a long range the step is long (8.64
 // s over a day), and many short-lived cgroups each lose up to that much
@@ -394,33 +418,60 @@ export const formatStep = (seconds) => {
     return sec ? `${mnt}m ${sec}s` : `${mnt}m`;
 };
 
+// Whether a host selector's matchers on `label` can select series whose
+// `label` is `value`. A regex this cannot compile is taken to select them.
+const selects = (matchers, label, value) => matchers.every((x) => {
+    if (x.label !== label) return true;
+    const v = unquote(x.value);
+    if (v == null) return true;
+    if (x.op === '=') return v === value;
+    if (x.op === '!=') return v !== value;
+    let re;
+    try {
+        re = new RegExp(`^(?:${v})$`);
+    } catch {
+        return true;
+    }
+    return x.op === '=~' ? re.test(value) : !re.test(value);
+});
+
 // What the panel says under its table about the part no cgroup accounts
-// for; `step` is the subquery step the table was read at, in seconds.
-export const unaccountedText = (table, pair, step) => {
-    if (!table.unaccounted) return 'The host has no value over this range.';
+// for: `{ lead, reasons }`, a sentence with the amount and what it can be,
+// the reason most likely for the chart first. `step` is the subquery step
+// the table was read at, in seconds; `hostMatchers` the host selector's.
+export const unaccountedNote = (table, pair, step, hostMatchers = []) => {
+    if (!table.unaccounted) return { lead: 'The host has no value over this range.', reasons: [] };
     const { value, share } = table.unaccounted;
     const amount = formatAmount(Math.abs(value), pair.unit);
     const pct = share == null ? '' : ` (${formatShare(Math.abs(share))} of the host's value)`;
     if (value > 0) {
-        return `No cgroup accounts for ${amount}${pct}. It can be what a cgroup counted in the last `
-            + `${formatStep(step)} before it exited (the table is read in steps of that length, and a `
-            + 'cgroup that lived only between two steps is not counted), counts in cgroups the agent '
-            + 'had no name for yet, in cgroups with an id of 4096 or above, or counts lost when a '
-            + 'removed cgroup\'s slot was reused.';
+        const reasons = [];
+        const extra = pair.hostOnlyTime;
+        if (extra && selects(hostMatchers, extra.label, extra.value)) reasons.push(extra.text);
+        if (pair.lags) reasons.push('what a task has counted since its CPU last switched tasks');
+        reasons.push(
+            'what a cgroup counted before its first sample or after its last',
+            `what a cgroup counted in the last ${formatStep(step)} before its last sample (the table is `
+                + 'read in steps of that length, and a cgroup that lived only between two steps is not counted)',
+            'counts in cgroups the agent had no name for yet',
+            'counts in cgroups with an id of 4096 or above',
+            'counts lost when a removed cgroup\'s slot was reused',
+        );
+        return { lead: `No cgroup accounts for ${amount}${pct}. It can be:`, reasons };
     }
     if (value < 0) {
-        const why = [];
+        const reasons = [];
         if (pair.lags) {
-            why.push('The cgroups are charged at each context switch, after the host\'s counter has '
-                + 'counted, so over a short range they can exceed it.');
+            reasons.push('the cgroups are charged at each context switch, after the host\'s counter has '
+                + 'counted, so over a short range they can exceed it');
         }
-        why.push('The metric engine holds a series\' last rate for up to one sampling interval past its '
+        reasons.push('the metric engine holds a series\' last rate for up to one sampling interval past its '
             + 'last sample, so a cgroup that exited shortly before the end of the range can be counted '
-            + 'for a little longer than it ran, and the two sides can be read at slightly different '
-            + 'instants.');
-        return `The cgroups exceed the host by ${amount}${pct}. ${why.join(' ')}`;
+            + 'for a little longer than it ran',
+        'the two sides can be read at slightly different instants');
+        return { lead: `The cgroups exceed the host by ${amount}${pct}. It can be that:`, reasons };
     }
-    return 'The cgroups account for all of the host\'s value.';
+    return { lead: 'The cgroups account for all of the host\'s value.', reasons: [] };
 };
 
 // How long after a failed probe the same probe may be sent again.
@@ -576,6 +627,11 @@ export class ContributorRequests {
 
 const cgroupLabel = (r) => (r.name ? r.name : '(no name)');
 
+const unaccountedView = ({ lead, reasons }) => m('div.contributors-unaccounted', [
+    m('p', lead),
+    reasons.length > 0 && m('ul', reasons.map((x) => m('li', x))),
+]);
+
 // attrs: { open, onToggle(open), requests: ContributorRequests, params:
 // `{ start, end, scope, interval }` of the range in view, recording: a line naming the
 // recording the values come from, or null }. Renders nothing until the
@@ -628,7 +684,7 @@ export const ContributorPanel = {
                         t.host != null && row('.host', `Host (${pair.host})`, null, t.host, t.host > 0 ? 1 : null),
                     ]),
                 ]),
-                m('p.contributors-unaccounted', unaccountedText(t, pair, requests.queries?.step)),
+                unaccountedView(unaccountedNote(t, pair, requests.queries?.step, requests.match.hostMatchers)),
             ];
         }
         return m('section.contributors-panel.open', [

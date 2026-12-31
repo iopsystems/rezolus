@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { formatInstant } from '../src/viewer/assets/lib/features/fidelity_panel.js';
 import {
     CGROUP_PAIRS, matchPair, contributorQueries, contributorTable, promDuration,
-    formatAmount, formatShare, unaccountedText, probeQuery, probeFound, subqueryStep, SUBQUERY_POINTS,
+    formatAmount, formatShare, unaccountedNote, probeQuery, probeFound, subqueryStep, SUBQUERY_POINTS,
     formatStep,
     PROBE_RETRY_MS, ContributorRequests, ContributorPanel,
 } from '../src/viewer/assets/lib/features/cgroup_contributors.js';
@@ -23,6 +23,12 @@ globalThis.m = globalThis.m || ((tag, ...rest) => {
     return { tag, attrs, children: rest.length === 1 ? rest[0] : rest };
 });
 globalThis.m.redraw = globalThis.m.redraw || (() => {});
+
+// The note under the table as one string: the lead, then each reason.
+const unaccountedText = (...args) => {
+    const n = unaccountedNote(...args);
+    return [n.lead, ...n.reasons].join(' | ');
+};
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -128,6 +134,56 @@ test('the queries sum each step\'s increase over the range, both sides at one st
     assert.equal(promDuration(0), '1ms');
 });
 
+test('a range of 2^32 ms or more is written in seconds and milliseconds', () => {
+    // PromQL's parser reads each number of a duration as 32 bits.
+    assert.equal(promDuration((2 ** 32 - 1) / 1000), '4294967295ms');
+    assert.equal(promDuration(2 ** 32 / 1000), '4294967s296ms');
+    assert.equal(promDuration(17141150.007), '17141150s7ms');
+    assert.equal(promDuration(86400 * 60), '5184000s');
+    const mm = matchPair('sum(irate(cpu_usage[5m]))');
+    const q = contributorQueries(mm, 0, 86400 * 60, 1);
+    assert.equal(q.host, 'sum(sum_over_time(increase(cpu_usage[518400ms])[5184000s:518400ms]))');
+});
+
+test('the reasons for an unaccounted part: the most likely for the chart first, none that cannot apply', () => {
+    const t = contributorTable(matrix([[{}, 100]]), matrix([[{ name: '/a', id: '2' }, 90]]));
+    const reasons = (query) => {
+        const mm = matchPair(query);
+        return unaccountedNote(t, mm.pair, 0.1, mm.hostMatchers).reasons;
+    };
+    const SOFTIRQ = /^softirq time on an idle CPU, which the host counts as system time/;
+    const LAG = 'what a task has counted since its CPU last switched tasks';
+    const EDGES = 'what a cgroup counted before its first sample or after its last';
+    // CPU usage: the softirq time first, unless the chart cannot hold system time.
+    for (const q of ['sum(irate(cpu_usage[5m]))', 'sum(irate(cpu_usage{state="system"}[5m]))',
+        'sum(irate(cpu_usage{state!="user"}[5m]))', 'sum(irate(cpu_usage{state=~"sys.*"}[5m]))']) {
+        const rs = reasons(q);
+        assert.match(rs[0], SOFTIRQ, q);
+        assert.equal(rs[1], EDGES, q);
+        assert.ok(!rs.includes(LAG), q);
+    }
+    for (const q of ['sum(irate(cpu_usage{state="user"}[5m]))', 'sum(irate(cpu_usage{state!="system"}[5m]))',
+        'sum(irate(cpu_usage{state=~"u.*"}[5m]))', 'sum(irate(cpu_usage{state!~"system"}[5m]))']) {
+        const rs = reasons(q);
+        assert.equal(rs[0], EDGES, q);
+        assert.ok(!rs.some((x) => SOFTIRQ.test(x)), q);
+    }
+    // Cycles and instructions: what a task counted since the last switch.
+    for (const q of ['sum(irate(cpu_cycles[5m]))', 'sum(irate(cpu_instructions[5m]))']) {
+        const rs = reasons(q);
+        assert.deepEqual(rs.slice(0, 2), [LAG, EDGES], q);
+        assert.ok(!rs.some((x) => SOFTIRQ.test(x)), q);
+    }
+    // Any other pair: neither.
+    const rs = reasons('sum(irate(scheduler_runqueue_wait[5m]))');
+    assert.equal(rs[0], EDGES);
+    assert.equal(rs.length, 5);
+    for (const pair of CGROUP_PAIRS) {
+        assert.equal(!!pair.hostOnlyTime, pair.host === 'cpu_usage', pair.host);
+        assert.equal(!!pair.lags, pair.host === 'cpu_cycles' || pair.host === 'cpu_instructions', pair.host);
+    }
+});
+
 test('the subquery step: the range over 10000, no finer than a tenth of the interval, in whole ms', () => {
     assert.equal(subqueryStep(300, 1), 0.1);
     assert.equal(subqueryStep(31.43, 1), 0.1);
@@ -226,7 +282,7 @@ test('cgroups that exceed the host give a negative remainder', () => {
     assert.deepEqual(t.unaccounted, { value: -10, share: -0.1 });
     assert.equal(t.rest, null);
     const pair = CGROUP_PAIRS.find((p) => p.host === 'cpu_cycles');
-    assert.match(unaccountedText(t, pair, 1), /^The cgroups exceed the host by 10 \(10% of the host's value\)\. .*context switch/);
+    assert.match(unaccountedText(t, pair, 1), /^The cgroups exceed the host by 10 \(10% of the host's value\)\. It can be that: \| .*context switch/);
     const cpu = CGROUP_PAIRS.find((p) => p.host === 'cpu_usage');
     const text = unaccountedText(t, cpu, 1);
     assert.doesNotMatch(text, /context switch/);
@@ -240,8 +296,9 @@ test('the remainder names the step it was read at, for a short and a day-long ra
     const mm = matchPair('sum(irate(cpu_usage[5m]))');
     const short = contributorQueries(mm, 0, 31, 1).step;
     const day = contributorQueries(mm, 0, 86400, 1).step;
-    assert.match(unaccountedText(t, pair, short), /what a cgroup counted in the last 100 ms before it exited/);
-    assert.match(unaccountedText(t, pair, day), /what a cgroup counted in the last 8\.64 s before it exited/);
+    assert.match(unaccountedText(t, pair, short), /\| what a cgroup counted in the last 100 ms before its last sample \(/);
+    assert.match(unaccountedText(t, pair, day), /\| what a cgroup counted in the last 8\.64 s before its last sample \(/);
+    assert.match(unaccountedText(t, pair, day), /\| what a cgroup counted before its first sample or after its last \|/);
     assert.match(unaccountedText(t, pair, day), /a cgroup that lived only between two steps is not counted/);
     assert.equal(formatStep(0.001), '1 ms');
     assert.equal(formatStep(0.5), '500 ms');
@@ -532,7 +589,25 @@ test('the table states the end of the range in local time, the rows, the rest an
     assert.doesNotMatch(text, /Z\)/);
     assert.match(text, /"\/a"/);
     assert.match(text, /60 s/);
-    assert.match(text, /No cgroup accounts for 10 s \(10% of the host's value\)\. It can be what a cgroup counted in the last 100 ms before it exited \(the table is read in steps of that length, and a cgroup that lived only between two steps is not counted\), counts in cgroups the agent had no name for yet, in cgroups with an id of 4096 or above, or counts lost when a removed cgroup's slot was reused\./);
+    assert.match(text, /No cgroup accounts for 10 s \(10% of the host's value\)\. It can be:/);
+    const items = [];
+    const walk = (v) => {
+        if (Array.isArray(v)) { v.forEach(walk); return; }
+        if (v && typeof v === 'object') {
+            if (v.tag === 'li') items.push(v.children);
+            walk(v.children);
+        }
+    };
+    walk(ContributorPanel.view({ attrs: { open: true, onToggle() {}, requests: req, params } }));
+    assert.deepEqual(items, [
+        'softirq time on an idle CPU, which the host counts as system time and charges to no cgroup',
+        'what a cgroup counted before its first sample or after its last',
+        'what a cgroup counted in the last 100 ms before its last sample (the table is read in steps '
+            + 'of that length, and a cgroup that lived only between two steps is not counted)',
+        'counts in cgroups the agent had no name for yet',
+        'counts in cgroups with an id of 4096 or above',
+        'counts lost when a removed cgroup\'s slot was reused',
+    ]);
 });
 
 test('an old probe failing after the range changed leaves no failure behind', async () => {

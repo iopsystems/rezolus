@@ -175,7 +175,7 @@ test('opened from the link: the catalog, then the two queries at the end of the 
     const text = JSON.stringify(panel);
     assert.match(text, /\/to60/);
     assert.match(text, /No cgroup accounts for 10 s/);
-    assert.match(text, /in the last 100 ms before it exited/);
+    assert.match(text, /in the last 100 ms before its last sample/);
     assert.equal(node.attrs.recording, null, 'one recording: no line naming it');
 });
 
@@ -368,4 +368,30 @@ test('the panel reads the scope the chart was last drawn with, not the section p
     await drawn(v);
     const last = asked.slice(-2);
     for (const a of last) assert.deepEqual(a.scope, ['u9'], a.query);
+    assert.deepEqual(probes().at(-1).scope, ['u9'], 'the probe reads the drawn scope too');
+});
+
+test('a scope without an instance (one agent and one service, combined): a probe, not the catalog', async () => {
+    reset();
+    const v = mount('?contributors=1', { plot: { scope: ['u1'] } });
+    const { node, panel } = await drawn(v);
+    assert.equal(probes().length, 1, 'the catalog covers every recording: the probe decides');
+    assert.deepEqual(probes()[0].scope, ['u1']);
+    assert.deepEqual(catalogAsks, []);
+    assert.equal(node.attrs.recording, null, 'no instance: nothing to name');
+    assert.ok(panel, 'the probe found per-cgroup series');
+});
+
+test('the catalog or the probe follows the scope the chart was drawn with', async () => {
+    reset();
+    const v = mount('?contributors=1');
+    await drawn(v);
+    assert.deepEqual(catalogAsks, ['baseline']);
+    assert.equal(probes().length, 0);
+    // As if the view had rerun the query with a scope the section plot has not.
+    v.state.scope = ['u9'];
+    v.state.ranScope = ['u9'];
+    await drawn(v);
+    assert.equal(probes().length, 1, 'drawn with a scope: the probe decides');
+    assert.deepEqual(probes()[0].scope, ['u9']);
 });
