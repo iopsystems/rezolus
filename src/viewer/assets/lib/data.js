@@ -1686,11 +1686,11 @@ const createDataApi = ({
         },
     );
 
-    // A range query of the baseline over [start, end] at `step`, with
-    // `scope`: with start = end, `query` evaluated at that one instant. In
-    // `raw` mode, a point at each sample instead of on the step grid.
-    const queryBaseline = (query, start, end, step, signal = undefined, scope = null, rateMode = 'grid') =>
-        queryRange(query, start, end, step, 'baseline', signal, rateMode, scope);
+    // A range query of the baseline over [start, end] at `step`, on the step
+    // grid, with `scope`: with start = end, `query` evaluated at that one
+    // instant.
+    const queryBaseline = (query, start, end, step, signal = undefined, scope = null) =>
+        queryRange(query, start, end, step, 'baseline', signal, 'grid', scope);
 
     return {
         executePromQLRangeQuery,

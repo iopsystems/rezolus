@@ -3,7 +3,7 @@ import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
     currentMetadata, chartQueryParams, heatmapQueryParams, rangeQueryParams, fetchFidelity,
-    queryBaseline,
+    queryBaseline, nativeInterval,
 } from '../data.js';
 import {
     ContributorPanel, ContributorRequests, matchPair,
@@ -682,10 +682,11 @@ export const SingleChartView = {
         const contributorMatch = ranQueries && ranQueries.length === 1
             ? matchPair(ranQueries[0].query) : null;
         const inView = drawn ? zoomedParams(drawn, st.zoom) : null;
+        const interval = nativeInterval(st.meta);
         const contributorParams = inView
-            ? { start: inView.start, end: inView.end, scope: st.ranScope ?? null } : null;
+            ? { start: inView.start, end: inView.end, scope: st.ranScope ?? null, interval } : null;
         st.contributors.probe(contributorMatch,
-            drawn ? { start: drawn.start, end: drawn.end, scope: st.ranScope ?? null } : null,
+            drawn ? { start: drawn.start, end: drawn.end, scope: st.ranScope ?? null, interval } : null,
             () => m.redraw());
 
         return m('div.single-chart-view', [

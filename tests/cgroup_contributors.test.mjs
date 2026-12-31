@@ -8,10 +8,20 @@ import assert from 'node:assert';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatInstant } from '../src/viewer/assets/lib/features/fidelity_panel.js';
 import {
     CGROUP_PAIRS, matchPair, contributorQueries, contributorTable, promDuration,
-    formatAmount, formatShare, unaccountedText, probeQuery, probeEnd, clampToData, ContributorRequests, ContributorPanel,
+    formatAmount, formatShare, unaccountedText, probeQuery, probeFound, subqueryStep, SUBQUERY_POINTS,
+    PROBE_RETRY_MS, ContributorRequests, ContributorPanel,
 } from '../src/viewer/assets/lib/features/cgroup_contributors.js';
+
+// A minimal hyperscript for rendering the panel in node.
+globalThis.m = globalThis.m || ((tag, ...rest) => {
+    const attrs = rest.length && rest[0] != null && typeof rest[0] === 'object'
+        && !Array.isArray(rest[0]) && !('tag' in rest[0]) ? rest.shift() : {};
+    return { tag, attrs, children: rest.length === 1 ? rest[0] : rest };
+});
+globalThis.m.redraw = globalThis.m.redraw || (() => {});
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -106,13 +116,66 @@ test('a label only the host has is dropped from the cgroup side; a shared one is
     assert.deepEqual(xfs.cgroupMatchers.map((x) => x.label), ['wait']);
 });
 
-test('the queries are the host total and each cgroup, increases over the range', () => {
+test('the queries sum each step\'s increase over the range, both sides at one step', () => {
     const mm = matchPair('sum(irate(cpu_usage{state="user"}[5m])) / cpu_cores / 1000000000');
-    assert.deepEqual(contributorQueries(mm, 1000, 1300.25), {
-        host: 'sum(increase(cpu_usage{state="user"}[300250ms]))',
-        cgroups: 'sum by (name, id) (increase(cgroup_cpu_usage{state="user"}[300250ms]))',
+    assert.deepEqual(contributorQueries(mm, 1000, 1300.25, 1), {
+        host: 'sum(sum_over_time(increase(cpu_usage{state="user"}[100ms])[300250ms:100ms]))',
+        cgroups: 'sum by (name, id) (sum_over_time(increase(cgroup_cpu_usage{state="user"}[100ms])'
+            + '[300250ms:100ms]))',
+        step: 0.1,
     });
     assert.equal(promDuration(0), '1ms');
+});
+
+test('the subquery step: the range over 10000, no finer than a tenth of the interval, in whole ms', () => {
+    assert.equal(subqueryStep(300, 1), 0.1);
+    assert.equal(subqueryStep(31.43, 1), 0.1);
+    assert.equal(subqueryStep(86400, 1), 8.64);
+    assert.equal(subqueryStep(7200, 10), 1);
+    assert.equal(subqueryStep(10, 0.1), 0.01);
+    // Rounded up, so the steps never exceed SUBQUERY_POINTS.
+    assert.equal(subqueryStep(100001, 1), 10.001);
+    assert.equal(subqueryStep(1, 0.001), 0.001);
+    // No interval known: 1 s.
+    assert.equal(subqueryStep(60, undefined), 0.1);
+    assert.equal(subqueryStep(60, 0), 0.1);
+    // Under the engine's limit of 100000 steps per series, for any range.
+    for (const r of [1, 59.9, 3600, 86400 * 30, 86400 * 365]) {
+        for (const iv of [0.001, 0.1, 1, 15]) {
+            assert.ok(r / subqueryStep(r, iv) <= SUBQUERY_POINTS + 1, `${r} s at ${iv}`);
+        }
+    }
+});
+
+test('xfs_log_wait_time needs no wait filter: the host has no cil time', () => {
+    const all = matchPair('sum(irate(xfs_log_wait_time[5m]))');
+    assert.deepEqual(all.cgroupMatchers, []);
+    const space = matchPair('sum(irate(xfs_log_wait_time{wait="space"}[5m]))');
+    assert.deepEqual(space.cgroupMatchers.map((x) => x.label), ['wait']);
+    assert.deepEqual(space.hostMatchers, space.cgroupMatchers);
+    // The counts keep their rule: the host's cil waits have no counterpart.
+    assert.equal(matchPair('sum(irate(xfs_log_waits[5m]))'), null);
+    assert.ok(matchPair('sum(irate(xfs_log_waits{wait="force"}[5m]))'));
+});
+
+test('ext4 pairs carry op to both sides', () => {
+    for (const host of ['ext4_ops', 'ext4_op_time']) {
+        const mm = matchPair(`sum(irate(${host}{op="fsync"}[5m]))`);
+        assert.deepEqual(mm.cgroupMatchers, [{ label: 'op', op: '=', value: '"fsync"' }], host);
+    }
+});
+
+test('a host-only or required label must be one value matched with =', () => {
+    for (const q of [
+        'sum(irate(cpu_migrations{direction!="to"}[5m]))',
+        'sum(irate(cpu_migrations{direction=~"to"}[5m]))',
+        'sum(irate(xfs_log_waits{wait!="space"}[5m]))',
+        'sum(irate(xfs_log_waits{wait=~"space"}[5m]))',
+        'sum(irate(xfs_log_waits{wait="cil"}[5m]))',
+    ]) {
+        assert.equal(matchPair(q), null, q);
+    }
+    assert.ok(matchPair('sum(irate(cpu_migrations{direction="from"}[5m]))'));
 });
 
 const matrix = (rows) => ({
@@ -182,36 +245,111 @@ test('values are written in their unit', () => {
 // A query function that records what it is asked and answers from `answer`.
 const recorder = (answer) => {
     const calls = [];
-    const query = async (q, start, end, step, signal, scope, rateMode = 'grid') => {
-        calls.push({ q, start, at: end, step, scope, ...(rateMode === 'raw' ? { raw: true } : {}) });
-        return answer(q, rateMode);
+    const query = async (q, start, end, step, signal, scope) => {
+        calls.push({ q, start, at: end, step, scope });
+        return answer(q, signal);
     };
     return { calls, query };
 };
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+const CPU = 'sum(irate(cpu_usage[5m]))';
+
+test('the probe counts the per-cgroup series over the drawn range, at its end', async () => {
+    const { calls, query } = recorder(() => matrix([[{}, 3]]));
+    const req = new ContributorRequests(query);
+    req.probe(matchPair(CPU), { start: 0, end: 60, scope: ['u'], interval: 1 });
+    await settle();
+    assert.deepEqual(calls, [{
+        q: 'count(sum_over_time(increase(cgroup_cpu_usage[100ms])[60000ms:100ms]))',
+        start: 60, at: 60, step: 1, scope: ['u'],
+    }]);
+    assert.equal(req.available, true);
+    assert.equal(probeQuery(matchPair('sum(irate(syscall{op="read"}[5m]))'), 0, 86400, 1),
+        'count(sum_over_time(increase(cgroup_syscall{op="read"}[8640ms])[86400000ms:8640ms]))');
+    assert.equal(probeFound(matrix([])), false);
+    assert.equal(probeFound(matrix([[{}, 0]])), false);
+    assert.equal(probeFound(matrix([[{}, 2]])), true);
+});
 
 test('a recording with no per-cgroup series is not offered the panel', async () => {
     const { calls, query } = recorder(() => matrix([]));
     const req = new ContributorRequests(query);
-    req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 60, scope: null });
+    req.probe(matchPair(CPU), { start: 0, end: 60, scope: null, interval: 1 });
     await settle();
-    await settle();
-    assert.deepEqual(calls[0], { q: 'sum(increase(cgroup_cpu_usage[60000ms]))', start: 0, at: 60, step: 0.6, scope: null });
-    // Nothing on the grid: asked again in raw mode.
-    assert.deepEqual(calls[1], { ...calls[0], raw: true });
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 1);
     assert.equal(req.available, false);
     assert.equal(ContributorPanel.view({ attrs: { open: true, requests: req, params: { start: 0, end: 60 } } }), null);
+    // Redraws send nothing more.
+    req.probe(matchPair(CPU), { start: 0, end: 60, scope: null, interval: 1 });
+    await settle();
+    assert.equal(calls.length, 1);
 });
 
-test('a metric the recording lacks (a query error) is not offered either', async () => {
-    const { query } = recorder(() => ({ status: 'error', error: 'no such metric' }));
+test('a failed probe hides the panel until a later redraw asks again, not every redraw', async () => {
+    let now = 1000;
+    let fail = true;
+    const { calls, query } = recorder(() => (fail ? { status: 'error', error: 'busy' } : matrix([[{}, 1]])));
+    const req = new ContributorRequests(query, () => now);
+    const params = { start: 0, end: 60, scope: null, interval: 1 };
+    req.probe(matchPair(CPU), params);
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.equal(req.available, undefined, 'a failure is not "no cgroups"');
+    assert.equal(ContributorPanel.view({ attrs: { open: false, requests: req, params } }), null);
+    // Redraws within PROBE_RETRY_MS send nothing.
+    now += PROBE_RETRY_MS - 1;
+    req.probe(matchPair(CPU), params);
+    await settle();
+    assert.equal(calls.length, 1);
+    // A later redraw asks again.
+    now += 1;
+    fail = false;
+    req.probe(matchPair(CPU), params);
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.equal(req.available, true);
+    // And so does a changed range, at once.
+    fail = true;
+    req.probe(matchPair(CPU), { ...params, end: 70 });
+    await settle();
+    assert.equal(calls.length, 3);
+    req.probe(matchPair(CPU), { ...params, end: 80 });
+    await settle();
+    assert.equal(calls.length, 4);
+});
+
+test('a probe that throws is a failure too', async () => {
+    const req = new ContributorRequests(async () => { throw new Error('network'); }, () => 0);
+    req.probe(matchPair(CPU), { start: 0, end: 60, scope: null, interval: 1 });
+    await settle();
+    await settle();
+    assert.equal(req.available, undefined);
+    assert.equal(req.probeFailedAt, 0);
+});
+
+test('the panel comes back after an unmatched query: match, null, the same match', async () => {
+    const { calls, query } = recorder((q) => (q.startsWith('count(') ? matrix([[{}, 1]]) : matrix([[{ name: '/a', id: '2' }, 1]])));
     const req = new ContributorRequests(query);
-    req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 60, scope: null });
+    const params = { start: 0, end: 60, scope: null, interval: 1 };
+    req.probe(matchPair(CPU), params);
     await settle();
+    req.update(true, params);
     await settle();
+    assert.equal(req.available, true);
+    assert.equal(req.status, 'ok');
+    req.probe(null, params);
     assert.equal(req.available, false);
+    assert.equal(req.key, null);
+    assert.equal(req.probeKey, null);
+    req.probe(matchPair(CPU), params);
+    await settle();
+    assert.equal(req.available, true);
+    req.update(true, params);
+    await settle();
+    assert.equal(req.status, 'ok');
+    assert.equal(calls.filter((c) => c.q.startsWith('count(')).length, 2);
+    assert.equal(calls.length, 6);
 });
 
 test('a chart with no pair sends nothing', async () => {
@@ -226,91 +364,140 @@ test('a chart with no pair sends nothing', async () => {
 
 test('open, it sends the two queries at the end of the range in view, with the chart scope', async () => {
     const { calls, query } = recorder((q) => {
-        if (q.startsWith('sum(increase(cgroup_')) return matrix([[{}, 1]]);
-        if (q.startsWith('sum(increase')) return matrix([[{}, 200]]);
+        if (q.startsWith('count(')) return matrix([[{}, 2]]);
+        if (q.startsWith('sum(sum_over_time')) return matrix([[{}, 200]]);
         return matrix([[{ name: '/a', id: '2' }, 150], [{ name: '/b', id: '3' }, 30]]);
     });
     const req = new ContributorRequests(query);
     const mm = matchPair('sum(irate(scheduler_runqueue_wait[5m])) / cpu_cores');
-    req.probe(mm, { start: 0, end: 600, scope: ['u1'] });
+    req.probe(mm, { start: 0, end: 600, scope: ['u1'], interval: 1 });
     await settle();
     assert.equal(req.available, true);
     calls.length = 0;
-    req.update(false, { start: 100, end: 400, scope: ['u1'] });
+    req.update(false, { start: 100, end: 400, scope: ['u1'], interval: 1 });
     assert.equal(calls.length, 0, 'closed, it sends nothing');
-    req.update(true, { start: 100, end: 400, scope: ['u1'] });
+    req.update(true, { start: 100, end: 400, scope: ['u1'], interval: 1 });
     await settle();
-    assert.deepEqual(calls.map((c) => [c.q, c.at, c.scope]), [
-        ['sum(increase(scheduler_runqueue_wait[300000ms]))', 400, ['u1']],
-        ['sum by (name, id) (increase(cgroup_scheduler_runqueue_wait[300000ms]))', 400, ['u1']],
+    assert.deepEqual(calls.map((c) => [c.q, c.start, c.at, c.scope]), [
+        ['sum(sum_over_time(increase(scheduler_runqueue_wait[100ms])[300000ms:100ms]))', 400, 400, ['u1']],
+        ['sum by (name, id) (sum_over_time(increase(cgroup_scheduler_runqueue_wait[100ms])[300000ms:100ms]))',
+            400, 400, ['u1']],
     ]);
     assert.equal(req.status, 'ok');
     assert.deepEqual(req.data.rows.map((r) => [r.name, r.share]), [['/a', 0.75], ['/b', 0.15]]);
     assert.deepEqual(req.data.unaccounted, { value: 20, share: 0.1 });
     // The same range again sends nothing; a new one sends both again.
-    req.update(true, { start: 100, end: 400, scope: ['u1'] });
-    req.update(true, { start: 200, end: 400, scope: ['u1'] });
+    req.update(true, { start: 100, end: 400, scope: ['u1'], interval: 1 });
+    req.update(true, { start: 200, end: 400, scope: ['u1'], interval: 1 });
     await settle();
     assert.equal(calls.length, 4);
 });
 
-test('the probe reads the cgroup sum at 100 points of the drawn range, and finds where it ends', () => {
-    const mm = matchPair('sum(irate(cpu_usage{state="user"}[5m]))');
-    assert.deepEqual(probeQuery(mm, 0, 300), {
-        query: 'sum(increase(cgroup_cpu_usage{state="user"}[60000ms]))', start: 0, end: 300, step: 3,
+// A query function whose answers are released by hand, in any order.
+const deferred = () => {
+    const pending = [];
+    const query = (q, start, end) => new Promise((resolve, reject) => {
+        pending.push({ q, end, resolve, reject });
     });
-    assert.equal(probeQuery(mm, 0, 100000).query, 'sum(increase(cgroup_cpu_usage{state="user"}[1000000ms]))');
-    assert.equal(probeEnd(matrix([])), null);
-    assert.equal(probeEnd({ status: 'success', data: { result: [{ metric: {}, values: [[10, '1'], [20, '2'], [30, 'NaN']] }] } }), 20);
+    return { pending, query };
+};
+
+test('an answer that arrives after the range changed is dropped', async () => {
+    const { pending, query } = deferred();
+    const req = new ContributorRequests(query);
+    req.available = true;
+    req.match = matchPair(CPU);
+    req.update(true, { start: 0, end: 100, scope: null, interval: 1 });
+    req.update(true, { start: 0, end: 50, scope: null, interval: 1 });
+    assert.equal(pending.length, 4);
+    // The new range answers first.
+    pending[2].resolve(matrix([[{}, 10]]));
+    pending[3].resolve(matrix([[{ name: '/new', id: '2' }, 5]]));
+    await settle();
+    assert.deepEqual(req.data.rows.map((r) => r.name), ['/new']);
+    // Then the old one, which changes nothing.
+    pending[0].resolve(matrix([[{}, 99]]));
+    pending[1].resolve(matrix([[{ name: '/old', id: '3' }, 9]]));
+    await settle();
+    assert.deepEqual(req.data.rows.map((r) => r.name), ['/new']);
+    assert.equal(req.range.end, 50);
 });
 
-test('a range reaching past the data by more than a probe step ends at the data', () => {
-    const params = { start: 100, end: 1000, scope: ['u'] };
-    assert.equal(clampToData(params, 995, 10), params);
-    assert.equal(clampToData(params, null, 10), params);
-    assert.deepEqual(clampToData(params, 500, 10), { start: 100, end: 500, scope: ['u'], clamped: true });
-    assert.equal(clampToData(params, 50, 10), null);
+test('an old range failing after the range changed does not show an error', async () => {
+    const { pending, query } = deferred();
+    const req = new ContributorRequests(query);
+    req.available = true;
+    req.match = matchPair(CPU);
+    req.update(true, { start: 0, end: 100, scope: null, interval: 1 });
+    req.update(true, { start: 0, end: 50, scope: null, interval: 1 });
+    pending[0].reject(new Error('timeout'));
+    await settle();
+    assert.equal(req.status, 'loading');
+    pending[2].resolve(matrix([[{}, 10]]));
+    pending[3].resolve(matrix([[{ name: '/new', id: '2' }, 5]]));
+    await settle();
+    assert.equal(req.status, 'ok');
 });
 
-test('in a range past the recording data the panel says so and sends nothing', async () => {
-    const { calls, query } = recorder(() => ({
-        status: 'success', data: { result: [{ metric: {}, values: [[100, '1'], [200, '1']] }] },
+test('a probe answer for an old range is dropped', async () => {
+    const { pending, query } = deferred();
+    const req = new ContributorRequests(query);
+    req.probe(matchPair(CPU), { start: 0, end: 100, scope: null, interval: 1 });
+    await settle();
+    req.probe(matchPair(CPU), { start: 0, end: 50, scope: null, interval: 1 });
+    await settle();
+    assert.equal(pending.length, 2);
+    pending[1].resolve(matrix([]));
+    await settle();
+    assert.equal(req.available, false);
+    pending[0].resolve(matrix([[{}, 4]]));
+    await settle();
+    assert.equal(req.available, false);
+});
+
+test('a failed answer is an error, and closing the panel clears it', async () => {
+    const { query } = recorder((q) => (q.startsWith('sum by') ? { status: 'error', error: 'too many points' } : matrix([[{}, 1]])));
+    const req = new ContributorRequests(query);
+    req.available = true;
+    req.match = matchPair(CPU);
+    req.update(true, { start: 0, end: 60, scope: null, interval: 1 });
+    await settle();
+    assert.equal(req.status, 'error');
+    assert.equal(req.error, 'too many points');
+    assert.equal(req.data, null);
+    const view = JSON.stringify(ContributorPanel.view({
+        attrs: { open: true, onToggle() {}, requests: req, params: { start: 0, end: 60, scope: null, interval: 1 } },
     }));
-    const req = new ContributorRequests(query);
-    req.probe(matchPair('sum(irate(syscall[5m]))'), { start: 0, end: 10000, scope: ['u2'] });
-    await settle();
-    assert.equal(req.available, true);
-    assert.equal(req.dataEnd, 200);
-    calls.length = 0;
-    req.update(true, { start: 5000, end: 10000, scope: ['u2'] });
-    assert.equal(req.status, 'nodata');
-    assert.equal(calls.length, 0);
-    // A range that reaches past it is read up to the data's end.
-    req.update(true, { start: 0, end: 10000, scope: ['u2'] });
-    await settle();
-    assert.deepEqual(calls.map((c) => [c.at, c.q]), [
-        [200, 'sum(increase(syscall[200000ms]))'],
-        [200, 'sum by (name, id) (increase(cgroup_syscall[200000ms]))'],
-    ]);
+    assert.match(view, /could not be read: too many points/);
+    req.update(false, { start: 0, end: 60, scope: null, interval: 1 });
+    assert.equal(req.status, 'idle');
 });
 
-test('a recording shorter than a probe step is found by the raw probe, and read up to its last sample', async () => {
-    const { calls, query } = recorder((q, mode) => {
-        if (q.startsWith('sum(increase(cgroup_')) {
-            return mode === 'raw'
-                ? { status: 'success', data: { result: [{ metric: {}, values: [[1000, '1'], [1030, '2']] }] } }
-                : matrix([]);
-        }
-        return matrix([[{}, 1]]);
+test('a range with no per-cgroup series says so', async () => {
+    const { query } = recorder(() => matrix([]));
+    const req = new ContributorRequests(query);
+    req.available = true;
+    req.match = matchPair(CPU);
+    req.update(true, { start: 5000, end: 6000, scope: null, interval: 1 });
+    await settle();
+    assert.equal(req.status, 'nodata');
+});
+
+test('the table states the end of the range in local time, the rows, the rest and the remainder', async () => {
+    const { query } = recorder((q) => {
+        if (q.startsWith('sum(sum_over_time')) return matrix([[{}, 100e9]]);
+        return matrix([[{ name: '/a', id: '2' }, 60e9], [{ name: '/b', id: '3' }, 30e9]]);
     });
     const req = new ContributorRequests(query);
-    req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 1e6, scope: ['u'] });
+    req.available = true;
+    req.match = matchPair(CPU);
+    const params = { start: 1700000000, end: 1700000300.5, scope: null, interval: 1 };
+    req.update(true, params);
     await settle();
-    await settle();
-    assert.equal(req.available, true);
-    assert.equal(req.dataEnd, 1030);
-    calls.length = 0;
-    req.update(true, { start: 0, end: 1e6, scope: ['u'] });
-    await settle();
-    assert.deepEqual(calls.map((c) => c.at), [1030, 1030]);
+    const text = JSON.stringify(ContributorPanel.view({ attrs: { open: true, onToggle() {}, requests: req, params } }));
+    assert.ok(text.includes(`(to ${formatInstant(1700000300.5)})`), text);
+    assert.doesNotMatch(text, /Z\)/);
+    assert.match(text, /"\/a"/);
+    assert.match(text, /60 s/);
+    assert.match(text, /No cgroup accounts for 10 s \(10% of the host's value\)\. It can be counted in cgroups the agent had no name for yet, in cgroups with an id of 4096 or above, or lost when a removed cgroup's slot was reused\./);
 });
