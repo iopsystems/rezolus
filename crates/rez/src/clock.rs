@@ -43,13 +43,14 @@ pub const WARN_OFFSET_NS: u64 = 100_000_000;
 
 /// What to do about the disagreement, by cause.
 const ADVICE: &str = "What to add before comparing this recording with another host's by time \
-    depends on the cause. A step corrected a clock that was wrong when the producer started: add \
-    the offset after the last step to every row of that producer process, including rows before \
-    the step. The host was suspended or its VM paused: add the offset only to rows after that. \
-    The two clocks drifted apart (macOS): add to each row the offset observed nearest to it. The \
-    clock was stepped away from the right time: add nothing. Rows of a producer started after \
-    the step need nothing. `rezolus recording metadata --json` lists the sealed observations \
-    (`clock_offsets`).";
+    depends on the cause. If a step corrected a clock that was wrong when the producer started, \
+    add the offset after the last step to every row of that producer process, including rows \
+    before the step. If the host was suspended or its VM paused, add to the rows after each \
+    suspend the offset observed after it; rows before the first need nothing. If the two clocks \
+    drifted apart (macOS), add to each row the offset observed nearest to it. If the clock was \
+    stepped away from the right time, add nothing. Rows of a producer started after the step \
+    need nothing. `rezolus recording metadata --json` lists the observations in the catalog \
+    (`clock_offsets`); rows not yet sealed and a snapshot's copied tail are not in it.";
 
 /// A recording's clock observations, summarized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
