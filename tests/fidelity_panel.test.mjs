@@ -68,12 +68,13 @@ test('a chart drawn by a plain range query is measured with its parameters', asy
 
 // A display response as crates/dashboard/src/display_wire.rs encodes it:
 // [u32 LE headerLen][JSON header][pad to 8B][six f64 LE columns per series].
-// Not decimated, so the page's tile cache serves any window inside it.
+// Unless a series says `decimated`, the page's tile cache serves any window
+// inside it.
 const displayBody = (series) => {
     const header = new TextEncoder().encode(JSON.stringify({
         resultType: 'matrix',
         budget: 100,
-        series: series.map(({ metric, t }) => ({ metric, n: t.length })),
+        series: series.map(({ metric, t, decimated }) => ({ metric, n: t.length, decimated })),
     }));
     const start = Math.ceil((4 + header.length) / 8) * 8;
     const n = series.reduce((acc, x) => acc + 6 * x.t.length, 0);
@@ -183,6 +184,39 @@ test('a chart drawn from a cached tile is measured with the tile\'s budget and r
         // A zoom of it keeps the tile's range as the drawn one.
         const zoomed = zoomedParams(params, { startValue: 1_150_000, endValue: 1_200_000 });
         assert.deepStrictEqual([zoomed.start, zoomed.drawnStart, zoomed.drawnEnd], [1150, 1000, 1600]);
+    } finally {
+        restore();
+        delete globalThis.window;
+        reset();
+    }
+});
+
+test('a chart is measured with the cached tile that served it, not another of its query', async () => {
+    reset();
+    setDisplayMode(true);
+    const { api, calls } = recorder();
+    // The first tile spans the whole recording and is decimated, so it is too
+    // coarse for the narrower windows; the second is not.
+    const bodies = [
+        displayBody([{ metric: {}, t: [1000, 1300, 1600], decimated: true }]),
+        displayBody([{ metric: {}, t: [1100, 1200, 1300] }]),
+    ];
+    const restore = displayStub(calls, () => bodies[calls.display.length - 1]);
+    try {
+        setWindowWidth(1400);
+        await api.processDashboardData(section([linePlot()]), null, '/cpu');
+        setWindowWidth(800);
+        setRangeOverride({ start: 1100, end: 1300 });
+        await api.processDashboardData(section([linePlot()]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 2, 'the first tile is too coarse');
+        setRangeOverride({ start: 1150, end: 1250 });
+        const plot = linePlot();
+        await api.processDashboardData(section([plot]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 2, 'served from the second tile');
+        const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), meta);
+        assert.notStrictEqual(calls.display[0].points, calls.display[1].points);
+        assert.strictEqual(params.points, calls.display[1].points);
+        assert.deepStrictEqual([params.drawnStart, params.drawnEnd], [1100, 1300]);
     } finally {
         restore();
         delete globalThis.window;

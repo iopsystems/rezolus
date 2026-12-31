@@ -522,6 +522,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A per-entity gauge heatmap drawn from cached data after a zoom or a
+  resize uses the width its columns were fetched at.** It used the width that
+  the present window would give. (#1768)
 - **The Rezolus section's BPF Per-Sampler Execution Time, Clock Maximum
   Error and Clock Estimated Error show the right time.** Their queries
   divided a value in nanoseconds by 1e9 and the chart then read it as
