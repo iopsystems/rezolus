@@ -47,10 +47,8 @@ pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 // The kernel's `recursion_misses` for each of this sampler's programs, read
 // with the run time and run count. One slot per program, labelled `program`;
 // see `agent::recursion_misses`.
-pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
-    crate::agent::samplers::bpf_sampler_name("tcp_retransmit"),
-    "tcp_retransmit_bpf_programs",
-);
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup =
+    AcquisitionGroup::new_slotted(GROUP_SAMPLER, "tcp_retransmit_bpf_programs");
 
 #[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
 static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;

@@ -479,7 +479,8 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
 ];
 
 /// The samplers that self-report `rezolus_bpf_run_count`/
-/// `rezolus_bpf_run_time`: every eBPF-backed sampler declares its own pair
+/// `rezolus_bpf_run_time` (and `rezolus_bpf_recursion_misses`, declared
+/// beside them): every eBPF-backed sampler declares its own pair
 /// of these two metrics under its own module (self-timing instrumentation
 /// baked into each BPF-backed `stats.rs`), so the name alone can't tell you
 /// which one ran. Harvested by reading every `stats.rs` that declares
@@ -556,7 +557,8 @@ const BPF_SAMPLERS: &[&str] = &[
 ///   `gpu_amd_sysfs` (no macOS/`gpu_apple` equivalent —
 ///   `gpu/macos/apple/stats.rs` declares no metric under these names; and the
 ///   i915 PMU exposes no memory-controller or PCIe counter).
-/// - `rezolus_bpf_run_count`, `rezolus_bpf_run_time`: see [`BPF_SAMPLERS`].
+/// - `rezolus_bpf_recursion_misses`, `rezolus_bpf_run_count`,
+///   `rezolus_bpf_run_time`: see [`BPF_SAMPLERS`].
 ///
 /// Sorted alphabetically by name; each candidate list sorted alphabetically
 /// too.
@@ -588,6 +590,7 @@ pub(crate) const AMBIGUOUS_METRICS: &[(&str, &[&str])] = &[
         "gpu_utilization",
         &["gpu_amd_smi", "gpu_amd_sysfs", "gpu_apple", "gpu_nvidia"],
     ),
+    ("rezolus_bpf_recursion_misses", BPF_SAMPLERS),
     ("rezolus_bpf_run_count", BPF_SAMPLERS),
     ("rezolus_bpf_run_time", BPF_SAMPLERS),
 ];

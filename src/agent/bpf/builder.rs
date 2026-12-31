@@ -194,8 +194,10 @@ pub struct BpfProgStats {
 /// kernel copies at most the `bpf_prog_info` it knows and writes the length
 /// it copied back, so a shorter length means a kernel older than 5.12, which
 /// has no such field: the zero left there is not a reading.
-const RECURSION_MISSES_END: u32 = (std::mem::offset_of!(libbpf_sys::bpf_prog_info, recursion_misses)
-    + std::mem::size_of::<u64>()) as u32;
+const RECURSION_MISSES_END: u32 = (std::mem::offset_of!(
+    libbpf_sys::bpf_prog_info,
+    recursion_misses
+) + std::mem::size_of::<u64>()) as u32;
 
 /// A program's `recursion_misses` from one `bpf_prog_get_info_by_fd` call:
 /// `None` when the call failed or the kernel's `bpf_prog_info` (its length
@@ -1377,10 +1379,9 @@ where
                     self.prog_stats.recursion_misses.entries()
                 );
             }
-            let mut recursion_misses =
-                crate::agent::recursion_misses::RecursionMisses::new(
-                    self.prog_stats.recursion_misses,
-                );
+            let mut recursion_misses = crate::agent::recursion_misses::RecursionMisses::new(
+                self.prog_stats.recursion_misses,
+            );
             #[allow(clippy::type_complexity)]
             let mut prog_infos: Vec<(Option<(u64, u64)>, Option<u64>)> =
                 Vec::with_capacity(prog_names.len());
@@ -1837,8 +1838,35 @@ where
 
 #[cfg(test)]
 mod run_stat_tests {
-    use super::{publish_run_stats, run_stat_is_reading, BpfProgStats};
-    use metriken::{Counter, Lazy, LazyCounter};
+    use super::{
+        publish_run_stats, recursion_misses_reading, run_stat_is_reading, BpfProgStats,
+        RECURSION_MISSES_END,
+    };
+    use crate::agent::timing::AcquisitionGroup;
+    use metriken::{Counter, CounterGroup, Lazy, LazyCounter};
+
+    static MISSES: CounterGroup = CounterGroup::new(1);
+    static PROGRAMS: AcquisitionGroup =
+        AcquisitionGroup::new_slotted("run_stat_tests", "run_stat_tests_programs");
+
+    /// `recursion_misses` is a reading only when the call succeeded and the
+    /// kernel's `bpf_prog_info` reaches the field (5.12+): a shorter length
+    /// leaves the zero this agent initialized, which is not a reading.
+    #[test]
+    fn recursion_misses_needs_a_kernel_that_has_the_field() {
+        let full = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
+        assert_eq!(recursion_misses_reading(true, full, 0), Some(0));
+        assert_eq!(recursion_misses_reading(true, full, 7), Some(7));
+        assert_eq!(
+            recursion_misses_reading(true, RECURSION_MISSES_END, 7),
+            Some(7)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, RECURSION_MISSES_END - 1, 0),
+            None
+        );
+        assert_eq!(recursion_misses_reading(false, full, 0), None);
+    }
 
     /// Through `publish_run_stats`, as the sampler thread calls it: a total
     /// of 0 is published while the fd is held, and nothing is published
@@ -1850,6 +1878,8 @@ mod run_stat_tests {
         let held = BpfProgStats {
             run_time: &HELD_TIME,
             run_count: &HELD_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&held, true, [Some((0, 0)), None]);
         assert_eq!(Lazy::get(&HELD_TIME).map(|c| c.value()), Some(0));
@@ -1860,6 +1890,8 @@ mod run_stat_tests {
         let free = BpfProgStats {
             run_time: &FREE_TIME,
             run_count: &FREE_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&free, false, [Some((0, 0))]);
         assert!(Lazy::get(&FREE_TIME).is_none());
@@ -1870,6 +1902,8 @@ mod run_stat_tests {
         let none = BpfProgStats {
             run_time: &NONE_TIME,
             run_count: &NONE_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&none, true, [None, None]);
         assert!(Lazy::get(&NONE_TIME).is_none());
