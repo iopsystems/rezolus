@@ -177,7 +177,7 @@ fn live_stepped(path: &std::path::Path, ticks: u64) {
         metadata: Default::default(),
         rows,
     };
-    write_dendro_offsets(&path, &[source], Some(3), Finish::Live, &|_, t| {
+    write_dendro_offsets(path, &[source], Some(3), Finish::Live, &|_, t| {
         stepped(t as u64)
     });
 }
