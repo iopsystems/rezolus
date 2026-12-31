@@ -423,7 +423,7 @@
                 },
                 {
                   "kind": "counter",
-                  "title": "Misses",
+                  "title": "Branch Misses",
                   "id": "branch-misses",
                   "unit": "rate",
                   "query": "sum(irate(cpu_branch_misses[5m]))"
@@ -435,7 +435,7 @@
                   "then": [
                     {
                       "kind": "counter",
-                      "title": "Misses (Per-CPU)",
+                      "title": "Branch Misses (Per-CPU)",
                       "id": "branch-misses-per-cpu",
                       "unit": "rate",
                       "query": "sum by (id) (irate(cpu_branch_misses[5m]))"
@@ -469,14 +469,14 @@
                     "plots": [
                       {
                         "kind": "counter",
-                        "title": "Misses",
+                        "title": "DTLB Misses",
                         "id": "dtlb-misses",
                         "unit": "rate",
                         "query": "sum(irate(cpu_dtlb_miss[5m]))"
                       },
                       {
                         "kind": "counter",
-                        "title": "Misses (Per-CPU)",
+                        "title": "DTLB Misses (Per-CPU)",
                         "id": "dtlb-misses-per-cpu",
                         "unit": "rate",
                         "query": "sum by (id) (irate(cpu_dtlb_miss[5m]))"

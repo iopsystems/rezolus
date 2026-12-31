@@ -1415,6 +1415,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Dashboard plots titled only "Misses" name what missed: "Branch Misses",
+  "DTLB Misses", "Inode Misses" and "Buffer Misses". (#1803)
 - `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
   `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
   `syscall_latency`, so a rate of exec attempts or of task creation can be

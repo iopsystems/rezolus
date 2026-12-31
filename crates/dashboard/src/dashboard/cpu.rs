@@ -275,12 +275,16 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
             );
         }
         activity.plot_promql(
-            Plot::counter("Misses", "branch-misses", Unit::Rate),
+            Plot::counter("Branch Misses", "branch-misses", Unit::Rate),
             "sum(irate(cpu_branch_misses[5m]))".to_string(),
         );
         if multi_cpu {
             activity.plot_promql(
-                Plot::counter("Misses (Per-CPU)", "branch-misses-per-cpu", Unit::Rate),
+                Plot::counter(
+                    "Branch Misses (Per-CPU)",
+                    "branch-misses-per-cpu",
+                    Unit::Rate,
+                ),
                 "sum by (id) (irate(cpu_branch_misses[5m]))".to_string(),
             );
         }
@@ -299,16 +303,16 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         misses.describe("Raw data-TLB miss rate, aggregated and per-core.");
         if multi_cpu {
             misses.plot_promql(
-                Plot::counter("Misses", "dtlb-misses", Unit::Rate),
+                Plot::counter("DTLB Misses", "dtlb-misses", Unit::Rate),
                 "sum(irate(cpu_dtlb_miss[5m]))".to_string(),
             );
             misses.plot_promql(
-                Plot::counter("Misses (Per-CPU)", "dtlb-misses-per-cpu", Unit::Rate),
+                Plot::counter("DTLB Misses (Per-CPU)", "dtlb-misses-per-cpu", Unit::Rate),
                 "sum by (id) (irate(cpu_dtlb_miss[5m]))".to_string(),
             );
         } else {
             misses.plot_promql_full(
-                Plot::counter("Misses", "dtlb-misses", Unit::Rate),
+                Plot::counter("DTLB Misses", "dtlb-misses", Unit::Rate),
                 "sum(irate(cpu_dtlb_miss[5m]))".to_string(),
             );
         }

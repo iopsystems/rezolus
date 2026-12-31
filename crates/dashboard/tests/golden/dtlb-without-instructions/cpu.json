@@ -207,7 +207,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses",
+                "title": "DTLB Misses",
                 "id": "dtlb-misses",
                 "type": "delta_counter",
                 "format": {
@@ -224,7 +224,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses (Per-CPU)",
+                "title": "DTLB Misses (Per-CPU)",
                 "id": "dtlb-misses-per-cpu",
                 "type": "delta_counter",
                 "format": {

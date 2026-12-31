@@ -421,7 +421,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses",
+                "title": "Inode Misses",
                 "id": "inode-misses",
                 "type": "delta_counter",
                 "format": {
@@ -610,7 +610,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses",
+                "title": "Buffer Misses",
                 "id": "buffer-misses",
                 "type": "delta_counter",
                 "format": {
