@@ -2747,9 +2747,11 @@ not counted. This holds for 64-bit programs. A 32-bit program's calls carry
 64-bit table: on aarch64 its `fcntl64` and `socket` count as `exec` and its
 `madvise` as `clone`; on x86_64 its `timerfd_create` and `oldolduname` count
 as `exec`, its `setpgid` as `clone`, and its `execve` as `memory`. A call
-counted as `clone` that returns 0 has no latency recorded. `process` keeps the rest of process control: `exit`,
-`exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
-the process-group and priority calls, and the scheduler-policy calls.
+counted as `clone` that returns 0 has no latency recorded.
+
+`process` keeps the rest of process control: `exit`, `exit_group`, `wait4`,
+`waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`, the process-group and
+priority calls, and the scheduler-policy calls.
 
 A latency is the time from a thread's entry into a call to its return from it,
 matched by thread id. For `exec` that is:
