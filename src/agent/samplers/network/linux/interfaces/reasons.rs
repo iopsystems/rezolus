@@ -267,8 +267,8 @@ mod tests {
         check(&fixture!("skb_drop_reason-v7.4.txt"), all);
     }
 
-    /// The congestion reasons, FQ_HORIZON_LIMIT, and the reasons the old
-    /// chain also left out are never counted, on any kernel.
+    /// The congestion reasons, FQ_HORIZON_LIMIT and other reasons that are not
+    /// a lack of resources are never counted, on any kernel.
     #[test]
     fn congestion_and_policy_reasons_are_not_counted() {
         for name in [
