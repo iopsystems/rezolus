@@ -3290,6 +3290,7 @@ main {
     font-family: var(--font-mono);
     word-break: break-all;
 }
+.contributors-table th.num,
 .contributors-table td.num {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

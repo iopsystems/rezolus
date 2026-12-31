@@ -507,8 +507,10 @@ export const ContributorPanel = {
                     + 'Largest first; a share is of the host\'s value.'
                     + (t.idle > 0 ? ` ${t.idle} more cgroup${t.idle === 1 ? '' : 's'} counted nothing.` : '')),
                 m('table.contributors-table', [
-                    m('thead', m('tr', ['Cgroup', 'Id', 'Over the range', 'Share']
-                        .map((h) => m('th', h)))),
+                    m('thead', m('tr', [
+                        m('th', 'Cgroup'),
+                        ...['Id', 'Over the range', 'Share'].map((h) => m('th.num', h)),
+                    ])),
                     m('tbody', [
                         ...t.rows.map((r) => row('', cgroupLabel(r), r.id, r.value, r.share)),
                         t.rest && row('.rest', `${t.rest.count} other cgroup${t.rest.count === 1 ? '' : 's'}`,
