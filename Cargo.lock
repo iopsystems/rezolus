@@ -3686,6 +3686,7 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "bytes",
+ "chrono",
  "dashboard",
  "dendro",
  "histogram",
@@ -3704,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.230"
+version = "6.0.0-alpha.246"
 dependencies = [
  "allan",
  "anyhow",

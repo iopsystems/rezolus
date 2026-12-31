@@ -11,6 +11,7 @@ pub(crate) use crate::parquet_tools::select::{
 };
 
 pub mod anomaly_detection;
+pub(crate) mod clock;
 pub mod correlation;
 mod describe_metrics;
 mod install;
@@ -63,6 +64,9 @@ pub(crate) struct Opened {
     /// from its `sampler_status` metadata; a recording without one is not
     /// listed.
     pub health: Vec<sampler_health::RecordingHealth>,
+    /// The recording, or each joined recording, with the archive sources it
+    /// is read from, for `describe-recording`'s clock section.
+    pub clock: Vec<clock::RecordingSources>,
 }
 
 /// The errata ([`dashboard::errata`]) that apply to one recording.
@@ -339,6 +343,7 @@ pub(crate) fn open_source_with_pool_labeled(
         let health = sampler_health::health_of(0, &labels, &reader)
             .into_iter()
             .collect();
+        let clock = vec![clock::sources_of(String::new(), &reader)];
         return Ok(Opened {
             labels,
             reader: std::sync::Arc::new(reader),
@@ -348,6 +353,7 @@ pub(crate) fn open_source_with_pool_labeled(
             combined_positions: Vec::new(),
             errata,
             health,
+            clock,
         });
     }
 
@@ -378,6 +384,13 @@ pub(crate) fn open_source_with_pool_labeled(
                 Some(health)
             })
             .collect();
+        let clock = candidate_idx
+            .iter()
+            .map(|&i| {
+                let (l, r) = &recordings[i];
+                clock::sources_of(sampler_health::recording_name(l, i, &candidates), r)
+            })
+            .collect();
         let (reader, _) = crate::rez_reader::RezReader::combine(recordings, filename);
         return Ok(Opened {
             labels: std::collections::BTreeMap::new(),
@@ -388,6 +401,7 @@ pub(crate) fn open_source_with_pool_labeled(
             combined_positions: candidate_idx,
             errata,
             health,
+            clock,
         });
     }
 
@@ -518,6 +532,7 @@ pub(crate) fn open_source_with_pool_labeled(
     let health = sampler_health::health_of(chosen, &labels, &reader)
         .into_iter()
         .collect();
+    let clock = vec![clock::sources_of(String::new(), &reader)];
     Ok(Opened {
         labels,
         reader: std::sync::Arc::new(reader),
@@ -527,6 +542,7 @@ pub(crate) fn open_source_with_pool_labeled(
         combined_positions: Vec::new(),
         errata,
         health,
+        clock,
     })
 }
 
@@ -905,7 +921,9 @@ pub(crate) fn describe_recording_output(
     selector: &RecordingSelector,
     syntax: SelectorSyntax,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    // ONE open, and every branch below is decided from what it returned.
+    // ONE open of the recordings, and every branch below is decided from what
+    // it returned. (The clock section opens the catalog again to read its
+    // offsets; it decides no branch.)
     //
     // This used to open the archive twice — `detect_rez_format` +
     // `open_recordings` to decide whether to list, both discarded, then
@@ -939,7 +957,8 @@ pub(crate) fn describe_recording_output(
                 &opened.health,
                 Some(&opened.combined),
                 &opened.combined_positions,
-            )),
+            )
+            + &clock::format_clock(file, &opened.clock, true)),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
             // would otherwise print arm 0's metadata as though the file held
@@ -967,7 +986,8 @@ pub(crate) fn describe_recording_output(
             Ok(
                 format_recording_info(file.to_str().unwrap_or("<unknown>"), opened.reader.as_ref())
                     + &format_errata(&opened.errata, false)
-                    + &sampler_health::format_health(&opened.health, None, &[]),
+                    + &sampler_health::format_health(&opened.health, None, &[])
+                    + &clock::format_clock(file, &opened.clock, false),
             )
         }
         // With no selector, a multi-recording archive is LISTED rather than
@@ -1263,6 +1283,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     let mut total_anomalies = 0;
     let mut by_kind = KindCounts::default();
     let mut metrics_with_anomalies = Vec::new();
+    let mut judged_in_bounds = 0;
 
     for (metric_name, metric_type, custom_query) in &metrics_to_analyze {
         let query = if let Some(q) = custom_query {
@@ -1280,6 +1301,9 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
 
         match anomaly_detection::detect_anomalies(reader.as_ref(), &query) {
             Ok(result) => {
+                if result.le_bounds_reached.is_some() {
+                    judged_in_bounds += 1;
+                }
                 if !result.anomalies.is_empty() {
                     total_anomalies += result.anomalies.len();
                     by_kind.add(&result.anomalies);
@@ -1304,7 +1328,14 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         metrics_with_anomalies.len()
     );
     println!("Total anomalies detected: {}", total_anomalies);
-    println!("By kind: {}\n", by_kind);
+    println!("By kind: {}", by_kind);
+    if judged_in_bounds > 0 {
+        println!(
+            "{judged_in_bounds} quantiles of histograms scraped from Prometheus: {}",
+            anomaly_detection::le_bounds_rule()
+        );
+    }
+    println!();
 
     if !metrics_with_anomalies.is_empty() {
         println!("Metrics with Anomalies:");
@@ -2259,6 +2290,8 @@ pub fn command() -> Command {
         )
 }
 
+#[cfg(test)]
+mod clock_test;
 #[cfg(test)]
 mod errata_test;
 

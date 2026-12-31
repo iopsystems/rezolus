@@ -148,7 +148,7 @@
                   "value_label": null
                 }
               },
-              "promql_query": "(sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))) / 1000000000"
+              "promql_query": "sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))"
             },
             {
               "data": [],
@@ -209,7 +209,7 @@
                 },
                 "description": "The kernel's maximum error: the time daemon's bound plus 500 us for each second since it last wrote one. 16 s is the kernel's ceiling and means the error is unknown, as on a host with no time daemon."
               },
-              "promql_query": "max(clock_maximum_error) / 1000000000"
+              "promql_query": "max(clock_maximum_error)"
             },
             {
               "data": [],
@@ -227,7 +227,7 @@
                 },
                 "description": "The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized. systemd-timesyncd always writes 0, which is not an estimate."
               },
-              "promql_query": "max(clock_estimated_error) / 1000000000"
+              "promql_query": "max(clock_estimated_error)"
             }
           ]
         }

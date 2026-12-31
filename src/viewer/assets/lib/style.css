@@ -3150,3 +3150,91 @@ main {
 .chart-erratum a {
     color: var(--accent);
 }
+
+/* ── Fidelity panel (expanded chart; features/fidelity_panel.js) ── */
+.fidelity-panel {
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--border-default);
+    padding-top: 0.75rem;
+}
+.fidelity-toggle {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--fg-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+.fidelity-toggle:hover {
+    color: var(--fg);
+}
+.fidelity-panel p {
+    margin: 0.6rem 0;
+}
+.fidelity-recording,
+.fidelity-note {
+    color: var(--fg-secondary);
+    font-size: 0.85rem;
+}
+.fidelity-error {
+    color: var(--danger-fg);
+}
+.fidelity-verdict {
+    font-weight: 600;
+}
+.fidelity-verdict.faithful {
+    color: var(--success);
+}
+.fidelity-verdict.degraded {
+    color: var(--warning);
+}
+.fidelity-verdict.unknown {
+    color: var(--fg-secondary);
+}
+.fidelity-reasons {
+    margin: 0.4rem 0 0.8rem 1.2rem;
+    padding: 0;
+}
+.fidelity-reasons li {
+    margin: 0.2rem 0;
+}
+.fidelity-summary {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 1rem;
+    margin: 0.6rem 0;
+    font-size: 0.85rem;
+}
+.fidelity-summary dt {
+    color: var(--fg-secondary);
+}
+.fidelity-summary dd {
+    margin: 0;
+}
+.fidelity-table {
+    border-collapse: collapse;
+    font-size: 0.8rem;
+    width: 100%;
+}
+.fidelity-table th,
+.fidelity-table td {
+    text-align: left;
+    padding: 0.3rem 0.6rem;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+}
+.fidelity-table th {
+    color: var(--fg-secondary);
+    font-weight: 500;
+}
+.fidelity-table td.selector {
+    font-family: var(--font-mono);
+    word-break: break-all;
+}
+.fidelity-table td.num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}

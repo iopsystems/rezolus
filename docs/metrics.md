@@ -299,7 +299,9 @@ What these do not cover:
   system clock's reading beside its timestamp, and `rezolus recording
   metadata` prints the latest difference between them on its `clock` line
   (`latest offset`), where such a step shows. A recording still being
-  written shows no offset until its first segment is sealed.
+  written shows no offset there until its first segment is sealed.
+  `rezolus mcp describe-recording` reads the unsealed rows' offsets too, and
+  prints a Clock section when any reaches 100 ms.
 - The kernel knows only what the time daemon tells it. `maxerror` is what the
   daemon last wrote plus 500 µs for each second since, so it is no better than
   the daemon's estimate. systemd-timesyncd writes 0 to both fields at each
@@ -627,8 +629,19 @@ performance.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}` |
+| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi,unknown}` |
 | `cgroup_cpu_tlb_flush` | The number of tlb_flush events on a per-cgroup basis | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}`, `name`: the name of the cgroup |
+
+On x86_64 the reasons come from the `tlb_flush` tracepoint. `unknown` there
+counts `TLB_REMOTE_WRONG_CPU` (Linux 6.14 and later): a remote flush request
+that reached a CPU no longer running the target address space, which takes
+the CPU out of that address space's CPU mask and flushes nothing. It has no
+per-cgroup count.
+
+ARM64 has no such tracepoint. There the sampler counts calls to
+`tlb_finish_mmu`, which ends a batch of unmappings (`munmap`, process exit,
+`madvise`), all as `unknown`, and per cgroup as `task_switch`. Flushes made
+outside a batch, such as the one on a copy-on-write fault, are not counted.
 
 ### cpu_usage
 
@@ -1026,7 +1039,7 @@ metadata reads a cold inode cache imposes on `stat` and atime updates.
 | `ext4_allocations` | Extent allocations (`ext4_mballoc_alloc`); more than one per file created is a file split across extents | |
 | `ext4_allocation_blocks` | Blocks requested of and returned by the allocator, summed; returned falling short of requested is fragmentation | `kind={requested,allocated}` |
 | `ext4_allocation_groups_scanned` | Block groups scanned, summed over allocations; per allocation it is the allocator's effort | |
-| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
+| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel; 0 also counts allocations found at the goal block, before any criterion pass. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. An allocation that found nothing counts at the last criterion (3 before 6.5, 4 from 6.5). A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
 | `ext4_freed_blocks` | Blocks returned to the free pool (`ext4_free_blocks`) | |
 | `ext4_inodes` | Inodes allocated and freed | `op={allocated,freed}` |
 | `ext4_writepages` | Writeback passes over an inode's dirty pages (`ext4_writepages_result`) | |
@@ -2177,9 +2190,21 @@ the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
 no socket to receive it, TCP sequence checks and netfilter drops, are not
 counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
 qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
-`TC_INGRESS` and `TC_EGRESS`. On Linux 6.14 to 7.0 some qdiscs, `fq_codel` among
-them, report queue overflow and congestion drops as `QDISC_OVERLIMIT` and
-`QDISC_CONGESTED`, which are not counted.
+`TC_INGRESS` and `TC_EGRESS`.
+
+Which qdisc drops are counted depends on the kernel:
+
+| Linux | Counted, as `QDISC_DROP` | Not counted |
+|-------|--------------------------|-------------|
+| 5.17 | None | All: they carry no reason |
+| 5.18 to 6.13 | Drops at enqueue, such as a full queue | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
+| 6.14 to 7.0 | Drops at enqueue by qdiscs that give no reason of their own: `pfifo`, `htb`, `tbf`, `sfq` and others, and `pfifo_fast` up to 6.16 | Drops with the qdisc's own reason: queue limit and congestion drops by `fq`, `fq_codel`, `codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`, and a full `pfifo_fast` queue from 6.17 |
+| 7.1 and later | Drops at enqueue, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`) | Drops at dequeue by those four under a software parent such as `htb` or `prio` |
+
+The reasons not counted on 6.14 to 7.0 are `QDISC_OVERLIMIT`,
+`QDISC_CONGESTED`, `CAKE_FLOOD`, `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT`,
+`FQ_HORIZON_LIMIT` and, from 6.17, `DUALPI2_STEP_DROP`. `QDISC_BURST_DROP`
+(from 6.19, the `net.core.qdisc_max_burst` limit) is never counted.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
@@ -2748,9 +2773,11 @@ not counted. This holds for 64-bit programs. A 32-bit program's calls carry
 64-bit table: on aarch64 its `fcntl64` and `socket` count as `exec` and its
 `madvise` as `clone`; on x86_64 its `timerfd_create` and `oldolduname` count
 as `exec`, its `setpgid` as `clone`, and its `execve` as `memory`. A call
-counted as `clone` that returns 0 has no latency recorded. `process` keeps the rest of process control: `exit`,
-`exit_group`, `wait4`, `waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`,
-the process-group and priority calls, and the scheduler-policy calls.
+counted as `clone` that returns 0 has no latency recorded.
+
+`process` keeps the rest of process control: `exit`, `exit_group`, `wait4`,
+`waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`, the process-group and
+priority calls, and the scheduler-policy calls.
 
 A latency is the time from a thread's entry into a call to its return from it,
 matched by thread id. For `exec` that is:
