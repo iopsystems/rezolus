@@ -584,7 +584,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   the running kernel's own list, so on those kernels `network_drop` changes:
   it is lower where ordinary events were counted and higher where drops were
   missed. A reason the running kernel does not define is not counted (Linux
-  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the reasons, and the
   metric's description no longer mentions policy enforcement: firewall drops
   were never among the reasons it names.
 - **`network_drop` counts a full qdisc queue on Linux 6.14 to 7.0.** On

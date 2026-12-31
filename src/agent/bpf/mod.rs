@@ -738,9 +738,12 @@ mod btf_tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    /// Writes a BTF holding `enums`, each (enum name, is ENUM64, signed,
-    /// enumerators), in that order, to a file, and returns the file.
-    fn write_enums(enums: &[(&str, bool, bool, &[(&str, i64)])]) -> tempfile::NamedTempFile {
+    /// (enum name, is ENUM64, signed, enumerators)
+    type EnumDef<'a> = (&'a str, bool, bool, &'a [(&'a str, i64)]);
+
+    /// Writes a BTF holding `enums`, in that order, to a file, and returns the
+    /// file.
+    fn write_enums(enums: &[EnumDef]) -> tempfile::NamedTempFile {
         use std::ffi::CString;
         use std::io::Write;
 

@@ -11,7 +11,7 @@ pub const DROP_REASON_ENUM: &str = "skb_drop_reason";
 
 /// Entries in the table: the BPF program's `DROP_REASONS`. A reason value at
 /// or above it, such as one with a subsystem in its upper 16 bits, is not
-/// counted. The core enum has 127 values at most up to v7.4.
+/// counted. The largest core reason is 127 up to v7.4.
 pub const DROP_REASONS: usize = 256;
 
 /// The counted reasons, as enumerators of `enum skb_drop_reason`. A name the
@@ -318,6 +318,9 @@ mod tests {
     /// values are above the table.
     #[test]
     fn the_qdisc_enum_is_not_read_as_core_reasons() {
+        let core = include_str!("fixtures/skb_drop_reason-v7.1.txt");
+        assert!(core.starts_with(&format!("# enum {DROP_REASON_ENUM}, ")));
+
         let qdisc = fixture!("qdisc_drop_reason-v7.1.txt");
         let table = ReasonTable::new(qdisc.iter().copied());
         assert_eq!(table.count(), 0);
@@ -333,7 +336,7 @@ mod tests {
     #[test]
     fn values_outside_the_table_are_reported() {
         let table = ReasonTable::new([
-            ("SKB_DROP_REASON_DEV_HDR", 300),
+            ("SKB_DROP_REASON_DEV_HDR", 256),
             ("SKB_DROP_REASON_NOMEM", -1),
             ("SKB_DROP_REASON_FULL_RING", 7),
             ("SKB_DROP_REASON_FULL_RING", 8),
@@ -341,7 +344,7 @@ mod tests {
         assert_eq!(
             table.out_of_range,
             vec![
-                ("SKB_DROP_REASON_DEV_HDR", 300),
+                ("SKB_DROP_REASON_DEV_HDR", 256),
                 ("SKB_DROP_REASON_NOMEM", -1)
             ]
         );

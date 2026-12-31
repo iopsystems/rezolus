@@ -38,12 +38,10 @@ struct {
 // (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111 and 66 in v7.4).
 //
 // One byte per value rather than one bit: a lookup is then an add and a byte
-// load, with no shift and mask, and every path through the program is as
-// short as or shorter than the chain of CO-RE comparisons this replaced (an
-// uncounted reason 10 instructions instead of up to 102, a counted one 20
-// instead of 24 to 112). Core reasons number under 130 up to v7.4; a counted
-// reason whose value is not below DROP_REASONS is left out by the agent, with
-// a warning.
+// load, with no shift and mask: an uncounted reason runs 10 instructions and a
+// counted one 20. The largest core reason is 127 up to v7.4; a counted reason
+// whose value is not below DROP_REASONS is left out by the agent, with a
+// warning.
 //
 // A reason with a subsystem in its upper 16 bits (SKB_DROP_REASON_SUBSYS_MASK,
 // from v6.4) is above DROP_REASONS and not counted. From v7.1 that includes

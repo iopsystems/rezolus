@@ -79,8 +79,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
 
 /// The drop reasons to count, from `enum skb_drop_reason` in the BTF the
 /// program is relocated against. With no BTF to read, nothing is counted;
-/// libbpf then has none to relocate against either, and the load fails as it
-/// did before the table.
+/// libbpf then has none to relocate against either, and the load fails.
 fn drop_reason_table(btf_path: Option<&str>) -> ReasonTable {
     let Some(enumerators) = btf_enum_values(btf_path, DROP_REASON_ENUM) else {
         warn!("{NAME}: could not read the kernel's BTF; network_drop counts nothing");
