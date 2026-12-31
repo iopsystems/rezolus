@@ -49,7 +49,7 @@
 /// its `_count` and `_sum` counters) whose query returns one series, that
 /// floor is 2 of the `le` bounds the histogram's observations reached in the
 /// recording, not 3 bucket widths, unless the sample is at least 10 times
-/// its neighbourhood's 20th percentile.
+/// its neighbourhood's 20th percentile and above the series' median.
 pub const RECORD_SCHEMA_VERSION: u32 = 10;
 
 use serde::{Deserialize, Serialize};

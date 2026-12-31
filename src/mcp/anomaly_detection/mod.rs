@@ -114,7 +114,7 @@ impl AnomalySeverity {
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths,
         //   or on one of a histogram scraped from Prometheus LADDER_MIN_RUNGS
         //   `le` bounds or LADDER_SPIKE_FACTOR times its neighbourhood's
-        //   floor (`stands_out`), so no point scores 0. When its own raw sample
+        //   floor and above the series' median (`stands_out`), so no point scores 0. When its own raw sample
         //   does not stand out, the raw samples in its smoothing window that
         //   do are compared, and the one that deviates most is listed
         //   instead. It is listed once, however many smoothed outliers name
@@ -1119,14 +1119,16 @@ const LADDER_MIN_RUNGS: f64 = 2.0;
 /// How many times its neighbourhood's floor (`cusum::local_floor`, the 20th
 /// percentile) a sample of a series with a ladder must be to be a point
 /// outlier however few rungs it is from its neighbours: a rise to a bound
-/// with no reached bound between. A rise between two adjacent rungs passes
-/// only when the rungs are at least this far apart. The floor is not raised
-/// by a burst of up to 16 samples at an end of the series or beside a
-/// TrendChange, and up to 32 elsewhere, so each sample of such a burst is
-/// judged against the level outside it. A floor of 0 (the quantile at an
-/// `le="0"` bound) is no level to be a multiple of: there, only rungs count.
-/// Chosen on recordings of LLM inference servers, where the bursts one rung
-/// up were at least 18 times the level outside them.
+/// with no reached bound between. The sample must also be above the median
+/// of the whole series: beside a dip that fills a fifth of the
+/// neighbourhood, the floor is the dip, and a sample at the series' usual
+/// level is not a spike. A rise between two adjacent rungs passes only when
+/// the rungs are at least this far apart. The floor is not raised by a burst
+/// of up to 16 samples at an end of the series or beside a TrendChange, and
+/// up to 32 with at least 8 samples between it and either (fewer in a series
+/// shorter than about 60 samples), so each sample of such a burst is judged
+/// against the level outside it. A floor of 0 (the quantile at an `le="0"`
+/// bound) is no level to be a multiple of: there, only rungs count.
 const LADDER_SPIKE_FACTOR: f64 = 10.0;
 
 /// Combine analyses to identify high-confidence anomalies
@@ -1146,6 +1148,12 @@ fn identify_anomalies(
         ladder,
         smoothing_window,
     } = series;
+    // Computed once per series: `stands_out`'s size test needs it.
+    let series_median = if ladder.is_empty() {
+        0.0
+    } else {
+        upper_median(raw_values)
+    };
     let mut anomalies = Vec::new();
     let mut anomaly_scores: HashMap<usize, f64> = HashMap::new();
     // Raw samples listed in place of a smoothed MAD outlier whose own raw
@@ -1385,8 +1393,12 @@ fn identify_anomalies(
             // of the step only.
             let near_trend_change = near_trend_change_of(cusum, idx);
             let deviation = cusum::local_deviation(raw_values, idx, near_trend_change);
-            let own_stands_out =
-                stands_out(raw_values, (resolution, ladder), idx, near_trend_change);
+            let own_stands_out = stands_out(
+                raw_values,
+                (resolution, ladder, series_median),
+                idx,
+                near_trend_change,
+            );
             let point_outlier = own_stands_out && mad.outliers.contains(&idx);
             if mad.outliers.contains(&idx) && !own_stands_out {
                 // The smoothed value is an outlier but the raw sample does not
@@ -1395,7 +1407,9 @@ fn identify_anomalies(
                 // the window is the sample itself.
                 if let Some(cause) = smoothing_span(idx, raw_values.len(), smoothing_window)
                     .map(|j| (j, near_trend_change_of(cusum, j)))
-                    .filter(|&(j, split)| stands_out(raw_values, (resolution, ladder), j, split))
+                    .filter(|&(j, split)| {
+                        stands_out(raw_values, (resolution, ladder, series_median), j, split)
+                    })
                     .max_by(|&(a, sa), &(b, sb)| {
                         cusum::local_deviation(raw_values, a, sa)
                             .total_cmp(&cusum::local_deviation(raw_values, b, sb))
@@ -1511,11 +1525,12 @@ fn near_trend_change_of(cusum: &CusumAnalysis, idx: usize) -> Option<usize> {
 /// instead of the resolution: the sample stands out when it is at least
 /// LADDER_MIN_RUNGS rungs from its neighbourhood, measured the same way on
 /// the rungs, or at least LADDER_SPIKE_FACTOR times the neighbourhood's
-/// floor (`cusum::local_floor`), which a burst does not raise. Only a sample
-/// that stands out is a point outlier.
+/// floor (`cusum::local_floor`), which a burst does not raise, and above
+/// `series_median`, the median of the whole series. Only a sample that
+/// stands out is a point outlier.
 fn stands_out(
     raw: &[f64],
-    (resolution, ladder): (&[Option<f64>], &[f64]),
+    (resolution, ladder, series_median): (&[Option<f64>], &[f64], f64),
     idx: usize,
     split: Option<usize>,
 ) -> bool {
@@ -1525,11 +1540,20 @@ fn stands_out(
     }
     if !ladder.is_empty() {
         return cusum::local_deviation(ladder, idx, split) >= LADDER_MIN_RUNGS
-            || cusum::local_floor(raw, idx, split)
-                .is_some_and(|floor| floor > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * floor);
+            || cusum::local_floor(raw, idx, split).is_some_and(|floor| {
+                floor > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * floor && raw[idx] > series_median
+            });
     }
     cusum::local_resolution(resolution, idx, split)
         .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
+}
+
+/// The upper median of `values` (the higher middle sample of an even
+/// count); 0 when there are none.
+fn upper_median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
 }
 
 /// The relative size of a difference that is rounding, not a change.
@@ -1580,7 +1604,7 @@ pub fn le_bounds_rule() -> String {
     format!(
         "point outliers are judged in le bounds: a sample must be at least {LADDER_MIN_RUNGS} \
          reached bounds from its neighbours, or, rising, at least {LADDER_SPIKE_FACTOR} times \
-         their 20th percentile"
+         their 20th percentile and above the series' median"
     )
 }
 
@@ -3307,20 +3331,38 @@ mod tests {
         };
         let mut raw = vec![1000.0; 100];
         raw[50] = 10_000.0;
-        assert!(stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         raw[50] = 9_000.0;
-        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         // The floor is the neighbourhood's 20th percentile: a burst of
         // neighbours as high as the sample does not raise it, up to 32 of
         // the 40 here, the sample included.
         for burst in [3usize, 32] {
             let mut raw = vec![1000.0; 100];
             raw[50 - burst / 2..50 + burst.div_ceil(2)].fill(10_000.0);
-            assert!(stands_out(&raw, (&[], &ladder), 50, None), "{burst}");
+            assert!(
+                stands_out(&raw, (&[], &ladder, upper_median(&raw)), 50, None),
+                "{burst}"
+            );
         }
         let mut raw = vec![1000.0; 100];
         raw[34..67].fill(10_000.0);
-        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         // At the start of the series the neighbourhood is one-sided, 20
         // samples, and the floor holds for a burst of up to 16.
         for (burst, expected) in [(16, true), (17, false)] {
@@ -3328,7 +3370,7 @@ mod tests {
             raw[..burst].fill(10_000.0);
             let ladder: Vec<f64> = raw.iter().map(|&v| (v > 1000.0) as u8 as f64).collect();
             assert_eq!(
-                stands_out(&raw, (&[], &ladder), 0, None),
+                stands_out(&raw, (&[], &ladder, upper_median(&raw)), 0, None),
                 expected,
                 "{burst}"
             );
@@ -3336,12 +3378,91 @@ mod tests {
         // Downward, a tenth of the level is not enough.
         let mut raw = vec![10_000.0; 100];
         raw[50] = 100.0;
-        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         // A floor of 0 is no level to be a multiple of: a rise from it one
         // rung up is not listed by its size.
         let mut raw = vec![0.0; 100];
         raw[50] = 8192.0;
-        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
+    }
+
+    #[test]
+    fn the_size_test_takes_the_20th_percentile() {
+        // 32 of the sample's 40 neighbours are a burst at 10_000 and 8 are
+        // at the level of 1000; the sample itself is 20_000, a rung above
+        // the burst. The 20th percentile of the neighbourhood is the burst,
+        // which the sample is not 10 times; a lower percentile would be the
+        // level, which it is 20 times.
+        let mut raw = vec![1000.0; 100];
+        raw[34..67].fill(10_000.0);
+        raw[50] = 20_000.0;
+        let ladder: Vec<f64> = raw
+            .iter()
+            .map(|&v| match v {
+                1000.0 => 0.0,
+                10_000.0 => 1.0,
+                _ => 2.0,
+            })
+            .collect();
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
+        // With one more neighbour at the level the floor is the level.
+        raw[34] = 1000.0;
+        assert!(stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
+    }
+
+    /// The point outliers listed on the median of a `scraped` histogram,
+    /// recorded with both counters, whose observations at tick `i` all land
+    /// on 10_000 when `high(i)` and on 500 otherwise, by tick.
+    fn listed_on_two_levels(name: &str, high: impl Fn(usize) -> bool) -> Vec<usize> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{name}.dendro"));
+        let readers = scraped_recording(&path, &["scraped_count", "scraped_sum"], |i| {
+            vec![(if high(i) { 10_000 } else { 500 }, 10)]
+        });
+        let result = detect_anomalies(&readers[0].1, "histogram_quantile(0.5, scraped)").unwrap();
+        assert_eq!(result.le_bounds_reached, Some(2), "{name}");
+        let anchor = (::rez::fixtures::ANCHOR / 1_000_000_000) as f64;
+        point_outliers(&result)
+            .iter()
+            .map(|a| (a.timestamp - anchor) as usize)
+            .collect()
+    }
+
+    #[test]
+    fn samples_at_the_level_beside_a_dip_are_not_point_outliers() {
+        // A dip of 9 samples to a twentieth of the level fills a fifth of
+        // the 40 neighbours of each sample beside it, which puts their floor
+        // at the dip: each is 20 times that floor, but not above the median
+        // of the series.
+        let listed = listed_on_two_levels("dip", |i| !(140..149).contains(&i));
+        assert!(listed.iter().all(|i| (140..149).contains(i)), "{listed:?}");
+    }
+
+    #[test]
+    fn a_repeating_dip_lists_no_sample_at_the_level() {
+        // Three samples at the level, then one at a twentieth of it.
+        let listed = listed_on_two_levels("repeating", |i| i % 4 != 3);
+        assert!(listed.iter().all(|i| i % 4 == 3), "{listed:?}");
     }
 
     /// A median at 32, with 16 reached below it, and bursts where every
@@ -3401,17 +3522,37 @@ mod tests {
         raw[50] = 5000.0;
         let mut ladder = vec![0.0; 100];
         ladder[50] = 2.0;
-        assert!(stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         ladder[50] = 1.0;
-        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            50,
+            None
+        ));
         // Against neighbours that hop between two rungs, a sample on the
         // upper one is less than a rung from them.
         let ladder: Vec<f64> = (0..100).map(|i| (i % 2) as f64).collect();
-        assert!(!stands_out(&raw, (&[], &ladder), 51, None));
+        assert!(!stands_out(
+            &raw,
+            (&[], &ladder, upper_median(&raw)),
+            51,
+            None
+        ));
         // The ladder decides alone: a deviation of many bucket widths does
         // not make a sample on an adjacent rung stand out.
         let resolution = vec![Some(1.0); 100];
-        assert!(!stands_out(&raw, (&resolution, &ladder), 51, None));
+        assert!(!stands_out(
+            &raw,
+            (&resolution, &ladder, upper_median(&raw)),
+            51,
+            None
+        ));
     }
 
     #[test]
@@ -3808,9 +3949,19 @@ mod tests {
         let mut raw = vec![1000.0; 100];
         let resolution = vec![Some(80.0); 100];
         raw[50] = 1239.0;
-        assert!(!stands_out(&raw, (&resolution, &[]), 50, None));
+        assert!(!stands_out(
+            &raw,
+            (&resolution, &[], upper_median(&raw)),
+            50,
+            None
+        ));
         raw[50] = 1240.0;
-        assert!(stands_out(&raw, (&resolution, &[]), 50, None));
+        assert!(stands_out(
+            &raw,
+            (&resolution, &[], upper_median(&raw)),
+            50,
+            None
+        ));
     }
 
     #[test]
