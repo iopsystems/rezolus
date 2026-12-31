@@ -1,3 +1,5 @@
+pub(crate) mod dtlb_events;
+
 #[cfg(target_os = "linux")]
 mod linux;
 

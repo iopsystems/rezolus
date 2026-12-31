@@ -119,6 +119,7 @@ ttl = "10ms"
 #   cpu_perf, cpu_branch, cpu_dtlb   (core PMU — the contended pool)
 #   cpu_l3                           (uncore PMU — its own counters)
 #   cpu_frequency                    (free-running MSRs — not allocated)
+#   cpu_power                        (RAPL energy PMU — not allocated)
 #
 # Only the core-PMU samplers are budgeted. The others draw on separate hardware
 # and are never refused, so reordering them has no effect today.
@@ -127,10 +128,11 @@ ttl = "10ms"
 # CPU metric is read against. The rest is a judgment call — override it when
 # your investigation disagrees, e.g. someone chasing cache behaviour wanting
 # cpu_l3 to outrank cpu_perf. Samplers omitted from the list keep their default
-# rank behind the ones named, so a partial list cannot silently drop one.
+# rank behind the ones named, so a partial list cannot silently drop one. A
+# name that is not one of these is ignored, with a warning at startup.
 # Only enabled samplers take part: a disabled one claims no counters, whatever
 # its rank. `/samplers` reports it as `disabled`.
-# pmu_priority = ["cpu_perf", "cpu_branch", "cpu_dtlb", "cpu_l3", "cpu_frequency"]
+# pmu_priority = ["cpu_perf", "cpu_branch", "cpu_dtlb", "cpu_l3", "cpu_frequency", "cpu_power"]
 
 # Enable host-wide BPF run-time statistics so `rezolus_bpf_run_time` and
 # `rezolus_bpf_run_count` populate (mean ns/call per sampler — the principle-16
@@ -440,6 +442,17 @@ enabled = false
 # made to sleep by the dirty-page throttle, flusher runs by reason, and pages
 # written back. Filesystem-agnostic. See docs/metrics.md#memory_writeback.
 [samplers.memory_writeback]
+
+# BPF sampler on the ras:mc_event tracepoint: memory errors per EDAC memory
+# controller, corrected and uncorrected. Runs only when an error is reported.
+# A host with no EDAC driver bound (no /sys/devices/system/edac/mc/mcN, as in
+# most VMs) reports it unsupported, with no series, until a controller
+# registers. Rescans for controllers registered later at most once per
+# `interval` (default 60s; an `interval` in [defaults] applies here too).
+# Errors firmware handles without an EDAC driver are not seen. See
+# docs/metrics.md#memory_edac.
+[samplers.memory_edac]
+# interval = "60s"
 
 # AWS Elastic Fabric Adapter (EFA) port and device counters from
 # /sys/class/infiniband: traffic, RDMA reads and writes, retransmits and

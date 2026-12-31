@@ -66,6 +66,33 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   per-cgroup series show nothing new. In a combined view where more than one
   recording has the section it names the recording it reads, and in a
   comparison it reads the baseline, which the expanded chart draws.
+- The `gpu_nvidia` sampler records the video engines, which are separate
+  hardware from the SMs (#1194): `gpu_encoder_utilization`,
+  `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
+  (percent of NVML's sampling period), that period as
+  `gpu_video_utilization_sampling_period{engine}`, and `gpu_encoder_sessions`,
+  `gpu_encoder_fps_average` and `gpu_encoder_latency_average`. A query a GPU
+  does not support leaves its metrics absent rather than 0, and the startup
+  line names it; the averages are absent while there is no encoder session.
+  A GPU whose H.264 and HEVC encoder capacity queries both answer
+  `NOT_SUPPORTED` at startup is taken to have no encoder: its encoder
+  metrics stay absent and the startup line names it. Otherwise a GPU without
+  an engine that still answers 0 cannot be told from an idle one. A GPU that
+  cannot be opened on a refresh has these metrics absent for that sample.
+  Each refresh makes five more NVML calls per GPU (three without an
+  encoder). The viewer's GPU section has a Video Engines group.
+- `memory_edac`, a Linux sampler that counts memory errors per memory
+  controller from the kernel's `ras:mc_event` tracepoint:
+  `memory_errors_corrected` (corrected) and `memory_errors_uncorrected`
+  (uncorrected, deferred and fatal), labelled `controller` and
+  `controller_name`, with a Memory Errors chart on the Memory page. On by
+  default; its program runs only when an error is reported. A host with no
+  EDAC driver bound (most VMs) reports the sampler unsupported and publishes
+  no series, and starts it if a controller registers later. Errors that
+  firmware handles without an EDAC driver are not counted, nor, on x86
+  kernels running the Corrected Errors Collector (`CONFIG_RAS_CEC`), the
+  corrected errors it holds back from EDAC: boot with `ras=cec_disable` to
+  count them. Not yet checked against a real memory error. (#1569)
 - The viewer's expanded chart has a Fidelity panel, closed by default
   (`fidelity=1` in the link opens it). It says whether the chart shows its
   samples faithfully, and if not why, in words: a sampler read less often
@@ -556,6 +583,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
+  With `reserved_pmu_cpus` set and too few counters left on those CPUs,
+  `/samplers`, `/status`, `rezolus status` and a recording's sampler status
+  called it `active`, and `rezolus status` exited 0 instead of 1. The CPU
+  counts are now reported together with any program that did not attach.
+- **`cpu_dtlb` is charged one PMU counter on AMD Zen and ARM Neoverse/Graviton,
+  where it opens one.** It was planned with two everywhere, so with one
+  counter free it was reported `pmu-starved` although it would have fit, and
+  the logged core demand was one too high. On a processor it has no
+  events for, it is charged none and reads `unsupported`; it read `failed` or
+  `pmu-starved` before.
+- **An unknown name in `[general] pmu_priority` is warned about at startup**,
+  naming the entry and the PMU samplers. It is still ignored, as before.
 - **A per-entity gauge heatmap drawn from cached data after a zoom or a
   resize uses the width its columns were fetched at.** The 6.0 prereleases
   used the width that the present window would give. (#1768)
@@ -637,6 +677,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   thread with that id, and could be of any length. On x86_64, earlier agents
   recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
+- **`blockio_errors` files errors under their class on Linux 5.8 to 5.15,
+  and an invalid request under `error="other"` on 6.11 and later.** From
+  5.8 to 5.15 the `block_rq_complete` tracepoint reports a failed request's
+  errno rather than its `blk_status_t`, and the `blockio` sampler compared
+  it with status numbers only, so on those kernels every error was counted
+  under `other`. The errnos are now classified too, into the same classes
+  as the statuses they stand for. On 6.11 and later, status 19 is
+  `BLK_STS_INVAL`, an invalid size or alignment, which the sampler counted
+  under `target` as if it were a reservation conflict; it is now counted
+  under `other`. A reservation conflict is status 6 (`BLK_STS_NEXUS`, named
+  `BLK_STS_RESV_CONFLICT` from 6.5) and is still counted under `target`.
+  `docs/metrics.md` now lists `blockio_errors` and the statuses in each
+  class.
 - **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
   Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
   the query engine refuses, since `cpu_usage` is a counter, and
@@ -926,13 +979,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   from where they stopped, so they do not go backwards. A CPU that is
   offline when the agent starts is still left out. On AMD, `cpu_l3` opens a
   domain whose first CPU is offline at startup on the domain's next online
-  CPU, where it left the domain out before. `cpu_power`'s core-scope
-  counters (`cpu_core_energy`, `core_cN_residency`, `core_cstate_residency`)
-  still stop when every thread of a core goes offline, which is any
-  offlined CPU on a host with SMT off, and its package-scope counters
-  (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
-  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) when a
-  whole package (a die, on multi-die Intel parts) goes offline.
+  CPU, where it left the domain out before.
+- **`cpu_power` counts again after every CPU of a core or package went
+  offline and came back.** After a whole core went offline (any one CPU, on
+  a host with SMT off), its core-scope counters (`cpu_core_energy`,
+  `core_cN_residency`, `core_cstate_residency`) read 0 W or zero residency,
+  under fresh sample windows, until the agent restarted. The package-scope
+  counters (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
+  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) did the
+  same after a whole package (or a die, where the kernel counts per die)
+  went offline. This affects every release with `cpu_power`: 5.21.0 through
+  5.33.2 and the 6.0 prereleases. The agent now writes nothing for such a
+  counter and reopens it, at most once a second, once the kernel lists a
+  reader CPU for its core, die or package again; it continues from where it
+  stopped and keeps its index. While the core or package is offline its
+  series stays flat. A core or package that is offline when the agent starts
+  is still not counted.
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a
