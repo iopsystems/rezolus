@@ -952,7 +952,7 @@ mod tests {
         assert_eq!(s.state, SamplerState::PmuLimited { cpus: 4, of: 8 });
         assert_eq!(s.health, Some(SamplerHealth::Failed));
 
-        // As does a counter found unmeasured at read time.
+        // A counter found unmeasured at read time leaves the limit in place.
         set_active_with_programs(NAME, SamplerHealth::Healthy, Vec::new());
         note_perf_unavailable(NAME, "counter not scheduled");
         let s = status_of(NAME);

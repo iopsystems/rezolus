@@ -35,6 +35,13 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
+    if get_events().is_none() {
+        return Err(crate::agent::sampler_status::Unsupported(
+            "no DTLB miss events are known for this processor".to_string(),
+        )
+        .into());
+    }
+
     let inner = DtlbInner::new()?;
 
     Ok(Some(Box::new(Dtlb {

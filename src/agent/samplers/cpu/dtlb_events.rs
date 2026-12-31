@@ -72,6 +72,22 @@ pub fn counters(uarch: Option<&str>) -> usize {
 mod tests {
     use super::*;
 
+    /// A wrong code counts another event without an error, so the codes are
+    /// written out here.
+    #[test]
+    fn the_event_codes_of_each_vendor() {
+        let events = |load, store| Some(DtlbEvents { load, store });
+        for amd in ["zen", "zen2", "zen3", "zen4", "zen5"] {
+            assert_eq!(for_uarch(amd), events(0xFF45, None), "{amd}");
+        }
+        for intel in ["haswell", "skylake_avx512", "icelake", "sapphirerapids"] {
+            assert_eq!(for_uarch(intel), events(0x0108, Some(0x0149)), "{intel}");
+        }
+        for arm in ["neoverse_n1", "neoverse_v2", "graviton2", "graviton3"] {
+            assert_eq!(for_uarch(arm), events(0x05, None), "{arm}");
+        }
+    }
+
     #[test]
     fn counters_follow_the_store_event() {
         assert_eq!(counters(Some("zen4")), 1);

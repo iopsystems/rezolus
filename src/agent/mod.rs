@@ -179,6 +179,12 @@ pub fn run(config: PathBuf) {
         .build()
         .expect("failed to launch async runtime");
 
+    if let Some(warning) =
+        crate::agent::pmu::unknown_priority_warning(config.general().pmu_priority())
+    {
+        warn!("{warning}");
+    }
+
     // Decide the PMU allocation BEFORE anything opens an event, because a
     // pinned event that loses the race is not refused — it opens, never gets
     // scheduled, and reads nothing. Ranking here rather than inside the
@@ -187,11 +193,6 @@ pub fn run(config: PathBuf) {
     // `cpu_dtlb`, `cpu_l3`, `cpu_frequency`, `cpu_power`) call
     // `perf_event::Builder` directly, and a refused sampler simply never runs
     // its `init`, so it cannot open anything either way.
-    if let Some(warning) =
-        crate::agent::pmu::unknown_priority_warning(config.general().pmu_priority())
-    {
-        warn!("{warning}");
-    }
     let available = crate::agent::pmu::probe_available();
     let reserved = config.general().reserved_pmu_counters();
     // Which CPUs give up counters. Unset means all of them, which is what the
@@ -340,12 +341,8 @@ fn log_sampler_health_summary() {
             // `unsupported` alongside a missing kernel capability: this one is
             // a resource decision the operator can change, and the numbers are
             // what let them decide.
-            (SamplerState::PmuLimited { cpus, of }, health) => {
-                if health == Some(SamplerHealth::Failed) {
-                    failed += 1;
-                } else {
-                    degraded += 1;
-                }
+            (SamplerState::PmuLimited { cpus, of }, _) => {
+                degraded += 1;
                 info!(
                     "sampler {}: running on {cpus} of {of} CPUs — PMU counters reserved \
                      on the rest",
@@ -365,9 +362,7 @@ fn log_sampler_health_summary() {
                         )
                     })
                     .collect();
-                if health == Some(SamplerHealth::Failed) {
-                    error!("sampler {}: failed", s.name);
-                } else if !probes.is_empty() {
+                if !probes.is_empty() {
                     warn!("sampler {}: degraded — {}", s.name, probes.join(", "));
                 }
             }

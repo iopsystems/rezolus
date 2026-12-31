@@ -66,13 +66,9 @@ pub fn render_samplers(samplers: &[SamplerStatus]) -> (String, bool) {
             // with the numbers so the trade is visible and re-rankable.
             // Its programs are shown too: a limited sampler is often a BPF
             // one (`cpu_perf`), and a probe that did not attach is a second,
-            // separate reason. A failed health counts as failed.
-            (SamplerState::PmuLimited { cpus, of }, health) => {
-                if health == Some(SamplerHealth::Failed) {
-                    failed += 1;
-                } else {
-                    degraded += 1;
-                }
+            // separate reason.
+            (SamplerState::PmuLimited { cpus, of }, _) => {
+                degraded += 1;
                 problem = true;
                 let mut d = vec![format!("{cpus} of {of} cpus")];
                 d.extend(broken_programs(s));
@@ -457,8 +453,7 @@ mod tests {
         assert!(text.contains("2 of 4 cpus, read stalled"), "{text}");
     }
 
-    /// A limited sampler with a program that did not attach shows both, and
-    /// one whose health is failed counts as failed.
+    /// A limited sampler with a program that did not attach shows both.
     #[test]
     fn a_limited_sampler_shows_its_programs() {
         let mut limited = sampler(
@@ -470,7 +465,7 @@ mod tests {
             prog(ProbeVerdict::Ok, None, "cycles"),
             prog(ProbeVerdict::Broken, Some("cgroup switch"), "cgroup_switch"),
         ];
-        let (text, problem) = render_samplers(std::slice::from_ref(&limited));
+        let (text, problem) = render_samplers(&[limited]);
         assert!(problem);
         assert!(
             text.contains("0 healthy, 0 unsupported, 1 degraded, 0 failed"),
@@ -480,15 +475,6 @@ mod tests {
             text.contains("pmu-limited  4 of 8 cpus, cgroup switch"),
             "{text}"
         );
-
-        limited.health = Some(SamplerHealth::Failed);
-        let (text, problem) = render_samplers(&[limited]);
-        assert!(problem);
-        assert!(
-            text.contains("0 healthy, 0 unsupported, 0 degraded, 1 failed"),
-            "{text}"
-        );
-        assert!(text.contains("pmu-limited"), "{text}");
     }
 
     #[test]

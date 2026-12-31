@@ -152,10 +152,8 @@ pub fn plan(
 
     for &(sampler, kind, wants) in order {
         if kind != PmuKind::Core || wants == 0 {
-            // Not from the contended pool, so not ours to ration; or opens no
-            // core counter on this host (`cpu_dtlb` on a microarchitecture it
-            // has no events for), so there is nothing to charge and refusing
-            // it for want of counters would misstate why it does not run.
+            // Uses no core counters: it is on another PMU, or has no events
+            // for this processor. Granted without charge.
             plan.push(Grant {
                 sampler,
                 wants,
@@ -255,9 +253,7 @@ pub fn core_demand(order: &[(&'static str, PmuKind, usize)]) -> usize {
 /// The warning for the names in `pmu_priority` that are not PMU samplers, or
 /// `None` when every name is one.
 ///
-/// [`resolve_order`] ignores such a name so a typo does not stop the agent;
-/// the agent logs this at startup so the typo does not go unnoticed either,
-/// since the sampler the operator meant to promote keeps its default rank.
+/// [`resolve_order`] ignores such a name; the agent logs this at startup.
 pub fn unknown_priority_warning(configured: &[String]) -> Option<String> {
     let unknown: Vec<&str> = configured
         .iter()
@@ -269,7 +265,7 @@ pub fn unknown_priority_warning(configured: &[String]) -> Option<String> {
     }
     let known: Vec<&str> = DEFAULT_PRIORITY.iter().map(|(n, _, _)| *n).collect();
     Some(format!(
-        "pmu_priority: ignoring {}, not a PMU sampler; the PMU samplers are {}",
+        "pmu_priority: ignoring names that are not PMU samplers: {}; the PMU samplers are {}",
         unknown
             .iter()
             .map(|n| format!("{n:?}"))
@@ -324,8 +320,8 @@ pub fn enabled_order(config: &crate::agent::config::Config) -> Vec<(&'static str
 
 /// `order` with each sampler charged what it opens on this host, where that
 /// depends on the host: `cpu_dtlb` opens `dtlb_counters` events per CPU (see
-/// `samplers::cpu::dtlb_events::counters`), which [`DEFAULT_PRIORITY`]'s
-/// figure is only the most of.
+/// `samplers::cpu::dtlb_events::counters`); [`DEFAULT_PRIORITY`] holds the
+/// maximum.
 pub fn on_host(
     order: Vec<(&'static str, PmuKind, usize)>,
     dtlb_counters: usize,
@@ -850,8 +846,9 @@ mod tests {
         .expect("an unknown name warns");
         assert_eq!(
             warning,
-            "pmu_priority: ignoring \"cpu_dtbl\", not a PMU sampler; the PMU samplers are \
-             cpu_perf, cpu_branch, cpu_dtlb, cpu_l3, cpu_frequency, cpu_power"
+            "pmu_priority: ignoring names that are not PMU samplers: \"cpu_dtbl\"; \
+             the PMU samplers are cpu_perf, cpu_branch, cpu_dtlb, cpu_l3, cpu_frequency, \
+             cpu_power"
         );
         assert_eq!(
             unknown_priority_warning(&["cpu_l3".to_string(), "cpu_perf".to_string()]),
