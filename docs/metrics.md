@@ -93,12 +93,14 @@ inherits its parent's autogroup, and each `setsid()` makes a new one; the
 initial autogroup (kernel threads, and tasks none of whose ancestors called
 `setsid()`) is the root task group, `/`. An autogroup's task group has no
 cgroup, and every autogroup on the host has css id 0, so their counts share
-one series, `name="autogroups"`, present from the agent's start. It is not a
-cgroup path (those start with `/`), so no cgroup can have it. It cannot tell
-one session from another: to split it, read `task_cpu_usage` or
-`process_cpu_usage` (with `task_attribution` on), whose `cgroup` label is
-`autogroups` for such a task. Earlier 6.0 prereleases published none of the
-autogroups' counts, and older agents published them with no `name`.
+one series, `name="autogroups"`. It is present from the agent's start, at 0
+on a host with no autogroups. It is not a cgroup path (those start with
+`/`), so no cgroup can have it. It cannot tell one session from another: to
+split it, read `task_cpu_usage` (with `task_attribution` on) or
+`process_cpu_usage` (with `process_attribution` on), whose `cgroup` label is
+`autogroups` for such a task. That label describes the task when the agent
+first saw it or it was last renamed: a task first seen under `/` that then
+calls `setsid()` keeps `cgroup="/"` until it is renamed.
 `cpu_bandwidth` has no `autogroups` series: an autogroup has no quota.
 
 `task_attribution` and `process_attribution` are the per-task and

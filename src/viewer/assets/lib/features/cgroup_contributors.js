@@ -41,12 +41,13 @@ import { formatInstant } from './fidelity_panel.js';
 // count it, what tasks counted in a scheduler autogroup (a session in the
 // root CPU cgroup, while kernel.sched_autogroup_enabled is 1), whose id is 0
 // (the current agent names that slot `autogroups`, one row for every
-// autogroup; older agents published it with no name, a "(no name)" row, and
-// left it out of cgroup_cpu_usage_exited_tasks); counts in a cgroup the agent
-// had no name for yet (the current agent does not publish a slot with no
-// name; older ones did, and it is a "(no name)" row), in cgroups whose id is
-// past the sampler's MAX_CGROUPS (4096), and counts lost when a removed
-// cgroup's slot was reused.
+// autogroup; agents before 5.18 published it with no name, a "(no name)"
+// row, and every earlier agent left it out of
+// cgroup_cpu_usage_exited_tasks); counts in a cgroup the agent had no name
+// for yet (agents from 5.18 on do not publish a slot with no name by
+// default; earlier ones did, and it is a "(no name)" row), in cgroups whose
+// id is past the sampler's MAX_CGROUPS (4096), and counts lost when a
+// removed cgroup's slot was reused.
 //
 // `hostOnlyTime`: a part of the host's value no cgroup is charged, `{ text,
 // label, value }`: it is in the host's series whose `label` is `value`
@@ -460,8 +461,8 @@ export const unaccountedNote = (table, pair, step, hostMatchers = []) => {
             `what a cgroup counted in the last ${formatStep(step)} before its last sample (the table is `
                 + 'read in steps of that length, and a cgroup that lived only between two steps is not counted)',
             'what tasks counted in a scheduler autogroup (a session in the root CPU cgroup, while '
-                + 'kernel.sched_autogroup_enabled is 1), in a recording from an earlier agent; a current agent '
-                + 'counts every autogroup in one row, autogroups',
+                + 'kernel.sched_autogroup_enabled is 1), in a recording from an agent from 5.18 on that did not publish it; '
+                + 'a current agent counts every autogroup in one row, autogroups',
             'counts in cgroups the agent had no name for yet',
             'counts in cgroups with an id of 4096 or above',
             'counts lost when a removed cgroup\'s slot was reused',

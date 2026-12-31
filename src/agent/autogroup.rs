@@ -2,16 +2,18 @@
 //!
 //! The per-cgroup BPF programs charge a task to its `task->sched_task_group`.
 //! With `CONFIG_SCHED_AUTOGROUP` and `kernel.sched_autogroup_enabled` = 1
-//! (the default), a fair-class task whose CPU controller task group is the
-//! root one runs in its session's autogroup instead
+//! (the default), a task of any scheduling class whose CPU controller task
+//! group is the root one runs in its session's autogroup instead
 //! (`autogroup_task_group()` in `kernel/sched/autogroup.h`, from
-//! `sched_change_group()` and, since 5.16, `sched_cgroup_fork()`). Each
-//! `setsid()` makes a new autogroup (`sched_autogroup_create_attach()`),
-//! whose task group comes from `sched_create_group()`, a zeroed allocation
-//! whose css is never initialized, so its `css.id` and `css.serial_nr` are
-//! both 0. A css id from cgroup's idr starts at 1 (the root's) and a serial
-//! number at 1, so no cgroup has either 0. The initial session's autogroup is
-//! the root task group (`autogroup_default.tg = &root_task_group`), id 1.
+//! `sched_change_group()` and, at fork, `sched_post_fork()` in 5.16 and
+//! `sched_cgroup_fork()` from 5.17; `task_wants_autogroup()` checks no
+//! class). Each `setsid()` makes a new autogroup
+//! (`sched_autogroup_create_attach()`), whose task group comes from
+//! `sched_create_group()`, a zeroed allocation whose css is never
+//! initialized, so its `css.id` and `css.serial_nr` are both 0. A css id
+//! from cgroup's idr starts at 1 (the root's) and a serial number at 1, so
+//! no cgroup has either 0. The initial session's autogroup is the root task
+//! group (`autogroup_default.tg = &root_task_group`), id 1.
 //!
 //! `handle_new_cgroup_read()` (`bpf/cgroup.h`) compares serial 0 with the
 //! serial-number map's initial 0 and takes slot 0 as known, so it never sends
@@ -56,6 +58,11 @@ pub fn name_autogroup_slot<'a>(identities: impl IntoIterator<Item = &'a SlotIden
             continue;
         }
         named.push(ptr);
+        // Not through `kubernetes::assign`, which every other assignment to
+        // these identities goes through so that its `retry` cannot relabel a
+        // slot that changed hands: `retry` relabels only pending slots, and
+        // this one is never pending (its name is not a path, so it is never a
+        // pod's), never released and never reassigned.
         identity.assign(AUTOGROUP_SLOT, autogroup_labels());
     }
 }
@@ -101,5 +108,24 @@ mod tests {
         assert!(AUTOGROUP_NAME
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "/_.:@=,~%-".contains(c)));
+    }
+
+    /// The builder names slot 0 for the identities a sampler passes to
+    /// `.cgroup_counters()`. The call is Linux-only code, so without it only
+    /// Linux clippy's dead-code lint would notice; this reads the source.
+    #[test]
+    fn the_builder_names_slot_zero_of_its_cgroup_counters() {
+        let builder = include_str!("bpf/builder.rs");
+        let lines: Vec<&str> = builder.lines().map(str::trim_start).collect();
+        let call = lines
+            .iter()
+            .position(|l| l.starts_with("crate::agent::autogroup::name_autogroup_slot("))
+            .expect("bpf/builder.rs calls name_autogroup_slot");
+        assert!(
+            lines[call..lines.len().min(call + 4)]
+                .iter()
+                .any(|l| l.starts_with("self.cgroup_counters")),
+            "name_autogroup_slot is called with the builder's cgroup counters"
+        );
     }
 }
