@@ -248,6 +248,28 @@
               ]
             }
           ]
+        },
+        {
+          "name": "Throttle Duration",
+          "description": "How long each throttle lasted, host-wide: one value per throttle of one cgroup's runqueue on one CPU, so a cgroup throttled on four CPUs adds four values. A throttle is recorded when it ends, so one still in progress is not shown. The Throttle Events and Throttled Time plots and the Cgroups page say which cgroup was throttled; this says whether the time came from a few long throttles or many short ones.",
+          "plots": [
+            {
+              "when": {
+                "present": "cpu_throttle_duration"
+              },
+              "then": [
+                {
+                  "kind": "latency",
+                  "title": "Throttle Duration",
+                  "id": "cpu-throttle-duration",
+                  "axis_label": "Duration",
+                  "unit_system": "time",
+                  "query": "cpu_throttle_duration",
+                  "width": "full"
+                }
+              ]
+            }
+          ]
         }
       ]
     },

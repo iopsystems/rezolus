@@ -352,6 +352,7 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+| `cpu_throttle_duration` | Distribution of the durations of CPU bandwidth throttles, host-wide: one value per throttle of one cgroup's runqueue on one CPU, from throttle to unthrottle, in nanoseconds, recorded when the throttle ends | |
 | `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective`, on cgroup v2 only: the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under `/sys/fs/cgroup`, `id`: its directory's inode (its cgroup id) |
 
 `cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled
@@ -374,6 +375,25 @@ the rest are left out, with one warning, until a removed cgroup frees a slot.
 On cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does
 not account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU
 time on those CPUs.
+
+`cpu_throttle_duration` is one histogram for the whole host. The bandwidth
+controller throttles a cgroup per CPU: each CPU's runqueue of the cgroup is
+throttled and unthrottled on its own, so one value is the time one CPU's
+runqueue of one cgroup stayed throttled, and a cgroup throttled on four CPUs in
+one period adds four values. A value is recorded when the throttle ends, so a
+throttle still in progress is not in the histogram until it ends, and one that
+lasts across several reads appears all at once. It records the same throttles
+as `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time`, at the same moment:
+its count rises with the sum of `cgroup_cpu_throttled` over cgroups, and its
+sum, within the bucket error, with the sum of `cgroup_cpu_throttled_time`
+(they are read separately, so one read can differ by the throttles that ended
+between them).
+The per-cgroup totals tell which cgroup was throttled; the histogram tells how
+long the throttles were, so a few long throttles can be told from many short
+ones with the same total. It has no cgroup label, so it does not say which
+cgroup the long ones came from. Like the per-cgroup totals, it leaves out
+cgroups whose id is 4096 or higher, and a throttle that began before the agent
+started.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from
