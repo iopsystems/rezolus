@@ -1047,10 +1047,14 @@ static __always_inline void retire_task(struct task_struct* task, bool btf, u32 
         u64 serial_nr = 0;
         struct task_group* tg =
             cgroup_attribution ? task_group_of(task, btf, &cgroup_id, &serial_nr) : NULL;
+        // Id 0 is a scheduler autogroup, counted like any cgroup: its slot
+        // is published as `autogroups` (src/agent/autogroup.rs), as its
+        // cgroup_user/cgroup_system time is. cgroup_add() drops an id at or
+        // above MAX_CGROUPS. sched_process_exit runs before
+        // sched_autogroup_exit_task() moves the task to the root group, so
+        // an exiting task's time is folded into the group it ran in.
         if (tg) {
-            if (cgroup_id > 0 && cgroup_id < MAX_CGROUPS) {
-                cgroup_add(&cgroup_exited, cgroup_id, *usage);
-            }
+            cgroup_add(&cgroup_exited, cgroup_id, *usage);
         }
     }
 
