@@ -125,12 +125,11 @@ at every sigma:
 
 Bucket hops in independent noise rarely make steps (6 of 2400 series).
 Correlated noise does, and without buckets as often or more (in all but
-one cell, 105 with buckets and 102 without): the reports come from the trend
-test's response to correlated noise, not from the buckets. Real quantiles
-are correlated: the median lag-1 correlation in the longest stretch without
-a TrendChange (of at least 40 samples) is 0.65 over the 33 quantiles not on
-a ladder that have such a stretch on cachecannon, and 0.49 over the 37 on
-c16.
+one cell, 105 with buckets and 102 without): the trend test responds to
+correlated noise with or without buckets. Real quantiles are correlated: the
+median lag-1 correlation in the longest stretch without a TrendChange (of at
+least 40 samples) is 0.65 over the 33 quantiles not on a ladder that have
+such a stretch on cachecannon, and 0.49 over the 37 on c16.
 
 The same test counts the TrendChanges a 3-width floor on the change in
 the 20-sample upper medians would keep. In every correlated cell at powers 2
@@ -164,9 +163,9 @@ which fails with a 3-width floor in the TrendChange loop of
 
 - A recording shows a TrendChange of under 3 widths on a quantile that
   hops between adjacent buckets with no sustained change in which bucket it
-  is mostly in. Two known ones fit: cachecannon `syscall_latency` p50 at
-  sample 149 (the same 20-sample median on both sides, three values, a
-  `step_excess` of 1.7 widths) and c16 `scheduler_running` p99 at 193 (2.7
-  widths).
+  is mostly in. Equal 20-sample medians alone do not show that: cachecannon
+  `syscall_latency` p50 has them at sample 149, but it is at 24575 for
+  samples 120 to 149, at 26623 for 9 of the 10 from 150 to 159, where the
+  syscall rate drops, and at 22527 for 18 of the 19 from 161 to 179.
 - The trend noise scale changes so that a quantized series' noise is no
   longer measured from its own differences.
