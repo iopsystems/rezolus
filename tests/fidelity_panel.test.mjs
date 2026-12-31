@@ -238,8 +238,34 @@ test('each degraded reason in words', () => {
         `No sample of ttft before ${formatInstant(1700000182)}.`,
     );
     assert.strictEqual(
+        reasonText({ reason: 'missing_before', selector: 'g', kind: 'gauge', first: 1700000182 }),
+        `No sample of g before ${formatInstant(1700000182)}.`,
+    );
+    // A counter's or a histogram's first sample is estimated from its
+    // read's first point.
+    for (const kind of ['counter', 'histogram']) {
+        assert.strictEqual(
+            reasonText({ reason: 'missing_before', selector: 'ttft', kind, first: 1700000182 }),
+            `The samples of ttft start at about ${formatInstant(1700000182)}.`,
+        );
+    }
+    // The read stopped short of the recording's start: only the stretch
+    // from the view's start is known to be empty.
+    assert.strictEqual(
+        reasonText({ reason: 'missing_before', selector: 'g', kind: 'gauge', first: 1700012660, from: 1700010800 }),
+        `No sample of g between ${formatInstant(1700010800)} and ${formatInstant(1700012660)}.`,
+    );
+    assert.strictEqual(
+        reasonText({ reason: 'missing_before', selector: 'c', kind: 'counter', first: 1700012660, from: 1700010800 }),
+        `No sample of c between ${formatInstant(1700010800)} and about ${formatInstant(1700012660)}.`,
+    );
+    assert.strictEqual(
         reasonText({ reason: 'missing_after', selector: 'ttft', last: 1700000030 }),
         `No sample of ttft after ${formatInstant(1700000030)}.`,
+    );
+    assert.strictEqual(
+        reasonText({ reason: 'missing_after', selector: 'g', kind: 'gauge', last: 1700003599, to: 1700005400 }),
+        `No sample of g between ${formatInstant(1700003599)} and ${formatInstant(1700005400)}.`,
     );
     assert.strictEqual(
         reasonText({ reason: 'gaps', selector: 'cpu_usage', count: 1 }),
@@ -325,6 +351,33 @@ test('a degraded answer reads as a headline, reasons, a summary and a row per se
     });
     assert.match(late.rows[0].gaps[0], /\(none before\)$/);
     assert.match(late.rows[0].gaps[1], /\(none after\)$/);
+    // A counter's start is estimated; a stretch the read stopped inside
+    // says that beyond it is unknown.
+    const cut = fidelityText({
+        ...f,
+        metrics: [{
+            ...f.metrics[0], kind: 'counter', gaps: [],
+            missing_before: { start: 1000, end: 1182, interval: 182, cut: true },
+            missing_after: { start: 1300, end: 1323, interval: 23, cut: true },
+        }],
+    });
+    assert.match(cut.rows[0].gaps[0], /\(none in this stretch; before it, unknown; start estimated\)$/);
+    assert.match(cut.rows[0].gaps[1], /\(none in this stretch; after it, unknown\)$/);
+    const est = fidelityText({
+        ...f,
+        metrics: [{
+            ...f.metrics[0], kind: 'histogram', gaps: [],
+            missing_before: { start: 1000, end: 1182, interval: 182 },
+        }],
+    });
+    assert.match(est.rows[0].gaps[0], /\(none before; start estimated\)$/);
+    // A histogram drawn per row, or per stride window, says so.
+    const perRow = fidelityText({ ...f, evaluated_at: null, per_row: 'lat' });
+    assert.deepStrictEqual(perRow.summary.find(([k]) => k === 'Drawn at'),
+        ['Drawn at', 'each row of lat that holds observations, whatever the step']);
+    const strided = fidelityText({ ...f, evaluated_at: null, stride: 4 });
+    assert.deepStrictEqual(strided.summary.find(([k]) => k === 'Drawn at'),
+        ['Drawn at', 'one point per 4s window (the stride), whatever the step']);
 });
 
 test('durations are written as the viewer writes them', () => {

@@ -93,9 +93,25 @@ export const reasonText = (d) => {
             : `Only one sample of ${d.selector} in view.`;
     case 'gaps':
         return `${d.selector} misses samples in ${plural(d.count, 'place', 'places')} the chart can show.`;
-    case 'missing_before':
-        return `No sample of ${d.selector} before ${formatInstant(d.first)}.`;
+    case 'missing_before': {
+        // A counter's or a histogram's first sample is estimated from the
+        // first point its read has (dashboard::fidelity `first_sample`).
+        const first = countsRows(d.kind)
+            ? formatInstant(d.first) : `about ${formatInstant(d.first)}`;
+        // The read stopped short of the recording's start: samples may
+        // come before the view.
+        if (d.from != null) {
+            return `No sample of ${d.selector} between ${formatInstant(d.from)} and ${first}.`;
+        }
+        return countsRows(d.kind)
+            ? `No sample of ${d.selector} before ${first}.`
+            : `The samples of ${d.selector} start at ${first}.`;
+    }
     case 'missing_after':
+        if (d.to != null) {
+            return `No sample of ${d.selector} between ${formatInstant(d.last)} and `
+                + `${formatInstant(d.to)}.`;
+        }
         return `No sample of ${d.selector} after ${formatInstant(d.last)}.`;
     case 'jitter':
         return `${d.selector} is read at irregular times: 95% of its intervals, gaps aside, `
@@ -168,6 +184,12 @@ export const fidelityText = (f) => {
     if (f.samples_per_point != null && f.coarsest) {
         summary.push(['Samples per point', `${Number(f.samples_per_point.toPrecision(2))} (${f.coarsest})`]);
     }
+    if (f.per_row) {
+        summary.push(['Drawn at', `each row of ${f.per_row} that holds observations, whatever the step`]);
+    }
+    if (f.stride != null) {
+        summary.push(['Drawn at', `one point per ${formatSpan(f.stride)} window (the stride), whatever the step`]);
+    }
     if (f.evaluated_at) {
         summary.push(['Evaluated at', `the samples of ${f.evaluated_at}: the query reads two cadences`]);
     }
@@ -176,8 +198,17 @@ export const fidelityText = (f) => {
         const gaps = m.gaps.slice(0, MAX_GAPS)
             .map((g) => `${range(g)} (${formatSpan(g.interval)})`);
         if (m.gaps.length > MAX_GAPS) gaps.push(`and ${m.gaps.length - MAX_GAPS} more`);
-        if (m.missing_before) gaps.unshift(`${range(m.missing_before)} (none before)`);
-        if (m.missing_after) gaps.push(`${range(m.missing_after)} (none after)`);
+        // A counter's or a histogram's first sample is an estimate. A
+        // stretch the read stopped inside (`cut`) may go on past the view.
+        if (m.missing_before) {
+            let what = m.missing_before.cut ? 'none in this stretch; before it, unknown' : 'none before';
+            if (!countsRows(m.kind)) what += '; start estimated';
+            gaps.unshift(`${range(m.missing_before)} (${what})`);
+        }
+        if (m.missing_after) {
+            const what = m.missing_after.cut ? 'none in this stretch; after it, unknown' : 'none after';
+            gaps.push(`${range(m.missing_after)} (${what})`);
+        }
         const span = (v) => (v == null ? '–' : formatSpan(v));
         return {
             selector: m.selector,
