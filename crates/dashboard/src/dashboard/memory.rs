@@ -114,8 +114,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
                     Unit::Time,
                 )
                 .with_style(ChartStyle::Multi),
-                "(sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) \
-                 (irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"
+                "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+                 sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
                     .to_string(),
             );
         }
@@ -778,8 +778,10 @@ mod tests {
         let j = json(&view);
         assert!(j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"));
         assert!(j.contains(
-            "(sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) \
-             (irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"
+            "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+             sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
         ));
+        // Time over events is already in nanoseconds, the base of `Unit::Time`.
+        assert!(!j.contains("(irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"));
     }
 }

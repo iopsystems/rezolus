@@ -164,7 +164,7 @@
                       "id": "throttle-mean-sleep-per-cgroup",
                       "style": "multi",
                       "unit": "time",
-                      "query": "(sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"
+                      "query": "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
                     }
                   ]
                 }

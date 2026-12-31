@@ -296,7 +296,7 @@
                 },
                 "style": "multi"
               },
-              "promql_query": "(sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"
+              "promql_query": "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
             }
           ]
         },
