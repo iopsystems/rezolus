@@ -973,10 +973,11 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   histogram as a shorter one.
   The `cpu_bandwidth` sampler now records a throttle at the exit of
   `unthrottle_cfs_rq`, and only when the runqueue is no longer throttled.
-  Where it falls back to a kprobe (the kernel's BTF lacks `unthrottle_cfs_rq`,
-  or the agent judges that fexit cannot attach to it) it still fires at entry and records the shorter
-  value. A throttle whose start is stamped later than its end is dropped
-  rather than added to the histogram's top bucket.
+  Where the agent uses a kprobe instead (the kernel's BTF lacks
+  `unthrottle_cfs_rq`, or the agent judges that fexit cannot attach to it),
+  the program runs at entry and records the shorter value. A throttle whose
+  start is stamped later than its end is dropped rather than added to the
+  histogram's top bucket.
 
 - **A log y-axis no longer collapses when a series holds 0.** On a
   percentile chart with a log y-axis, a value of 0 or less is drawn at the

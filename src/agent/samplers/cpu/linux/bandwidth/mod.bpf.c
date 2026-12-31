@@ -144,8 +144,8 @@ struct {
     __uint(max_entries, 1);
 } cpuset_changes SEC(".maps");
 
-// Each fentry or fexit program on a bandwidth function has a kprobe twin. For
-// throttle_cfs_rq the two share a handler and only the attach mechanism
+// Each fentry or fexit program on a bandwidth function has a kprobe twin. The
+// throttle_cfs_rq twins both run at entry, so only the attach mechanism
 // differs. The fexit programs on unthrottle_cfs_rq, sched_cfs_period_timer and
 // the bandwidth writes run at the function's return and their kprobe twins at
 // its entry, so the twins can see different state (see each program). The
@@ -356,40 +356,32 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq, bool 
     array_set_if_larger(&bandwidth_throttled_time, (u32)cgroup_id, cgroup_throttled_time);
 
     // From v6.18 unthrottle_cfs_rq returns early, with the runqueue still
-    // throttled, when cfs_rq->runtime_enabled && runtime_remaining <= 0: a
-    // task still running in the kernel used the new runtime first (in v7.4
-    // update_curr, just before the check, charges what it ran since the last
-    // clock update). The throttle has not ended, so nothing is recorded and
-    // throttle_start is kept for the unthrottle that takes effect. Only
-    // throttle_cfs_rq sets throttled, and it cannot run on this runqueue
-    // between the call clearing throttled and returning, so before v6.18 the
-    // check always passes (checked in v5.8, v6.12, v6.18 and v7.4). The caller
-    // holds this rq's lock. Before v6.18 the call enqueues only into parent
-    // runqueues. From v6.18 tg_unthrottle_up puts this runqueue's throttled
-    // tasks back on it, which reaches check_enqueue_throttle and update_curr
-    // for it, and neither throttles: check_enqueue_throttle returns while the
-    // runqueue has a running entity, and otherwise finds runtime_remaining
-    // above 0, as the call has just checked (v7.4 no longer throttles there);
-    // update_curr charges only the running entity, through
-    // __account_cfs_rq_runtime, which in v6.18 does not throttle and in v7.4
-    // finds no time to charge, since the call ran update_curr itself at the
-    // check and does not advance the rq clock. Nor does throttle_cfs_rq run,
-    // and stamp again, while the runqueue stays throttled: each of its
-    // callers returns first when the runqueue is throttled.
+    // throttled, when runtime_enabled && runtime_remaining <= 0: a task still
+    // running in the kernel used the new runtime first. The throttle has not
+    // ended, so record nothing and keep throttle_start for the unthrottle that
+    // takes effect. No throttle_cfs_rq call overwrites it meanwhile: each
+    // caller returns first when the runqueue is throttled.
     //
-    // The kprobe fallback fires at entry and cannot see the outcome. From
-    // v6.18 it records a throttle that the call leaves in place, up to that
-    // call, and the unthrottle that later takes effect finds throttle_start
-    // zeroed and records nothing.
+    // At exit, throttled is the outcome of this call. Only throttle_cfs_rq
+    // sets it, and that does not run on this runqueue after the call clears
+    // it (read in v5.8, v6.12, v6.18 and v7.4; the rq lock is held):
+    // - Before v6.18 the call enqueues only into parent runqueues, and has no
+    //   early return, so throttled is always 0 here.
+    // - From v6.18 tg_unthrottle_up enqueues this runqueue's tasks again.
+    //   check_enqueue_throttle returns if the runqueue has a running entity;
+    //   if not, nothing is charged and runtime_remaining is still above 0.
+    //   update_curr charges a running entity, which in v6.18 cannot throttle;
+    //   in v7.4 it can, but the call ran update_curr before its check and
+    //   does not advance the rq clock, so there is no time to charge.
     //
-    // throttled is an int before v6.18 and, from v6.18, a one-bit bool
-    // beside pelt_clock_throttled (sched.h: `bool throttled:1; bool
-    // pelt_clock_throttled:1;`). vmlinux.h declares the int, so a plain read
-    // would load four bytes from v6.18 and see pelt_clock_throttled too: a
-    // child unthrottled under a still-throttled parent keeps that bit set
-    // (tg_unthrottle_up returns while throttle_count is above 0), and the
-    // throttle would be lost. The bitfield read takes the field's size and
-    // bit position from the kernel's BTF.
+    // The kprobe fallback runs at entry and cannot see the outcome. From
+    // v6.18 it records such a throttle up to the first call and zeroes
+    // throttle_start, so the unthrottle that takes effect records nothing.
+    //
+    // Read throttled as a bitfield: vmlinux.h declares an int, but from v6.18
+    // it is a one-bit bool beside pelt_clock_throttled. A plain read loads
+    // both, and pelt_clock_throttled can stay set on a child unthrottled
+    // under a throttled parent, which would lose the child's throttle.
     if (at_exit && BPF_CORE_READ_BITFIELD_PROBED(cfs_rq, throttled))
         return 0;
 
@@ -400,8 +392,7 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq, bool 
 
     // The count, the time and the histogram are added here, when the throttle
     // ends. A stamp later than now would underflow into the histogram's top
-    // bucket, so, as in the scheduler sampler, it is dropped rather than
-    // counted.
+    // bucket, so that throttle is not recorded.
     u64 now = bpf_ktime_get_ns();
     u64 start = *start_ts;
     if (now >= start) {

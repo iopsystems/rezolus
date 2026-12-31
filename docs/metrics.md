@@ -393,8 +393,9 @@ out. From kernel 6.18 the kernel can try to end a throttle and leave it in
 place, when a task still running in the kernel has used the new runtime; such
 an attempt is not counted, and the throttle is recorded when it ends. Where
 the agent falls back to a kprobe (the kernel's BTF lacks `unthrottle_cfs_rq`,
-or the agent judges that fexit cannot attach to it), the value stops at the first attempt instead, here
-and in `cgroup_cpu_throttled_time`, and the throttle's count is still one.
+or the agent judges that fexit cannot attach to it), the value stops at the
+first attempt instead, here and in `cgroup_cpu_throttled_time`, and the
+throttle's count is still one.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from

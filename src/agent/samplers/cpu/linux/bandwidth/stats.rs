@@ -165,8 +165,8 @@ pub static CGROUP_CPU_BANDWIDTH_THROTTLED_TIME: CounterGroup = CounterGroup::new
 )]
 pub static CGROUP_CPUSET_CPUS: GaugeGroup = GaugeGroup::new(MAX_CGROUPS);
 
-// Checks of the BPF source, which no test can load on the host that builds
-// it. This file is compiled on every target (see samplers/cpu/mod.rs), so
+// Checks of the BPF source text. Unit tests do not load the program; the CI
+// smoketest does. This file is compiled on every target (see samplers/cpu/mod.rs), so
 // these run on macOS as well as Linux.
 #[cfg(test)]
 mod bpf_source {
