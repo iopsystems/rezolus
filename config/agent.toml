@@ -438,8 +438,11 @@ enabled = false
 
 # BPF sampler on the page-cache writeback tracepoints: how long writers were
 # made to sleep by the dirty-page throttle, flusher runs by reason, and pages
-# written back. Filesystem-agnostic. See docs/metrics.md#memory_writeback.
+# written back. Filesystem-agnostic. `cgroup_attribution = true` adds
+# per-cgroup throttle sleeps and time slept, by the cgroup of the throttled
+# writer. See docs/metrics.md#memory_writeback.
 [samplers.memory_writeback]
+# cgroup_attribution = true
 
 # AWS Elastic Fabric Adapter (EFA) port and device counters from
 # /sys/class/infiniband: traffic, RDMA reads and writes, retransmits and

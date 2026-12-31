@@ -261,6 +261,42 @@
                 }
               },
               "promql_query": "sum(irate(writeback_throttle_checks[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Throttle Events (Per-Cgroup)",
+                "id": "throttle-events-per-cgroup",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Mean Throttle Sleep (Per-Cgroup)",
+                "id": "throttle-mean-sleep-per-cgroup",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "(sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"
             }
           ]
         },

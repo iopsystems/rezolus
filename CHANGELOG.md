@@ -32,6 +32,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `memory_writeback` can attribute the writeback throttle to cgroups:
+  with `cgroup_attribution = true` in `[samplers.memory_writeback]` (off by
+  default) it adds `cgroup_writeback_throttle_events` and
+  `cgroup_writeback_throttled_time`, counted against the cgroup of the writer
+  that was made to sleep. `writeback_throttle_events` says that writers are
+  being throttled; these say whose, and they join `cgroup_scheduler_offcpu`
+  on `name`. Divide the time by the events for a cgroup's mean sleep. The
+  Memory section's Writeback Throttle group plots both when a recording has
+  them. There is no per-cgroup count of throttle evaluations and no
+  per-cgroup sleep histogram. (#1532)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent

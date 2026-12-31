@@ -26,6 +26,7 @@ host-level series are unchanged.
 | `ext4_ops` | off | `cgroup_ext4_ops`, `cgroup_ext4_op_time` |
 | `xfs_log` | off | `cgroup_xfs_log_waits`, `cgroup_xfs_log_wait_time` |
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
+| `memory_writeback` | off | `cgroup_writeback_throttle_events`, `cgroup_writeback_throttled_time` |
 
 `cpu_bandwidth` has no option: all of its series are per cgroup.
 
@@ -2018,6 +2019,15 @@ written for the one BTF reports; a kernel with neither, or without BTF, runs
 without the throttle metrics and reports the sampler unsupported, naming
 writeback throttling, rather than reading the wrong argument.
 
+With `cgroup_attribution = true` (off by default) each throttle sleep is also
+counted against the cgroup of the writer that was made to sleep:
+`cgroup_writeback_throttled_time / cgroup_writeback_throttle_events` is that
+cgroup's mean sleep, and the series join `cgroup_scheduler_offcpu` on `name`.
+The per-cgroup path runs once per sleep, not once per evaluation, so there is
+no per-cgroup `writeback_throttle_checks` and no per-cgroup sleep histogram.
+The cgroup is the writer's CPU-controller cgroup, as in the other `cgroup_*`
+series, not the memory cgroup whose dirty limits made it sleep.
+
 | Metric | Description | Metadata |
 |--------|-------------|----------|
 | `writeback_throttle_latency` | Distribution of the time a writer was made to sleep by the dirty-page throttle, in nanoseconds at one-jiffy resolution; sleeps only | |
@@ -2026,6 +2036,8 @@ writeback throttling, rather than reading the wrong argument.
 | `writeback_throttled_time` | Total writer sleep in the throttle, in nanoseconds | |
 | `writeback_runs` | Flusher passes (one work item covering many inodes makes several), by why the work ran: `background` (dirty pages over the background threshold), `periodic` (the `dirty_writeback_centisecs` flusher), `sync`, `vmscan` (memory reclaim), `laptop_timer`, `fs_free_space`, `forker_thread`, `foreign_flush` (cgroup writeback) | `reason={background,vmscan,sync,periodic,laptop_timer,fs_free_space,forker_thread,foreign_flush}` |
 | `writeback_pages_written` | Pages the flushers reported written back, summed over flusher wakeups | |
+| `cgroup_writeback_throttle_events` | Throttle evaluations that made the writer sleep, by the writer's cgroup (`cgroup_attribution = true`) | `name` |
+| `cgroup_writeback_throttled_time` | Time a cgroup's writers slept in the throttle, in nanoseconds | `name` |
 
 ## Network
 
