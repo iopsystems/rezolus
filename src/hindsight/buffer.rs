@@ -315,17 +315,27 @@ fn bytes_on_disk(path: &Path) -> u64 {
 /// destructors to remove ([`remove_staging_dirs`]).
 static STAGING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// A dump's staging directory, listed in [`STAGING`] while it exists.
-struct Staging(Option<tempfile::TempDir>);
+/// A temporary directory a dump is staged in, listed in [`STAGING`] for as
+/// long as it exists: [`dump`]'s own, and the one `GET /dump` writes the
+/// dump's output to before serving it.
+pub(super) struct Staging(Option<tempfile::TempDir>);
 
 impl Staging {
-    fn new(dir: tempfile::TempDir) -> Self {
+    /// Create a temporary directory in `parent`, or in the system's
+    /// temporary directory when `parent` is `None`, and list it. The list's
+    /// lock is held while the directory is created, so that
+    /// [`remove_staging_dirs`] never runs between the two and misses it.
+    pub(super) fn new_in(parent: Option<&Path>) -> std::io::Result<Self> {
         let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = match parent {
+            Some(parent) => tempfile::tempdir_in(parent),
+            None => tempfile::tempdir(),
+        }?;
         staging.push(dir.path().to_path_buf());
-        Self(Some(dir))
+        Ok(Self(Some(dir)))
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.0.as_ref().expect("held until dropped").path()
     }
 }
@@ -346,15 +356,22 @@ impl Drop for Staging {
 
 /// Remove the staging directories of the dumps in progress, saying on stderr
 /// where one is left if its removal fails. For a second stop, which exits
-/// without waiting for the capture in progress and runs no destructors. A
-/// dump that has completed has already moved its copy out to its output, so
-/// nothing it wrote is lost. The lock is held until the removal is done, so
-/// a dump that completes meanwhile waits for it.
+/// without waiting for the capture or the `GET /dump` requests in progress
+/// and runs no destructors. A capture that has completed has already moved
+/// its copy out to its output, so nothing it wrote is lost; for `GET /dump`
+/// that output is itself in a staging directory, and the request fails.
+///
+/// The process must exit right after this returns: the list's lock is never
+/// released, so that a dump that starts meanwhile waits in
+/// [`Staging::new_in`] rather than creating a directory nobody removes, and
+/// a dump that ends waits in [`Staging`]'s drop. Nothing on the way to the
+/// exit takes this lock.
 pub fn remove_staging_dirs() {
     let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
     for dir in staging.drain(..) {
-        crate::common::remove_dir::remove_dir_or_report(&dir, "the capture's staging directory");
+        crate::common::remove_dir::remove_dir_or_report(&dir, "a dump's staging directory");
     }
+    std::mem::forget(staging);
 }
 
 /// Write the buffer out to `dest` as a standalone, finished dendro archive,
@@ -389,12 +406,8 @@ pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, St
     let err = |e: dendro::Error| e.to_string();
 
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
-    let staging = match parent {
-        Some(dir) => tempfile::tempdir_in(dir),
-        None => tempfile::tempdir(),
-    }
-    .map_err(|e| format!("failed to stage the dump beside {}: {e}", dest.display()))?;
-    let staging = Staging::new(staging);
+    let staging = Staging::new_in(parent)
+        .map_err(|e| format!("failed to stage the dump beside {}: {e}", dest.display()))?;
     let staged = staging.path().join("dump.dendro");
 
     // A second connection, deliberately: the writer thread owns its own.

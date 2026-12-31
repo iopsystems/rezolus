@@ -1,10 +1,11 @@
 //! Removing a temporary directory that other threads of this process may
-//! still be writing in: hindsight's buffer on a second stop, the live
-//! viewer's archives and the viewer's conversion directory on an exit that
-//! does not wait for their writers.
+//! still be writing in: hindsight's buffer and the staging directories of
+//! its dumps in progress on a second stop, the live viewer's archives and
+//! the viewer's conversion directory on an exit that does not wait for
+//! their writers.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -64,7 +65,15 @@ pub fn remove_dir(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
 /// the removal fails. `what` names it: "the buffer directory".
 pub fn remove_dir_or_report(dir: &Path, what: &str) {
     if let Err((left, error)) = remove_dir(dir) {
-        eprintln!("could not remove {what} {}: {error}", left.display());
+        // Not `eprintln!`, which panics when stderr is closed: this runs on
+        // the way to an exit, in the viewer while a lock is held that its
+        // panic hook takes again on the same thread, which would hang the
+        // exit. A report that cannot be written is dropped.
+        let _ = writeln!(
+            std::io::stderr(),
+            "could not remove {what} {}: {error}",
+            left.display()
+        );
     }
 }
 

@@ -1812,7 +1812,14 @@ fn a_second_stop_exits_at_once_and_removes_the_buffer() {
     // under the name it is renamed to while it is removed, and not the
     // directory the interrupted capture was staged in. Both are hidden
     // entries in the test's directory, which also holds the config.
-    let left: Vec<String> = std::fs::read_dir(h._dir.path())
+    let left = hidden_entries(h._dir.path());
+    assert!(left.is_empty(), "left beside the output: {left:?}");
+}
+
+/// The hidden entries in the test's directory, which holds the buffer
+/// directory and the config, and where captures and `GET /dump` stage.
+fn hidden_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
         .expect("the test's directory")
         .map(|e| {
             e.expect("an entry")
@@ -1821,7 +1828,62 @@ fn a_second_stop_exits_at_once_and_removes_the_buffer() {
                 .into_owned()
         })
         .filter(|name| name.starts_with('.'))
+        .collect()
+}
+
+/// A second stop while `GET /dump` requests are in progress removes their
+/// staging directories too: each request stages the dump in a temporary
+/// directory beside the output, which no destructor removes on a forced
+/// exit. The stops are sent once every request's directory exists, and at
+/// least one request must have been cut off by the exit, or the test says
+/// nothing about one in progress.
+#[test]
+fn a_second_stop_removes_the_staging_of_dumps_in_flight() {
+    const REQUESTS: usize = 4;
+    let mut h = Hindsight::start(2, WIDE);
+    h.wait_until(
+        "a buffer big enough that a dump outlasts two signals",
+        |s| s.segments(TABLE) >= 12,
+    );
+    let dir = h._dir.path().to_path_buf();
+    let before = hidden_entries(&dir).len();
+    let requests: Vec<_> = (0..REQUESTS)
+        .map(|_| {
+            let url = format!("http://127.0.0.1:{}/dump?start=0", h.port);
+            std::thread::spawn(move || {
+                http_client()
+                    .get(url)
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .and_then(|r| r.bytes())
+                    .is_ok()
+            })
+        })
         .collect();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hidden_entries(&dir).len() < before + REQUESTS {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {REQUESTS} staging directories: {:?}",
+            hidden_entries(&dir)
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.signal(libc::SIGTERM);
+    h.wait_for_log("capture in progress", Duration::from_secs(10));
+    h.signal(libc::SIGTERM);
+    let status = h.wait_for_exit(Duration::from_secs(30));
+    assert_eq!(status.code(), Some(2), "{}", h.log_text());
+    let served = requests
+        .into_iter()
+        .map(|r| r.join().expect("a request thread"))
+        .filter(|&ok| ok)
+        .count();
+    assert!(
+        served < REQUESTS,
+        "every request was served before the exit, so none was in progress"
+    );
+    let left = hidden_entries(&dir);
     assert!(left.is_empty(), "left beside the output: {left:?}");
 }
 

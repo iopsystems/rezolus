@@ -53,9 +53,9 @@ pub fn finish_live_sessions(within: Duration) {
 
 /// Remove every live archive directory. For an exit while sessions are still
 /// alive, whose recording threads will not finish first. The lock is held
-/// until the removal is done, so that a second caller (a second Ctrl-C, or
-/// the Ctrl-C handler during a normal exit's removal) waits for it before it
-/// exits, rather than exiting mid-removal.
+/// until the removal is done, so that a second caller (the Ctrl-C handler
+/// during a normal exit's removal) waits for it before it exits, rather
+/// than exiting mid-removal.
 pub fn remove_live_dirs() {
     let mut live_dirs = LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     for dir in std::mem::take(&mut *live_dirs) {
@@ -69,12 +69,13 @@ pub fn remove_live_dirs() {
 pub struct LiveDir(tempfile::TempDir);
 
 impl LiveDir {
+    /// Create the directory and list it, holding the list's lock while it is
+    /// created, so that [`remove_live_dirs`] never runs between the two and
+    /// misses it.
     fn create() -> std::io::Result<Self> {
+        let mut live_dirs = LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::Builder::new().prefix("rezolus-live-").tempdir()?;
-        LIVE_DIRS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(dir.path().to_path_buf());
+        live_dirs.insert(dir.path().to_path_buf());
         Ok(Self(dir))
     }
 }
@@ -82,11 +83,15 @@ impl LiveDir {
 impl Drop for LiveDir {
     /// Remove the directory, then unlist it, holding the list's lock
     /// throughout, so that [`remove_live_dirs`] finds the directory listed or
-    /// gone, never unlisted and still there. Its last holder is dropping it,
-    /// so nothing writes in it any more.
+    /// gone, never unlisted and still there. After a source is refused or
+    /// fails, the recorder is dropped after the directory and may still hold
+    /// the archive, so this too is a removal beside a writer.
     fn drop(&mut self) {
         let mut live_dirs = LIVE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = std::fs::remove_dir_all(self.0.path());
+        crate::common::remove_dir::remove_dir_or_report(
+            self.0.path(),
+            "the live archive directory",
+        );
         live_dirs.remove(self.0.path());
     }
 }

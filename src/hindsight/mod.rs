@@ -609,8 +609,11 @@ fn on_signal(request: Request) {
             // destructors, so the buffer directory and the staging directory
             // of the capture in progress are removed here, and the
             // line goes straight to stderr rather than through the log, whose
-            // flush in [`exit`] can wait up to about a second.
-            eprintln!("second stop requested: exiting now");
+            // flush in [`exit`] can wait up to about a second. Not
+            // `eprintln!`, which panics when stderr is closed, and the panic
+            // would end the process before the removals.
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "second stop requested: exiting now");
             signals::remove_buffer_dir();
             buffer::remove_staging_dirs();
             std::process::exit(2);
