@@ -704,8 +704,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   (Linux 6.14 and later). `ext4_allocations_by_criterion` counts goal-block
   hits under criterion 0 and failed allocations under the last criterion.
   `docs/metrics.md` now has a table of the qdisc drops `network_drop` counts
-  on each kernel; on 6.14 to 7.0 it misses those of `fq_codel`, and of
-  `pfifo_fast` from 6.17. No count changes.
+  on each kernel. These description changes do not change any count.
 - **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
   interval is no longer than the stream's.** A sweep held the group's lock
   while it read cgroupfs, and the agent builds each stream frame just after
