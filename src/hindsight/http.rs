@@ -299,12 +299,13 @@ async fn dump(State(state): State<Arc<AppState>>, Query(params): Query<DumpParam
     let name = format!("dump.{ext}");
     let staged_name = name.clone();
     let built = tokio::task::spawn_blocking(move || {
-        let dir = shared
+        // Listed, like the dump's own staging directory, so that a second
+        // stop removes it while the request is in progress.
+        let parent = shared
             .output_path
             .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(tempfile::TempDir::new_in)
-            .unwrap_or_else(tempfile::TempDir::new)
+            .filter(|p| !p.as_os_str().is_empty());
+        let dir = buffer::Staging::new_in(parent)
             .map_err(|e| format!("failed to stage the dump: {e}"))?;
         let staged = dir.path().join(&staged_name);
         buffer::dump(&shared.buffer_path, &staged, &time_range)?;

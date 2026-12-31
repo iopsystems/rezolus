@@ -794,13 +794,20 @@ pub async fn save_with_selection(State(state): State<Arc<AppState>>, body: Strin
 }
 
 /// A sealed copy of the live archive at `path`, in a new temporary
-/// directory that is removed when the returned `TempDir` drops. This
-/// process writes the live archive, so it is read through SQLite only
+/// directory that is removed when the returned `TempDir` drops. It is made
+/// in the live archive's own directory, which the caller holds, so that
+/// an exit on Ctrl-C, which removes that directory
+/// (`live::remove_live_dirs`) and runs no destructors, removes the copy too.
+/// This process writes the live archive, so it is read through SQLite only
 /// (`hindsight::buffer::dump`): a `std::fs` open and close of it would
 /// release the writer's POSIX locks (dendro's storage audit, finding 1),
 /// and its main file alone lacks the commits still in its `-wal`.
 fn live_copy(path: &Path) -> Result<(tempfile::TempDir, PathBuf), String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = match path.parent() {
+        Some(parent) => tempfile::tempdir_in(parent),
+        None => tempfile::tempdir(),
+    }
+    .map_err(|e| e.to_string())?;
     let dest = dir.path().join("live.dendro");
     crate::hindsight::buffer::dump(
         path,
