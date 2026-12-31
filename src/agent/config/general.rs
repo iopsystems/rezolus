@@ -146,7 +146,9 @@ impl General {
     /// wants `cpu_l3` to outrank `cpu_perf`.
     ///
     /// Only enabled samplers are ranked (`crate::agent::pmu::enabled_order`):
-    /// a disabled one claims no counters, whatever its place in the list.
+    /// a disabled one claims no counters, whatever its place in the list. A
+    /// name that is not a PMU sampler is ignored, and the agent warns about it
+    /// at startup (`crate::agent::pmu::unknown_priority_warning`).
     pub fn pmu_priority(&self) -> &[String] {
         &self.pmu_priority
     }
