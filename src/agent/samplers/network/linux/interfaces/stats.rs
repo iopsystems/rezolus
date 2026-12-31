@@ -87,3 +87,30 @@ pub static NETWORK_TX_COMPLETE: LazyCounter = LazyCounter::new(Counter::default)
     metadata = { unit = "events", acq_group = "network_interfaces_counters" }
 )]
 pub static NETWORK_TX_TIMEOUT: LazyCounter = LazyCounter::new(Counter::default);
+
+#[metric(
+    name = "network_qdisc_congestion_drop",
+    description = "Packets a qdisc dropped to signal congestion rather than for lack of room, by reason: congested (the drop decision of codel, fq_codel, cake, pie, fq_pie, red, sfb, gred and dualpi2), flood (cake dropping from a flow unresponsive to congestion signals), step (dualpi2 dropping a packet that is not ECN-capable over its L4S step, from 6.17). Linux 6.14 and later; a reason is absent where the kernel does not report it",
+    metadata = { unit = "packets", reason = "congested", acq_group = "network_interfaces_counters" }
+)]
+pub static NETWORK_QDISC_CONGESTION_DROP_CONGESTED: LazyCounter =
+    LazyCounter::new(Counter::default);
+
+#[metric(
+    name = "network_qdisc_congestion_drop",
+    description = "Packets a qdisc dropped to signal congestion rather than for lack of room, by reason: congested (the drop decision of codel, fq_codel, cake, pie, fq_pie, red, sfb, gred and dualpi2), flood (cake dropping from a flow unresponsive to congestion signals), step (dualpi2 dropping a packet that is not ECN-capable over its L4S step, from 6.17). Linux 6.14 and later; a reason is absent where the kernel does not report it",
+    metadata = { unit = "packets", reason = "flood", acq_group = "network_interfaces_counters" }
+)]
+pub static NETWORK_QDISC_CONGESTION_DROP_FLOOD: LazyCounter = LazyCounter::new(Counter::default);
+
+#[metric(
+    name = "network_qdisc_congestion_drop",
+    description = "Packets a qdisc dropped to signal congestion rather than for lack of room, by reason: congested (the drop decision of codel, fq_codel, cake, pie, fq_pie, red, sfb, gred and dualpi2), flood (cake dropping from a flow unresponsive to congestion signals), step (dualpi2 dropping a packet that is not ECN-capable over its L4S step, from 6.17). Linux 6.14 and later; a reason is absent where the kernel does not report it",
+    metadata = { unit = "packets", reason = "step", acq_group = "network_interfaces_counters" }
+)]
+pub static NETWORK_QDISC_CONGESTION_DROP_STEP: LazyCounter = LazyCounter::new(Counter::default);
+
+/// Stands in for a `network_qdisc_congestion_drop` label the running kernel
+/// cannot supply, so that the BPF counter slots keep their positions. Not
+/// registered, and so never exported: the label is absent, not 0.
+pub static UNPUBLISHED: LazyCounter = LazyCounter::new(Counter::default);
