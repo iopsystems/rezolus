@@ -277,8 +277,8 @@ fn open_group(
 }
 
 /// The events to open on this host, from the table the PMU plan charges the
-/// sampler by (`crate::agent::samplers::cpu::dtlb_events`), so the plan
-/// counts exactly what is opened here.
+/// sampler by (`crate::agent::samplers::cpu::dtlb_events`). A CPU whose store
+/// event does not open uses one counter fewer than it was charged.
 fn get_events() -> Option<(LowLevelEvent, Option<LowLevelEvent>)> {
     const PERF_TYPE_RAW: u32 = 4;
 

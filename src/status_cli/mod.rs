@@ -464,6 +464,11 @@ mod tests {
         limited.programs = vec![
             prog(ProbeVerdict::Ok, None, "cycles"),
             prog(ProbeVerdict::Broken, Some("cgroup switch"), "cgroup_switch"),
+            prog(
+                ProbeVerdict::Unsupported,
+                Some("hardware perf counters"),
+                "pmu",
+            ),
         ];
         let (text, problem) = render_samplers(&[limited]);
         assert!(problem);
@@ -472,7 +477,10 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("pmu-limited  4 of 8 cpus, cgroup switch"),
+            text.contains(
+                "pmu-limited  4 of 8 cpus, cgroup switch not attached, \
+                 hardware perf counters unavailable: not attached"
+            ),
             "{text}"
         );
     }
