@@ -29,7 +29,8 @@ series are absent, and the host-level series are unchanged.
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
 | `memory_writeback` | off | `cgroup_writeback_throttle_events`, `cgroup_writeback_throttled_time` |
 
-`cpu_bandwidth` has no option: all of its series are per cgroup.
+`cpu_bandwidth` has no option: all of its series but
+`cpu_throttle_duration` are per cgroup.
 
 What the path costs, per run of each hook, measured with
 `kernel.bpf_stats_enabled` under `perf bench sched pipe`, `perf bench syscall
@@ -356,6 +357,7 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+| `cpu_throttle_duration` | Distribution of the durations of CPU bandwidth throttles, host-wide: one value per throttle of one cgroup's runqueue on one CPU, from throttle to unthrottle, in nanoseconds, recorded when the throttle ends | |
 | `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective`, on cgroup v2 only: the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under `/sys/fs/cgroup`, `id`: its directory's inode (its cgroup id) |
 
 `cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled
@@ -378,6 +380,17 @@ the rest are left out, with one warning, until a removed cgroup frees a slot.
 On cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does
 not account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU
 time on those CPUs.
+
+`cpu_throttle_duration` is one histogram for the whole host. The bandwidth
+controller throttles each CPU's runqueue of a cgroup separately, so a cgroup
+throttled on four CPUs adds four values. A value is added when the throttle
+ends. Each throttle also adds one to `cgroup_cpu_throttled` and its length to
+`cgroup_cpu_throttled_time`; those are zeroed when a cgroup id is reused, and
+the histogram is not. Values are bucketed to within 6.25%. Cgroups whose id is
+4096 or higher, and throttles that began before the agent started, are left
+out. From kernel 6.18 the kernel can try to end a throttle and leave it in
+place, when a task still running in the kernel has used the new runtime; the
+value then stops at the first attempt, here and in `cgroup_cpu_throttled_time`.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from

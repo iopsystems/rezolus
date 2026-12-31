@@ -1,3 +1,4 @@
+use crate::common::HISTOGRAM_GROUPING_POWER;
 use metriken::*;
 
 use crate::agent::timing::AcquisitionGroup;
@@ -33,6 +34,16 @@ pub static CGROUP_BANDWIDTH_THROTTLED_TIME_ACQ: AcquisitionGroup =
         "cpu_bandwidth_cgroup_bandwidth_throttled_time",
     );
 
+/// The host-wide throttle duration histogram, its own group: one histogram
+/// map, read in one sweep, and a declared group holds only histograms or
+/// none (principle 18).
+pub static THROTTLE_DURATION_ACQ: AcquisitionGroup = AcquisitionGroup::new(
+    crate::agent::samplers::bpf_sampler_name("cpu_bandwidth"),
+    "cpu_bandwidth_throttle_duration",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static THROTTLE_DURATION_ACQ_REG: &'static AcquisitionGroup = &THROTTLE_DURATION_ACQ;
 #[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
 static CGROUP_THROTTLED_TIME_ACQ_REG: &'static AcquisitionGroup = &CGROUP_THROTTLED_TIME_ACQ;
 #[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
@@ -63,6 +74,18 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
     metadata = { unit = "nanoseconds", sampler = "cpu_bandwidth"}
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
+
+/*
+ * host-wide
+ */
+
+#[metric(
+    name = "cpu_throttle_duration",
+    description = "Distribution of the durations of CPU bandwidth throttles, host-wide: one value per throttle of one cgroup's runqueue on one CPU, from throttle to unthrottle, so a cgroup throttled on four CPUs adds four values. Recorded when the throttle ends, so a throttle still in progress is not in it. The same throttles as cgroup_cpu_throttled and cgroup_cpu_throttled_time: those say which cgroup, this says how long each throttle lasted",
+    metadata = { unit = "nanoseconds", acq_group = "cpu_bandwidth_throttle_duration" }
+)]
+pub static CPU_THROTTLE_DURATION: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, 64);
 
 /*
  * per-cgroup

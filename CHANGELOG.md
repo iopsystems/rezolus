@@ -32,6 +32,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
+  histogram of how long CPU bandwidth throttles lasted. One value is the time
+  one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on
+  four CPUs adds four values, and a value is recorded when the throttle ends.
+  The per-cgroup `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time` say
+  which cgroup was throttled; this says whether the time came from a few long
+  throttles or many short ones. Charted as Throttle Duration under CPU
+  Throttling on the Exceptions page. (#1740)
 - `memory_writeback` can attribute the writeback throttle to cgroups: with
   `cgroup_attribution = true` in `[samplers.memory_writeback]` (off by
   default) it adds `cgroup_writeback_throttle_events` and
