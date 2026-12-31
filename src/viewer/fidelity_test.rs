@@ -107,6 +107,45 @@ fn both_viewers_give_the_same_fidelity() {
     assert_eq!(server["data"]["metrics"][1]["gaps"][0]["interval"], 6.0);
 }
 
+#[test]
+fn both_viewers_read_a_zoom_raw_mode_and_absent_names_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cadences(dir.path());
+    let t0 = ANCHOR as f64 / 1e9;
+    // A zoomed display chart: 120 s of a chart drawn over 600 s in 60
+    // buckets, so a point is still 10 s.
+    let zoomed = FidelityParams {
+        start: t0 + 100.0,
+        end: t0 + 220.0,
+        drawn_start: Some(t0),
+        drawn_end: Some(t0 + 600.0),
+        ..params("fast_g", 600, Some(60), None)
+    };
+    // Raw mode, and an absent name beside a measured one.
+    let raw = FidelityParams {
+        rate_mode: Some("raw".into()),
+        ..params("slow_g", 600, None, None)
+    };
+    let absent = params("fast_g or gone", 600, None, None);
+    for p in [zoomed, raw, absent] {
+        let what = format!("{} {:?} {:?}", p.query, p.rate_mode, p.drawn_start);
+        let (server, wasm) = both(&path, p);
+        assert_eq!(server["status"], "success", "{what}: {server}");
+        assert_eq!(wasm, server, "{what}");
+        match server["data"]["metrics"][0]["metric"].as_str().unwrap() {
+            "fast_g" if what.contains("Some(") => {
+                assert_eq!(server["data"]["plotted_step"], 10.0, "{server}");
+                assert_eq!(server["data"]["statistic"], "median");
+            }
+            "slow_g" => {
+                assert_eq!(server["data"]["plotted_step"], 60.0, "{server}");
+                assert_eq!(server["data"]["verdict"], "faithful");
+            }
+            _ => assert_eq!(server["data"]["absent"][0], "gone", "{server}"),
+        }
+    }
+}
+
 /// Two hosts of one run over ten minutes, `h1` read every second and `h2`
 /// every 5 s.
 fn two_cadences(dir: &Path) -> std::path::PathBuf {

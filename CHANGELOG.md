@@ -35,16 +35,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 - The viewer's expanded chart has a Fidelity panel, closed by default
   (`fidelity=1` in the link opens it). It says whether the chart shows its
   samples faithfully, and if not why, in words: a sampler read less often
-  than points are drawn ("Read every 1m, drawn every 1.8s"), fewer than two
-  samples in view, a hole in the samples the chart can show, or irregular
-  sampling; or that it cannot be told, for a gauge histogram or a view with
-  no sample near it. Below that, what one point is, how often points are
-  drawn, how many samples each covers, and per metric the query reads, its
-  samples in view, median, shortest and longest interval, jitter and gaps
-  with their times. Intervals are measured from the samples' own
-  timestamps. The panel asks only while open, once per range or step. The
-  figures are also `/api/v1/fidelity`, which takes a range query's
-  parameters; both viewers answer it alike. (#1768)
+  than points are drawn ("Read every 1m, drawn every 1.8s"), too few samples
+  in view to draw a line, a hole in the samples the chart can show, a series
+  that starts after the view does or stops before it ends ("No sample of
+  ttft before 14:24:23"), or irregular sampling; or that it cannot be told,
+  for a gauge histogram, a regex on the metric name or a view with no sample
+  near it. Below that, what one point is, how often points are drawn, how
+  many samples each covers, and per metric the query reads, its points in
+  view, median, shortest and longest interval, jitter and gaps with their
+  times. Intervals are measured from the samples' own timestamps. It
+  describes what the chart draws: the section's query (a histogram chart's
+  quantiles), the query the view ran itself, raw with SHOW SAMPLES, or the
+  heatmap; and the part of the chart a zoom shows. Closed, it sends nothing;
+  open, one request, and one more each time the chart's query is run again,
+  the heatmap is switched, or a zoom has settled. The figures are also
+  `/api/v1/fidelity`, which takes a range query's parameters; both viewers
+  answer it alike. (#1768)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent
