@@ -45,6 +45,11 @@ pub struct AnomalyDetectionResult {
     pub modified_allan_analysis: ModifiedAllanAnalysis,
     pub anomalies: Vec<Anomaly>,
     pub confidence_score: f64,
+    /// On a quantile of a histogram scraped from Prometheus, judged in `le`
+    /// bounds (`stands_out`): how many bounds the histogram's observations
+    /// reached in the recording. `None` for any other series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub le_bounds_reached: Option<usize>,
 }
 
 /// Individual anomaly detected
@@ -108,7 +113,8 @@ impl AnomalySeverity {
         //   a point only when that distance is more than rounding and, on a
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths,
         //   or on one of a histogram scraped from Prometheus LADDER_MIN_RUNGS
-        //   `le` bounds (`stands_out`), so no point scores 0. When its own raw sample
+        //   `le` bounds or LADDER_SPIKE_FACTOR times its neighbourhood
+        //   (`stands_out`), so no point scores 0. When its own raw sample
         //   does not stand out, the raw samples in its smoothing window that
         //   do are compared, and the one that deviates most is listed
         //   instead. It is listed once, however many smoothed outliers name
@@ -511,7 +517,15 @@ pub fn detect_anomalies(
 
     let (timestamps, values, bands) = extract_time_series(&query_result, &query)?;
     let resolution = value_resolution(&query, &bands);
-    let ladder = exposition_ladder(data, &query, (start_time, end_time, step), &values);
+    // A result of several series is their sum (`extract_time_series`), which
+    // no one histogram's ladder describes.
+    let one_series =
+        matches!(&query_result, QueryResult::Matrix { result, .. } if result.len() == 1);
+    let (ladder, bounds_reached) = if one_series {
+        exposition_ladder(data, &query, (start_time, end_time, step), &values)
+    } else {
+        (Vec::new(), 0)
+    };
 
     if values.is_empty() {
         // No data: surface valid labels to help diagnose an over-restrictive selector
@@ -566,7 +580,11 @@ pub fn detect_anomalies(
         &query,
         timestamps,
         values,
-        Quantization { resolution, ladder },
+        Quantization {
+            resolution,
+            ladder,
+            bounds_reached,
+        },
         step,
     )
 }
@@ -589,8 +607,9 @@ fn value_resolution(query: &str, bands: &[Option<(f64, f64)>]) -> Vec<Option<f64
 /// For a quantile of a histogram scraped from Prometheus
 /// (`exposition_histogram`), each value's position on the ladder of buckets
 /// the histogram holds observations in at any time in the recording: 0 for
-/// the lowest, 1 for the next, and so on (`Quantization::ladder`). Empty for
-/// any other query, and when the histogram's buckets cannot be read.
+/// the lowest, 1 for the next, and so on (`Quantization::ladder`), and how
+/// many rungs the ladder has. Empty and 0 for any other query, and when the
+/// histogram's buckets cannot be read.
 ///
 /// The recorder counts each `le` bound's observations in the histogram
 /// bucket holding that bound, a bucket about 1% wide, so the band a quantile
@@ -599,23 +618,25 @@ fn value_resolution(query: &str, bands: &[Option<(f64, f64)>]) -> Vec<Option<f64
 /// the occupied buckets are the bounds the histogram's observations reached
 /// in the recording, and a hop between two adjacent bounds is one rung. A
 /// bound that no observation reached is no rung, so a jump counts only the
-/// bounds it crosses that some observation reached.
+/// bounds it crosses that some observation reached. When the selector
+/// matches several histograms, the ladder is the union of their occupied
+/// buckets.
 fn exposition_ladder(
     data: &dyn MetricsSource,
     query: &str,
     (start, end, step): (f64, f64, f64),
     values: &[f64],
-) -> Vec<f64> {
+) -> (Vec<f64>, usize) {
     let Some((metric, selector)) = quantile_histogram_selector(query) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     if !exposition_histogram(data, metric) {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let Ok(QueryResult::HistogramHeatmap { result, .. }) =
         data.query_range(&format!("histogram_heatmap({selector})"), start, end, step)
     else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     let mut occupied: Vec<f64> = result
         .data
@@ -625,7 +646,8 @@ fn exposition_ladder(
         .collect();
     occupied.sort_by(f64::total_cmp);
     occupied.dedup();
-    values.iter().map(|&value| rung(&occupied, value)).collect()
+    let ladder = values.iter().map(|&value| rung(&occupied, value)).collect();
+    (ladder, occupied.len())
 }
 
 /// The position, among a histogram's `occupied` bucket upper edges in
@@ -733,6 +755,9 @@ struct Quantization {
     resolution: Vec<Option<f64>>,
     /// See `Samples::ladder`.
     ladder: Vec<f64>,
+    /// How many rungs the ladder has: the `le` bounds the histogram's
+    /// observations reached in the recording.
+    bounds_reached: usize,
 }
 
 /// The analyses of one extracted series, `values` at `timestamps`, sampled
@@ -875,6 +900,7 @@ fn analyze(
         modified_allan_analysis,
         anomalies,
         confidence_score,
+        le_bounds_reached: (!ladder.is_empty()).then_some(quantization.bounds_reached),
     })
 }
 
@@ -1083,12 +1109,22 @@ struct Samples<'a> {
 const QUANTIZATION_MIN_STEPS: f64 = 3.0;
 
 /// How many rungs of its ladder (`Samples::ladder`) a sample must deviate
-/// from its neighbourhood to be a point outlier. A series that hops between
-/// two adjacent rungs deviates from the mean of any mix of them by at most
-/// one rung, so 2 is the least that excludes a hop. More would leave a
-/// histogram whose observations reached three bounds with no point outlier
-/// at all, and one that reached two never has one.
+/// from its neighbourhood to be a point outlier, unless it is at least
+/// LADDER_SPIKE_FACTOR times the neighbourhood's level. A series that hops
+/// between two adjacent rungs deviates from the mean of any mix of them by
+/// at most one rung, so a hop never reaches 2. A sample one rung from its
+/// neighbourhood passes only by LADDER_SPIKE_FACTOR, and only upward.
 const LADDER_MIN_RUNGS: f64 = 2.0;
+
+/// How many times its neighbourhood's level (`cusum::local_level`) a sample
+/// of a series with a ladder must be to be a point outlier however few rungs
+/// it is from its neighbours: a spike to a bound with no reached bound
+/// between. A hop between two adjacent rungs passes only when the rungs are
+/// at least this far apart. Chosen on recordings of LLM inference servers:
+/// there, the samples under 2 rungs that it leaves out are at most 7.9 times
+/// their neighbourhood, and the samples of a real burst one rung up at least
+/// 18.5 times.
+const LADDER_SPIKE_FACTOR: f64 = 10.0;
 
 /// Combine analyses to identify high-confidence anomalies
 fn identify_anomalies(
@@ -1468,8 +1504,12 @@ fn near_trend_change_of(cusum: &CusumAnalysis, idx: usize) -> Option<usize> {
 /// plateau's trimmed mean can differ from its samples in the last bits), and
 /// by at least QUANTIZATION_MIN_STEPS of the series' resolution there
 /// (`cusum::local_resolution`; a histogram quantile's bucket width, see
-/// `reports_quantile_buckets`), or, when the series has a `ladder`, by at
-/// least LADDER_MIN_RUNGS rungs of it, measured the same way on the rungs. Only a sample that stands out is a point outlier.
+/// `reports_quantile_buckets`). When the series has a `ladder`, it is used
+/// instead of the resolution: the sample stands out when it is at least
+/// LADDER_MIN_RUNGS rungs from its neighbourhood, measured the same way on
+/// the rungs, or at least LADDER_SPIKE_FACTOR times the neighbourhood's
+/// level (`cusum::local_level`). Only a sample that stands out is a point
+/// outlier.
 fn stands_out(
     raw: &[f64],
     (resolution, ladder): (&[Option<f64>], &[f64]),
@@ -1481,7 +1521,9 @@ fn stands_out(
         return false;
     }
     if !ladder.is_empty() {
-        return cusum::local_deviation(ladder, idx, split) >= LADDER_MIN_RUNGS;
+        return cusum::local_deviation(ladder, idx, split) >= LADDER_MIN_RUNGS
+            || cusum::local_level(raw, idx, split)
+                .is_some_and(|level| level > 0.0 && raw[idx] >= LADDER_SPIKE_FACTOR * level);
     }
     cusum::local_resolution(resolution, idx, split)
         .is_none_or(|width| deviation >= QUANTIZATION_MIN_STEPS * width)
@@ -1530,6 +1572,15 @@ fn format_score(score: f64) -> String {
 }
 
 /// Format anomaly detection results for display
+/// How a quantile of a histogram scraped from Prometheus is judged
+/// (`stands_out`), as the output states it.
+pub fn le_bounds_rule() -> String {
+    format!(
+        "point outliers are judged in le bounds: a sample must be {LADDER_MIN_RUNGS} reached \
+         bounds from its neighbours, or {LADDER_SPIKE_FACTOR} times their level"
+    )
+}
+
 pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> String {
     let mut output = String::new();
 
@@ -1552,6 +1603,12 @@ pub fn format_anomaly_detection_result(result: &AnomalyDetectionResult) -> Strin
         }
     }
     output.push_str(&format!("Anomalies Detected: {}\n", result.anomalies.len()));
+    if let Some(reached) = result.le_bounds_reached {
+        output.push_str(&format!(
+            "Scraped from Prometheus: {} (this histogram reached {reached})\n",
+            le_bounds_rule()
+        ));
+    }
     output.push_str(&format!(
         "Overall Confidence: {:.2}%\n\n",
         result.confidence_score * 100.0
@@ -2647,7 +2704,7 @@ mod tests {
         let timestamps = (0..values.len()).map(|i| i as f64).collect();
         let quantization = Quantization {
             resolution,
-            ladder: Vec::new(),
+            ..Quantization::default()
         };
         analyze("test", timestamps, values, quantization, 1.0).unwrap()
     }
@@ -3114,6 +3171,153 @@ mod tests {
         assert!(listed.iter().all(in_burst), "{listed:?}");
     }
 
+    /// The point outliers of the median of `scraped_recording(tick)`, with
+    /// the `_count` and `_sum` counters, as offsets from its first tick; and
+    /// the distinct values the median takes.
+    fn scraped_median_outliers(
+        name: &str,
+        tick: impl Fn(usize) -> Vec<(u64, u64)>,
+    ) -> (Vec<usize>, Vec<f64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{name}.dendro"));
+        let readers = scraped_recording(&path, &["scraped_count", "scraped_sum"], tick);
+        let result = detect_anomalies(&readers[0].1, "histogram_quantile(0.5, scraped)").unwrap();
+        assert!(
+            result.le_bounds_reached.is_some(),
+            "{}",
+            format_anomaly_detection_result(&result)
+        );
+        let anchor = (::rez::fixtures::ANCHOR / 1_000_000_000) as f64;
+        let listed = point_outliers(&result)
+            .iter()
+            .map(|a| (a.timestamp - anchor) as usize)
+            .collect();
+        let mut distinct = result.values.clone();
+        distinct.sort_by(f64::total_cmp);
+        distinct.dedup();
+        (listed, distinct)
+    }
+
+    #[test]
+    fn a_spike_one_reached_bound_up_is_reported_by_its_size() {
+        // A median at 32, with 16 reached below it, and single ticks where
+        // every observation lands on 8192, with no bound reached between:
+        // the spikes are one rung up, and 258 times the median.
+        const SPIKES: [usize; 3] = [100, 160, 220];
+        let (listed, distinct) = scraped_median_outliers("one-rung-spike", |i| {
+            if SPIKES.contains(&i) {
+                vec![(8192, 10)]
+            } else {
+                vec![(16, 4), (32, 6)]
+            }
+        });
+        assert_eq!(distinct.len(), 2, "{distinct:?}");
+        for spike in SPIKES {
+            assert!(listed.contains(&spike), "{spike}: {listed:?}");
+        }
+        assert!(listed.iter().all(|i| SPIKES.contains(i)), "{listed:?}");
+    }
+
+    #[test]
+    fn a_spike_beside_a_sample_on_the_middle_bound_is_reported() {
+        // A median at 500 that hops to the next bound, 1000, every third
+        // tick and on the tick before the spike, which reaches 10000, the
+        // bound above. Against neighbours a third of which are on the middle
+        // rung, the spike is less than 2 rungs up, but 16 times their level.
+        const SPIKE: usize = 150;
+        let (listed, distinct) = scraped_median_outliers("middle-bound", |i| {
+            if i == SPIKE {
+                vec![(10_000, 10)]
+            } else if i % 3 == 0 || i == SPIKE - 1 {
+                vec![(500, 4), (1000, 6)]
+            } else {
+                vec![(500, 6), (1000, 4)]
+            }
+        });
+        assert_eq!(distinct.len(), 3, "{distinct:?}");
+        assert_eq!(listed, vec![SPIKE]);
+    }
+
+    #[test]
+    fn hops_across_a_wide_gap_between_bounds_are_not_point_outliers() {
+        // A median at 1 that hops to 8, the next bound, for runs of three to
+        // six ticks: one rung, 8 times the level, short of the factor.
+        let (listed, distinct) = scraped_median_outliers("wide-gap", |i| {
+            let high = [40..44, 97..100, 180..186, 240..245]
+                .iter()
+                .any(|run| run.contains(&i));
+            vec![(1, if high { 4 } else { 6 }), (8, if high { 6 } else { 4 })]
+        });
+        assert_eq!(distinct, vec![1.0, 8.0]);
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+
+    #[test]
+    fn a_drop_one_reached_bound_down_is_not_a_point_outlier() {
+        // The spike of `a_spike_one_reached_bound_up_is_reported_by_its_size`
+        // upside down: a median at 8192 (16 reached below it) that falls to
+        // 32 for single ticks. The size test is upward only, and the drop is
+        // one rung, so it is not listed.
+        const DROPS: [usize; 3] = [100, 160, 220];
+        let (listed, distinct) = scraped_median_outliers("one-rung-drop", |i| {
+            if DROPS.contains(&i) {
+                vec![(32, 10)]
+            } else {
+                vec![(16, 4), (8192, 6)]
+            }
+        });
+        assert_eq!(distinct.len(), 2, "{distinct:?}");
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+
+    #[test]
+    fn a_query_of_two_quantiles_has_no_ladder() {
+        // Two quantiles are two series, which the analysis sums: no one
+        // histogram's ladder describes the sum, so the scraped histogram is
+        // judged as the streamed one is.
+        let dir = tempfile::tempdir().unwrap();
+        let readers = scraped_histograms(&dir.path().join("two.dendro"), true, Some(150));
+        let reader = &readers[0].1;
+        let judged = |name: &str| {
+            let query = format!("histogram_quantiles([0.5, 0.99], {name})");
+            let result = detect_anomalies(reader, &query).unwrap();
+            let listed: Vec<(f64, String)> = result
+                .anomalies
+                .iter()
+                .map(|a| (a.timestamp, format!("{:?}", a.anomaly_type)))
+                .collect();
+            (result.le_bounds_reached, listed)
+        };
+        let (scraped_ladder, scraped) = judged("scraped");
+        let (_, streamed) = judged("streamed");
+        assert_eq!(scraped_ladder, None);
+        assert_eq!(scraped, streamed);
+    }
+
+    #[test]
+    fn the_size_test_is_upward_and_against_the_trimmed_level() {
+        let ladder = {
+            let mut ladder = vec![0.0; 100];
+            ladder[50] = 1.0;
+            ladder
+        };
+        let mut raw = vec![1000.0; 100];
+        raw[50] = 10_000.0;
+        assert!(stands_out(&raw, (&[], &ladder), 50, None));
+        raw[50] = 9_000.0;
+        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+        // The level is the neighbourhood's trimmed mean: a few neighbours as
+        // high as the spike do not raise it.
+        raw[50] = 10_000.0;
+        raw[45] = 10_000.0;
+        raw[55] = 10_000.0;
+        assert!(stands_out(&raw, (&[], &ladder), 50, None));
+        // Downward, a tenth of the level is not enough.
+        let mut raw = vec![10_000.0; 100];
+        raw[50] = 100.0;
+        assert!(!stands_out(&raw, (&[], &ladder), 50, None));
+    }
+
     #[test]
     fn the_ladder_floor_is_two_rungs() {
         let mut raw = vec![1000.0; 100];
@@ -3158,8 +3362,9 @@ mod tests {
             .unzip();
         let timestamps = (0..values.len()).map(|i| i as f64).collect();
         let quantization = Quantization {
-            resolution: Vec::new(),
             ladder,
+            bounds_reached: 9,
+            ..Quantization::default()
         };
         let result = analyze("test", timestamps, values, quantization, 1.0).unwrap();
         assert_eq!(result.infinite_points, 30);

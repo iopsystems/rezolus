@@ -483,6 +483,15 @@ pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>
     (values[index] - trimmed_mean(&neighbours)).abs()
 }
 
+/// The level of the neighbourhood of `values[index]` (`neighbourhood`): the
+/// trimmed mean `local_deviation` measures from. `None` when it is empty.
+pub(super) fn local_level(values: &[f64], index: usize, split: Option<usize>) -> Option<f64> {
+    let neighbours: Vec<f64> = neighbourhood(values.len(), index, split)
+        .map(|i| values[i])
+        .collect();
+    (!neighbours.is_empty()).then(|| trimmed_mean(&neighbours))
+}
+
 /// The largest magnitude in the neighbourhood of `values[index]`
 /// (`neighbourhood`): the scale against which `local_deviation` is rounding.
 /// The sample itself is left out: it would raise the bound only by a rounding
