@@ -32,6 +32,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
+  section when a recording's row timestamps and its host's wall clock disagree
+  by 100 ms or more, for example because the clock was stepped after the agent
+  started. It gives the offset and says how to correct for it before comparing
+  the recording with another host's by time. It works on existing recordings,
+  except those upgraded from parquet or a v2 `.rez`, which hold no offsets.
+  (#1058)
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of
@@ -489,6 +496,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A second stop of `hindsight` leaves nothing behind.** A second SIGTERM
+  or SIGINT exits at once with status 2, and could leave the buffer
+  directory in place, holding files created while it was being removed,
+  with no message, and the staging directories of the interrupted capture
+  and of any `GET /dump` request in progress beside the output. All are now
+  removed, and a removal that fails prints the path left behind on stderr,
+  on a clean exit too. The viewer removes its live-agent archives and its
+  conversion directory for a legacy recording the same way, and a Ctrl-C
+  while a live recording is saved (Save capture or Save as Report) no
+  longer leaves its temporary copy behind.
 - **`network_drop` counts the drop reasons it names on every kernel that
   reports one (Linux 5.17 and later).** It compared the `kfree_skb`
   tracepoint's reason with the numbers in the kernel headers Rezolus is
