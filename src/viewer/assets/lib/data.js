@@ -1021,9 +1021,13 @@ const dropUnavailable = (data, keep, unavailable) => {
     data.groups = (data.groups || []).filter((g) => (g.subgroups || []).length > 0);
 };
 
+const defaultGetFidelity = (query, start, end, step, opts) =>
+    ViewerApi.getFidelity(query, start, end, step, opts);
+
 const createDataApi = ({
     getMetadata = defaultGetMetadata,
     queryRange = defaultQueryRange,
+    getFidelity = defaultGetFidelity,
     logHeatmapErrors = true,
 } = {}) => {
     let cachedMetadata = null;
@@ -1538,9 +1542,49 @@ const createDataApi = ({
     // The metadata executePromQLRangeQuery reads when given none.
     const currentMetadata = async () => cachedMetadata || await fetchMetadata();
 
+    // The parameters of the range query that drew a dashboard chart, as
+    // `run` in processDashboardData sends it for `plot` and its `queries`
+    // (buildEffectiveQueries): `{ query, start, end, step, points,
+    // rateMode, scope }`, `points` the display budget or null for a plain
+    // range query. A chart of several cgroup queries gives its first: they
+    // read the same samplers. null when there is no query.
+    const chartQueryParams = (plot, queries, meta) => {
+        if (!queries || queries.length === 0) return null;
+        const { start, end, step } = defaultRangeFor(meta);
+        const query = queries[0].query;
+        const scope = plot.scope ?? null;
+        const base = { query, start, end, step, points: null, rateMode: 'grid', scope };
+        const display = _displayMode && queries.length === 1 && queries[0].label == null;
+        if (display && plotUsesDisplay(plot)) return { ...base, points: displayBudget() };
+        if (display && isEntityQuery(plot.promql_query) && plot.opts?.type !== 'histogram') {
+            return isRateQuery(query)
+                ? { ...base, step: heatmapStep(meta, start, end) }
+                : { ...base, points: displayBudget() };
+        }
+        return base;
+    };
+
+    // The query a single-chart view ran itself (its Execute button, the
+    // samples toggle, a scope): a plain range query over the current range.
+    const rangeQueryParams = (query, meta, rateMode = 'grid', scope = null) => {
+        const { start, end, step } = defaultRangeFor(meta);
+        return { query, start, end, step, points: null, rateMode, scope };
+    };
+
+    // The sampling fidelity (dashboard::fidelity) of a query run with
+    // `params` (chartQueryParams, rangeQueryParams), as the backend's
+    // `{ status, data }` or `{ status: 'error', error }`.
+    const fetchFidelity = (params, signal = undefined) => getFidelity(
+        params.query, params.start, params.end, params.step,
+        { points: params.points, rateMode: params.rateMode, scope: params.scope, signal },
+    );
+
     return {
         executePromQLRangeQuery,
         currentMetadata,
+        chartQueryParams,
+        rangeQueryParams,
+        fetchFidelity,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1558,6 +1602,9 @@ const defaultDataApi = createDataApi();
 const {
     executePromQLRangeQuery,
     currentMetadata,
+    chartQueryParams,
+    rangeQueryParams,
+    fetchFidelity,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1581,6 +1628,9 @@ setChartHost({
 export {
     executePromQLRangeQuery,
     currentMetadata,
+    chartQueryParams,
+    rangeQueryParams,
+    fetchFidelity,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,

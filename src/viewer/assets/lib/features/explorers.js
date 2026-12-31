@@ -1,6 +1,10 @@
 import { ChartsState } from '../charts/chart.js';
 import { ChartView } from '../ui/chart_view.js';
-import { executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries } from '../data.js';
+import {
+    executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
+    currentMetadata, chartQueryParams, rangeQueryParams, fetchFidelity,
+} from '../data.js';
+import { FidelityPanel, FidelityRequests } from './fidelity_panel.js';
 import { runCgroupVariants } from './cgroup_selection.js';
 import { isHistogramPlot, buildHistogramHeatmapSpec } from '../charts/metric_types.js';
 import { collectGroupPlots } from './group_utils.js';
@@ -329,9 +333,13 @@ export const QueryExplorer = {
 // timestamp instead of on the step grid, for reading a series' cadence and
 // jitter. The link's `time=raw` opens the view that way.
 // Attrs: { data, chartId, applyResultToPlot: (plot, result) => void,
-//          sectionRoute, activeCgroupPattern }. The last two give the chart's
-// own query the section's cgroup, node, GPU and instance selections, as
-// processDashboardData does.
+//          sectionRoute, activeCgroupPattern, comparing }. sectionRoute and
+// activeCgroupPattern give the chart's own query the section's cgroup,
+// node, GPU and instance selections, as processDashboardData does;
+// `comparing` is true while an experiment is attached.
+// The Fidelity panel below the chart (fidelity_panel.js) is closed unless
+// the link carries `fidelity=1`; open, it describes the query that drew the
+// chart, with that query's parameters.
 export const SingleChartView = {
     oninit(vnode) {
         vnode.state.singleChartsState = new ChartsState();
@@ -355,10 +363,22 @@ export const SingleChartView = {
         // last query that succeeded.
         vnode.state.ranQuery = null;
         vnode.state.ranScope = null;
+        // How the drawn data was fetched: 'section' for the section's own
+        // fetch, else the rate mode of the view's own range query.
+        vnode.state.drawnBy = 'section';
+        vnode.state.fidelityOpen = readViewState().fidelity === true;
+        vnode.state.fidelity = new FidelityRequests(fetchFidelity);
+        vnode.state.meta = null;
+        currentMetadata().then((meta) => {
+            if (vnode.state.removed) return;
+            vnode.state.meta = meta;
+            m.redraw();
+        }, () => {});
     },
 
     onremove(vnode) {
         vnode.state.removed = true;
+        vnode.state.fidelity.abort();
         vnode.state.singleChartsState.clear();
     },
 
@@ -417,17 +437,30 @@ export const SingleChartView = {
         // included, until the query is edited. A histogram chart's
         // query runs as typed, with the node selection. `{ query, label }`
         // each, or null when the chart needs a cgroup selection.
-        const effectiveQueries = () => {
+        const effectiveQueries = (query = st.query) => {
             if (isHistogramPlot(plot)) {
                 const node = getSelectedNode();
-                return [{ query: node ? injectLabel(st.query, 'node', node) : st.query, label: null }];
+                return [{ query: node ? injectLabel(query, 'node', node) : query, label: null }];
             }
             const opts = {
                 sectionRoute: vnode.attrs.sectionRoute || null,
                 activeCgroupPattern: vnode.attrs.activeCgroupPattern || null,
                 serviceName: data.metadata?.service_name || null,
             };
-            return buildEffectiveQueries({ ...plot, promql_query: st.query }, opts);
+            return buildEffectiveQueries({ ...plot, promql_query: query }, opts);
+        };
+
+        // The parameters of the range query that drew the chart: the
+        // section's fetch until the view runs its own. undefined until the
+        // metadata is in, null when there is no query to measure.
+        const fidelityParams = () => {
+            if (!st.meta) return undefined;
+            if (!st.ranQuery) return null;
+            const queries = effectiveQueries(st.ranQuery);
+            if (!queries) return null;
+            return st.drawnBy === 'section'
+                ? chartQueryParams(plot, queries, st.meta)
+                : rangeQueryParams(queries[0].query, st.meta, st.drawnBy, st.ranScope ?? null);
         };
 
         // Resolves to whether the query ran and its result was drawn.
@@ -451,6 +484,7 @@ export const SingleChartView = {
                         ok = true;
                         st.ranQuery = st.query;
                         st.ranScope = st.scope;
+                        st.drawnBy = st.samples ? 'raw' : 'grid';
                         // An empty result draws nothing; say so, and mention
                         // the scope when there is one, since an edit may have
                         // pointed it elsewhere.
@@ -663,6 +697,19 @@ export const SingleChartView = {
                 ]),
                 st.error && m('div.error-message', st.error),
             ]),
+            plot.promql_query != null && m(FidelityPanel, {
+                open: st.fidelityOpen,
+                onToggle: (open) => {
+                    st.fidelityOpen = open;
+                    writeViewState({ fidelity: open || null });
+                },
+                requests: st.fidelity,
+                params: fidelityParams(),
+                // The view draws the baseline only, so the panel describes it.
+                recording: vnode.attrs.comparing
+                    ? 'Describes the baseline recording, which this chart draws.'
+                    : null,
+            }),
         ]);
     },
 };

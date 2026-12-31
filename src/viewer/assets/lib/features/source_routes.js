@@ -112,7 +112,10 @@ export function createSourceRoutes(deps) {
                             m('main.single-chart-main', [
                                 st.error
                                     ? m('div.single-chart-view', m('p', st.error))
-                                    : m(SingleChartView, { data, chartId, applyResultToPlot, sectionRoute }),
+                                    : m(SingleChartView, {
+                                        data, chartId, applyResultToPlot, sectionRoute,
+                                        comparing: !!getCompareMode(),
+                                    }),
                             ]),
                         ]);
                     },
@@ -122,8 +125,9 @@ export function createSourceRoutes(deps) {
 
         '/source/:sourceName': {
             onmatch(params, requestedPath) {
-                // `time=raw` is a single chart's mode; a section is on the grid.
-                writeViewState({ time: null });
+                // `time=raw` and `fidelity=1` are a single chart's; a section
+                // is on the grid and has no Fidelity panel.
+                writeViewState({ time: null, fidelity: null });
                 if (m.route.get() === requestedPath) {
                     return new Promise(function () {});
                 }

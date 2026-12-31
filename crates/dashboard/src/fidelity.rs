@@ -19,11 +19,11 @@
 //! places points at the real sample times rather than on the step grid:
 //!
 //! - a gauge: `count(SEL)`, a point at every sample;
-//! - a counter: `count(rate(SEL[R]))`, a point at every sample with another
-//!   sample in the `R` before it (`R` is the read margin below), so after a
-//!   hole longer than `R` the first sample is not seen and the gap reads
-//!   one interval longer. (A raw `irate` would be worse: it gives no point
-//!   for a pair more than four of the counter's intervals apart.)
+//! - a counter: `count(irate(SEL[R]))` (`R` is [`OUTSIDE`]), a point at every sample after the
+//!   first, but the first after a hole longer than four of the counter's
+//!   intervals; each interval of that read longer than three medians is
+//!   read again with `count(rate(SEL[W]))`, `W` spanning it, which has
+//!   that sample (see `instants`).
 //! - a histogram: `histogram_irate(SEL)`, a point at every row after the
 //!   first two of the recording, whether or not the row holds new
 //!   observations (`histogram_count` gives none for a row without, so an
@@ -83,9 +83,19 @@ pub const JITTER_QUANTILE: f64 = 0.95;
 /// fraction of the median interval.
 pub const JITTER_FRACTION: f64 = 0.5;
 
-/// Seconds read before and after the range on the first read, and the `R`
-/// of a counter's `rate(SEL[R])`.
+/// Seconds read before and after the range on the first read, and the
+/// window of a counter's `rate` when it has too many holes to read each.
 pub const OUTSIDE: f64 = 120.0;
+
+/// A counter's interval longer than this many times its median, in the
+/// raw `irate` read, is read again with a `rate` spanning it (see
+/// [`instants`]): the engine's raw `irate` drops a pair further apart than
+/// four of the counter's intervals.
+const HOLE_FACTOR: f64 = 3.0;
+
+/// More such intervals than this, and the counter is read once with a
+/// `rate` over [`OUTSIDE`] instead.
+const MAX_HOLE_READS: usize = 32;
 
 /// Seconds read before and after the range on the second read, which is
 /// made only for a selector the first read left without a sample on one
@@ -479,6 +489,16 @@ fn read_around(
 
 /// The distinct sample instants (seconds, ascending) of `selector`, of kind
 /// `kind`, in `[from, to]`; `None` when they cannot be read.
+///
+/// A counter is read with a raw `irate`, which has a point at each sample
+/// but the first after a hole longer than four of the counter's intervals.
+/// Each interval of that read longer than [`HOLE_FACTOR`] times its median
+/// is read again, alone, with a raw `rate` whose window spans it, which
+/// has that sample: so a counter's gap ends where its samples resume. Past
+/// [`MAX_HOLE_READS`] such intervals, the whole read is made once with a
+/// `rate` over [`OUTSIDE`] instead. (A `rate` over the whole read costs
+/// in proportion to its window: with 100 series read every 100 ms for an
+/// hour, 1.6 s at 120 s against 0.2 s for the `irate`.)
 fn instants(
     source: &dyn MetricsSource,
     kind: &str,
@@ -488,26 +508,55 @@ fn instants(
     step: f64,
     raw: &QueryOptions,
 ) -> Option<Vec<f64>> {
-    let expr = match kind {
-        "gauge" => format!("count({selector})"),
-        "counter" => format!("count(rate({selector}[{}s]))", OUTSIDE as u64),
-        "histogram" => format!("histogram_irate({selector})"),
-        _ => return None,
+    let read = |expr: &str, from: f64, to: f64| -> Option<Vec<f64>> {
+        let QueryResult::Matrix { result, .. } = source
+            .query_range_opts(expr, from, to, step.max(1e-3), raw)
+            .ok()?
+        else {
+            return None;
+        };
+        let mut out: Vec<f64> = result
+            .iter()
+            .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+            .filter(|t| *t >= from && *t <= to)
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out.dedup();
+        Some(out)
     };
-    let QueryResult::Matrix { result, .. } = source
-        .query_range_opts(&expr, from, to, step.max(1e-3), raw)
-        .ok()?
-    else {
-        return None;
-    };
-    let mut out: Vec<f64> = result
-        .iter()
-        .flat_map(|s| s.values.iter().map(|(t, _)| *t))
-        .filter(|t| *t >= from && *t <= to)
-        .collect();
-    out.sort_by(f64::total_cmp);
-    out.dedup();
-    Some(out)
+    let rate = |window_ms: f64| format!("count(rate({selector}[{}ms]))", window_ms.ceil() as u64);
+    match kind {
+        "gauge" => read(&format!("count({selector})"), from, to),
+        "histogram" => read(&format!("histogram_irate({selector})"), from, to),
+        "counter" => {
+            let mut out = read(
+                &format!("count(irate({selector}[{}s]))", OUTSIDE as u64),
+                from,
+                to,
+            )?;
+            let intervals: Vec<f64> = out.windows(2).map(|w| w[1] - w[0]).collect();
+            let Some(m) = median(&intervals) else {
+                return read(&rate(OUTSIDE * 1e3), from, to);
+            };
+            let holes: Vec<(f64, f64)> = out
+                .windows(2)
+                .filter(|w| w[1] - w[0] > HOLE_FACTOR * m)
+                .map(|w| (w[0], w[1]))
+                .collect();
+            if holes.len() > MAX_HOLE_READS {
+                return read(&rate(OUTSIDE * 1e3), from, to);
+            }
+            for (a, b) in holes {
+                // The window reaches from `b` back past `a`, so the first
+                // sample after the hole pairs with `a`.
+                out.extend(read(&rate((b - a) * 1e3 + 1.0), a, b)?);
+            }
+            out.sort_by(f64::total_cmp);
+            out.dedup();
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 /// The figures of one selector from its instants read around

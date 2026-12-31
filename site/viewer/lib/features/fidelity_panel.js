@@ -1,0 +1,1 @@
+../../../../src/viewer/assets/lib/features/fidelity_panel.js
