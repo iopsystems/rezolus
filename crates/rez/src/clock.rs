@@ -41,6 +41,16 @@ use metriken_storage::process::SourceInfo;
 /// running; that disagreement is real and is reported.
 pub const WARN_OFFSET_NS: u64 = 100_000_000;
 
+/// What to do about the disagreement, by cause.
+const ADVICE: &str = "What to add before comparing this recording with another host's by time \
+    depends on the cause. A step corrected a clock that was wrong when the producer started: add \
+    the offset after the last step to every row of that producer process, including rows before \
+    the step. The host was suspended or its VM paused: add the offset only to rows after that. \
+    The two clocks drifted apart (macOS): add to each row the offset observed nearest to it. The \
+    clock was stepped away from the right time: add nothing. Rows of a producer started after \
+    the step need nothing. `rezolus recording metadata --json` lists the sealed observations \
+    (`clock_offsets`).";
+
 /// A recording's clock observations, summarized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockOffsets {
@@ -107,13 +117,7 @@ impl ClockOffsets {
         Some(format!(
             "row timestamps and the host's wall clock disagree by up to {:.3} s: the offset \
              (wall clock minus row timestamp) reached {} ms by {}{largest_part}, and was {} at \
-             the newest observation, {} ({} observations). The clock was stepped, the host was \
-             suspended, or, on macOS, the two clocks drifted apart. If a step corrected a clock \
-             that was wrong when the producer started, every row from that producer process is \
-             off by the offset after the step, including rows before it: add that offset to all \
-             of them (a process started after the step needs nothing). After a suspend, or for \
-             drift, add to each row the offset observed nearest to it. A step away from the \
-             right time needs nothing.",
+             the newest observation, {} ({} observations). {ADVICE}",
             largest.unsigned_abs() as f64 / 1e9,
             WARN_OFFSET_NS / 1_000_000,
             self.when(first_ts),
@@ -147,19 +151,37 @@ impl ClockOffsets {
 ///   `:wall_offset` column. A seal writes the batch's observation in the same
 ///   transaction, so such a segment is one sealed without one: the live tail
 ///   a copy (`recording snapshot`, a hindsight snapshot, Save as Report)
-///   encodes on the way across. Every stream's tail covers the same ticks
-///   and every row of a tick carries the same offset, so one segment is
-///   decoded per source, not one per stream: the one that ends last, and of
-///   those the one with most rows. A stream that skipped ticks the chosen one
-///   holds could show an offset the chosen one does not; its newest offset is
-///   still read.
+///   encodes on the way across. Rows of one tick carry one offset, so one
+///   segment is decoded per source: the one that ends last, and of those the
+///   one with most ticks. An offset that came and went on ticks that stream
+///   skipped is not seen.
+///
+/// A long table's occupants stream is not read: its segments have no
+/// `:wall_offset` column.
 ///
 /// A source is found by its catalog position, and skipped when the source at
 /// that position carries a different uuid than the reader read.
 pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u64, i64)>, String> {
+    Ok(read(archive, sources)?.0)
+}
+
+/// [`observations`], and the first and last row of those sources. Both come
+/// from `archive`, and each source's observations are read before its rows,
+/// so a row written meanwhile cannot leave an observation after the last row.
+#[allow(clippy::type_complexity)]
+fn read(
+    archive: &Archive,
+    sources: &[SourceInfo],
+) -> Result<(Vec<(u64, i64)>, Option<(u64, u64)>), String> {
     let err = |e: dendro::Error| e.to_string();
     let catalog = archive.read_sources().map_err(err)?;
     let mut out = std::collections::BTreeMap::new();
+    let mut span: Option<(u64, u64)> = None;
+    let mut cover = |first: Option<u64>, last: Option<u64>| {
+        if let (Some(first), Some(last)) = (first, last) {
+            span = Some(span.map_or((first, last), |(a, b)| (a.min(first), b.max(last))));
+        }
+    };
     for info in sources {
         let Some(source) = catalog.get(info.catalog_index) else {
             continue;
@@ -179,7 +201,13 @@ pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u6
         // observation, by (last_ts, rows), and that segment's seq.
         let mut unobserved: Option<((i64, u64), String, u64)> = None;
         for stream in archive.all_streams(source.id).map_err(err)? {
+            if metriken_storage::occupants::table_of(&stream).is_some() {
+                continue;
+            }
             let segments = archive.read_segment_meta(source.id, &stream).map_err(err)?;
+            for (_, meta) in &segments {
+                cover(ts(meta.first_ts), ts(meta.last_ts));
+            }
             if let Some((seq, meta)) = segments.last() {
                 let key = (meta.last_ts, meta.rows);
                 if newest.is_none_or(|n| meta.last_ts > n)
@@ -189,6 +217,7 @@ pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u6
                 }
             }
             for row in archive.live_wal(source.id, &stream).map_err(err)? {
+                cover(ts(row.ts), ts(row.ts));
                 if let Some(t) = ts(row.ts) {
                     out.entry(t).or_insert(row.wall_offset);
                 }
@@ -208,7 +237,7 @@ pub fn observations(archive: &Archive, sources: &[SourceInfo]) -> Result<Vec<(u6
             }
         }
     }
-    Ok(out.into_iter().collect())
+    Ok((out.into_iter().collect(), span))
 }
 
 /// A segment's row of largest `wall_offset` magnitude, its oldest row
@@ -273,11 +302,8 @@ fn segment_extremes(bytes: Vec<u8>) -> Result<Vec<(u64, i64)>, String> {
 /// span of their rows; `None` when it has no observation (a recording
 /// upgraded from a v2 `.rez` or a parquet file, which kept none).
 pub fn offsets(archive: &Archive, sources: &[SourceInfo]) -> Result<Option<ClockOffsets>, String> {
-    let span = sources
-        .iter()
-        .filter_map(|s| s.span_ns)
-        .reduce(|(a0, a1), (b0, b1)| (a0.min(b0), a1.max(b1)));
-    Ok(ClockOffsets::of(&observations(archive, sources)?).map(|c| ClockOffsets { span, ..c }))
+    let (observations, span) = read(archive, sources)?;
+    Ok(ClockOffsets::of(&observations).map(|c| ClockOffsets { span, ..c }))
 }
 
 fn seconds(ns: i64) -> String {
@@ -335,16 +361,12 @@ mod tests {
         let w = c.warning().unwrap();
         assert_eq!(
             w,
-            "row timestamps and the host's wall clock disagree by up to 49.000 s: the offset \
-             (wall clock minus row timestamp) reached 100 ms by 2023-11-14T22:14:20.000Z, and \
-             was +49.000 s at the newest observation, 2023-11-14T22:14:20.000Z (2 \
-             observations). The clock was stepped, the host was suspended, or, on macOS, the \
-             two clocks drifted apart. If a step corrected a clock that was wrong when the \
-             producer started, every row from that producer process is off by the offset after \
-             the step, including rows before it: add that offset to all of them (a process \
-             started after the step needs nothing). After a suspend, or for drift, add to each \
-             row the offset observed nearest to it. A step away from the right time needs \
-             nothing."
+            format!(
+                "row timestamps and the host's wall clock disagree by up to 49.000 s: the offset \
+                 (wall clock minus row timestamp) reached 100 ms by 2023-11-14T22:14:20.000Z, \
+                 and was +49.000 s at the newest observation, 2023-11-14T22:14:20.000Z (2 \
+                 observations). {ADVICE}"
+            )
         );
     }
 

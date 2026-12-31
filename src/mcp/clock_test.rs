@@ -202,8 +202,8 @@ fn a_step_in_the_middle_says_the_rows_before_it_are_off_too() {
     );
     assert!(
         out.contains(
-            "every row from that producer process is off by the offset after the step, \
-             including rows before it: add that offset to all of them"
+            "add the offset after the last step to every row of that producer process, \
+             including rows before the step"
         ),
         "{out}"
     );
@@ -305,6 +305,92 @@ fn a_ranged_dump_says_an_observation_is_after_its_last_row() {
             "reached 100 ms by {} (observed after this recording's last row)",
             at(5)
         )),
+        "{text}"
+    );
+}
+
+/// Two streams end in the copied tail at different ticks, and only the one
+/// that ends last holds the step: that one is decoded.
+#[test]
+fn the_tail_segment_that_ends_last_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.dendro");
+    let rows = (0..5u64)
+        .map(|t| {
+            let ts = rez::fixtures::ANCHOR + t * 1_000_000_000;
+            let mut counters = vec![rez::fixtures::counter("cpu_cycles", "cpu", t * 1000, None)];
+            if t < 4 {
+                counters.push(rez::fixtures::counter("mem_faults", "mem", t * 1000, None));
+            }
+            (rez::fixtures::snap(ts, counters, vec![]), ts)
+        })
+        .collect();
+    let source = Source {
+        labels: map(&[("source", "rezolus")]),
+        metadata: Default::default(),
+        rows,
+    };
+    write_dendro_offsets(&path, &[source], Some(3), Finish::Live, &|_, t| {
+        stepped(t as u64)
+    });
+    let out = dir.path().join("snap.dendro");
+    crate::parquet_tools::snapshot_rez(&path, &out, "rezolus").unwrap();
+    let archive = dendro::archive::Archive::open(&out).unwrap();
+    let id = archive.read_sources().unwrap()[0].id;
+    let ends: std::collections::BTreeSet<i64> = archive
+        .all_streams(id)
+        .unwrap()
+        .iter()
+        .filter_map(|s| Some(archive.read_segment_meta(id, s).unwrap().last()?.1.last_ts))
+        .collect();
+    assert_eq!(ends.len(), 2, "the two tails end at different ticks");
+    let text = describe(&out, &[]);
+    assert!(
+        text.contains(&format!("reached 100 ms by {}", at(4))),
+        "{text}"
+    );
+}
+
+/// Rows written after the reader opened are in the span, so the newest row is
+/// not said to be after the last one.
+#[test]
+fn a_row_written_after_the_reader_opened_is_inside_the_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.dendro");
+    live_stepped(&path, 5);
+    let opened = open_selected_labeled(
+        &path,
+        &RecordingSelector::default(),
+        SelectorSyntax::Flag("--recording"),
+        true,
+    )
+    .unwrap();
+    let mut sources = opened.clock[0].sources.clone();
+    let (first, last) = sources[0].span_ns.unwrap();
+    // The reader as it was before the newest row.
+    sources[0].span_ns = Some((first, last - 1_000_000_000));
+    let archive = dendro::archive::Archive::open(&path).unwrap();
+    let offsets = rez::clock::offsets(&archive, &sources).unwrap().unwrap();
+    assert_eq!(offsets.span, Some((first, last)));
+    assert!(!offsets.warning().unwrap().contains("observed after"));
+}
+
+/// An archive that cannot be opened gets a line saying so.
+#[test]
+fn unreadable_offsets_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.dendro");
+    live_stepped(&path, 5);
+    let opened = open_selected_labeled(
+        &path,
+        &RecordingSelector::default(),
+        SelectorSyntax::Flag("--recording"),
+        true,
+    )
+    .unwrap();
+    let text = clock::format_clock(&dir.path().join("gone.dendro"), &opened.clock, false);
+    assert!(
+        text.contains("- clock offsets could not be read: "),
         "{text}"
     );
 }

@@ -38,14 +38,12 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    row timestamp): the clock was stepped, the host was suspended, or, on
    macOS, the two clocks drifted apart. `clock_sync` reads synchronized
    after a step and cannot show it. Before lining that recording up with
-   another host's by time, correct it as the section says: after a step
-   that corrected a clock wrong when the producer started, add the offset
-   after the step to every row of that producer process, also rows before
-   the step; after a suspend, or for drift, add to each row the offset
-   observed nearest to it. For a Prometheus scrape the recorder stamps the
-   rows, so the offset is the recorder host's. No section means none of the
-   offsets it read reached 100 ms, or the recording has none (one upgraded
-   from parquet or a v2 `.rez`).
+   another host's by time, correct it as the section says for the cause.
+   For a Prometheus scrape the recorder stamps the rows, so the offset is
+   the recorder host's. An archive listed for selection shows no Clock
+   section; describe each recording with a selector. Otherwise, no section
+   means none of the offsets it read reached 100 ms, or the recording has
+   none (one upgraded from parquet or a v2 `.rez`).
 2. **`describe_metrics`** before any query. Metric names, types and labels
    come from the recording, not from memory. A counter is queried with
    `irate(name[1m])` (the per-step rate; `rate(name[5m])` is the average
