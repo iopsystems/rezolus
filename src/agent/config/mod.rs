@@ -329,8 +329,8 @@ impl Config {
     /// the sampler applies its own built-in default. Consumed by samplers that
     /// read cost-bearing sources off the sample cycle (`drivehealth`,
     /// `filesystem`, `memory_cgroup`, GPU PMUs, `gpu_amd_sysfs`, `hw_sensors`,
-    /// and `cpu_bandwidth`'s cpuset walk). `clock_sync` also uses it, for a
-    /// cheap read made on the sample cycle.
+    /// and `cpu_bandwidth`'s cpuset walk). `clock_sync` and `memory_edac` also
+    /// use it, for reads made on the sample cycle.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn sampler_interval(&self, name: &str) -> Option<std::time::Duration> {
         self.samplers

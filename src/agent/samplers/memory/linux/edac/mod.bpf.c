@@ -28,7 +28,7 @@
 #define MAX_CONTROLLERS 256
 
 // Counter slots: which map an event lands in. error_counter() returns one of
-// these; mod.rs's tests read the values here and in the MAP_TYPE lines below.
+// these; stats.rs's tests read the values here and in the MAP_TYPE lines below.
 #define C_NONE -1
 #define C_CORRECTED 0
 #define C_UNCORRECTED 1
@@ -53,11 +53,12 @@ struct {
 // flavor: libbpf matches it to the kernel's by name with the ___rezolus
 // suffix dropped, so this program does not need the enum in vmlinux.h (the
 // aarch64 header lacks it). The values here are the numbering since Linux
-// v4.10 and are used only when the kernel's BTF has no such enum (EDAC built
-// as a module that was not loaded when the program was). The kernel
-// renumbered the enum once, in v4.10: through v4.9 it was CORRECTED,
-// UNCORRECTED, FATAL, INFO, and v4.10 inserted DEFERRED before FATAL. It has
-// not changed since, through 5.8 (the fleet floor) and the current tree.
+// v4.10 and are used only when libbpf finds no such enum (EDAC built as a
+// module whose BTF it cannot read: a kernel before 5.11 or without module BTF,
+// or a configured btf_path). The kernel renumbered the enum once, in v4.10:
+// through v4.9 it was CORRECTED, UNCORRECTED, FATAL, INFO, and v4.10 inserted
+// DEFERRED before FATAL. It has not changed since, through 5.8 (the fleet
+// floor) and the current tree.
 enum hw_event_mc_err_type___rezolus {
     HW_EVENT_ERR_CORRECTED___rezolus = 0,
     HW_EVENT_ERR_UNCORRECTED___rezolus = 1,
@@ -100,7 +101,7 @@ enum hw_event_mc_err_type___rezolus {
 // So memory_errors_corrected is the kernel's ce_count, and
 // memory_errors_uncorrected is its ue_count less INFO records.
 //
-// Keep one MAP_TYPE per line: mod.rs's tests read them.
+// Keep one MAP_TYPE per line: stats.rs's tests read them.
 static __always_inline int error_counter(unsigned int type) {
     MAP_TYPE(type, CORRECTED, 0, C_CORRECTED);
     MAP_TYPE(type, UNCORRECTED, 1, C_UNCORRECTED);

@@ -1749,10 +1749,11 @@ poisoned-but-not-yet-consumed) and `fatal` count as uncorrected; `info`
 error of any type but corrected panics the host right after the event, and no
 recording sees it.
 
-The sampler has not been checked against a real memory error: its counting
-follows the kernel source (`edac_raw_mc_handle_error()` in
-`drivers/edac/edac_mc.c` and `enum hw_event_mc_err_type` in
-`include/linux/edac.h`) and is tested with synthetic input only.
+The sampler's BPF program has not been loaded on a Linux host with an EDAC
+driver, nor checked against a real memory error: its counting follows the
+kernel source (`edac_raw_mc_handle_error()` in `drivers/edac/edac_mc.c` and
+`enum hw_event_mc_err_type` in `include/linux/edac.h`) and is tested with
+synthetic input only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -1770,7 +1771,9 @@ What these metrics do not cover:
 - **No EDAC driver.** A host with no EDAC driver bound has no
   `/sys/devices/system/edac/mc/mcN`, and the sampler reports itself
   unsupported and publishes no series: an absent series means no source, not
-  zero errors. This is the usual case in a VM. The tracepoint exists on any
+  zero errors. (With `snapshot_format = "v2"` a zero entry is omitted, so there
+  an absent series can also mean no errors yet; `rezolus status` tells the two
+  apart.) This is the usual case in a VM. The tracepoint exists on any
   kernel built with `CONFIG_RAS`, driver or not, so its presence says nothing.
   An EDAC driver is often a module udev loads after the agent starts, so the
   sampler waits for a controller to register and starts when one does.

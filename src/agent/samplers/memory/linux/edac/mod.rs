@@ -107,9 +107,6 @@ fn start(config: Arc<Config>) -> SamplerResult {
     // anyway rather than report unsupported for good (a deferred init is not
     // retried): the sweep labels whatever registers or reports later.
     let found = discovery::controllers(Path::new(EDAC_MC));
-    for controller in &found {
-        label(controller);
-    }
     *LAST_SCAN.lock().unwrap() = Some(Instant::now());
     info!("{NAME}: {} EDAC memory controller(s)", found.len());
 
@@ -137,7 +134,15 @@ fn start(config: Arc<Config>) -> SamplerResult {
         builder = builder.map_sweep(map, sweep);
     }
 
-    Ok(Some(Box::new(builder.build()?)))
+    let sampler = builder.build()?;
+
+    // After the load: a labelled slot is a published series, and a sampler
+    // that failed to load must publish none.
+    for controller in &found {
+        label(controller);
+    }
+
+    Ok(Some(Box::new(sampler)))
 }
 
 /// Label the slot of `controller` in both counter groups, unless it is
