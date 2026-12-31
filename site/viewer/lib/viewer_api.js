@@ -200,6 +200,15 @@ const ViewerApi = {
         return { buffer: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
     },
 
+    // The sampling fidelity of a chart's query (dashboard::fidelity), from
+    // the same parameters as its range query; `points` is the display
+    // budget, null for a plain range query. Same JSON as the server's
+    // /api/v1/fidelity.
+    async getFidelity(query, start, end, step, { points = null, captureId = 'baseline', rateMode = 'grid', scope = null } = {}) {
+        ensureAttached(captureId);
+        return JSON.parse(registry.fidelity(captureId, query, start, end, step, points || 0, rateMode || 'grid', scopeArg(scope)));
+    },
+
     async getInfo(captureId = 'baseline') {
         ensureAttached(captureId);
         return JSON.parse(registry.info(captureId));
