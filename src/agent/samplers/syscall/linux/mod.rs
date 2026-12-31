@@ -50,12 +50,17 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // 8: Yield
         "sched_yield" => 8,
 
-        // 9: Filesystem operations (durability calls are class 16)
-        "open" | "openat" | "close" | "creat" | "lseek" | "truncate" | "ftruncate" | "rename"
-        | "renameat" | "link" | "symlink" | "unlink" | "readlink" | "stat" | "fstat" | "lstat"
-        | "statx" | "access" | "faccessat" | "chmod" | "fchmod" | "chown" | "fchown" | "lchown"
-        | "utime" | "utimes" | "utimensat" | "mkdir" | "rmdir" | "chdir" | "fchdir" | "getcwd"
-        | "getdents" | "getdents64" | "readdir" => 9,
+        // 9: Filesystem lookup: calls that open, close, look up or read a
+        // path, a descriptor's position or an inode's attributes, without
+        // changing a directory or an inode. Calls that do change one are
+        // class 20; durability calls are class 16. aarch64 has only the
+        // `*at` forms of the path calls (`openat`, `newfstatat`,
+        // `readlinkat`, `faccessat`).
+        "open" | "openat" | "openat2" | "close" | "creat" | "lseek" | "readlink"
+        | "readlinkat" | "stat" | "fstat" | "lstat" | "newfstatat" | "statx" | "access"
+        | "faccessat" | "faccessat2" | "chdir" | "fchdir" | "getcwd" | "getdents"
+        | "getdents64" | "readdir" | "getxattr" | "lgetxattr" | "fgetxattr" | "getxattrat"
+        | "listxattr" | "llistxattr" | "flistxattr" | "listxattrat" | "file_getattr" => 9,
 
         // 10: Memory management
         "mmap" | "munmap" | "mprotect" | "mremap" | "madvise" | "mincore" | "mlock" | "munlock"
@@ -116,6 +121,21 @@ fn syscall_group(syscall_name: &str) -> u64 {
         // from them.
         "clone" | "clone3" | "fork" | "vfork" => 19,
 
+        // 20: Metadata: calls that change a directory or an inode, which
+        // take the directory's or the inode's lock and, on a journaling
+        // filesystem, a transaction. Split from filesystem (9) so that a
+        // move in their latency is not hidden among, or mistaken for, path
+        // lookups that complete from the dentry cache. aarch64 has only the
+        // `*at` forms of the path calls (`unlinkat`, `mkdirat`, `linkat`,
+        // `symlinkat`, `mknodat`, `renameat`, `renameat2`, `fchmodat`,
+        // `fchownat`, `utimensat`).
+        "unlink" | "unlinkat" | "rename" | "renameat" | "renameat2" | "link" | "linkat"
+        | "symlink" | "symlinkat" | "mkdir" | "mkdirat" | "rmdir" | "mknod" | "mknodat"
+        | "truncate" | "ftruncate" | "chmod" | "fchmod" | "fchmodat" | "fchmodat2" | "chown"
+        | "fchown" | "lchown" | "fchownat" | "utime" | "utimes" | "utimensat" | "futimesat"
+        | "setxattr" | "lsetxattr" | "fsetxattr" | "setxattrat" | "removexattr"
+        | "lremovexattr" | "fremovexattr" | "removexattrat" | "file_setattr" => 20,
+
         // no group defined for these syscalls
         _ => 0,
     }
@@ -163,6 +183,115 @@ mod tests {
         "sched_setparam",
         "sched_getparam",
     ];
+
+    /// Class 9, filesystem lookup. `readdir` is in neither the x86_64 nor
+    /// the aarch64 table.
+    const FILESYSTEM: &[&str] = &[
+        "open",
+        "openat",
+        "openat2",
+        "close",
+        "creat",
+        "lseek",
+        "readlink",
+        "readlinkat",
+        "stat",
+        "fstat",
+        "lstat",
+        "newfstatat",
+        "statx",
+        "access",
+        "faccessat",
+        "faccessat2",
+        "chdir",
+        "fchdir",
+        "getcwd",
+        "getdents",
+        "getdents64",
+        "readdir",
+        "getxattr",
+        "lgetxattr",
+        "fgetxattr",
+        "getxattrat",
+        "listxattr",
+        "llistxattr",
+        "flistxattr",
+        "listxattrat",
+        "file_getattr",
+    ];
+
+    /// The filesystem calls that aarch64 lacks: it has only the `*at` forms
+    /// of the path calls, and no `getdents`.
+    const FILESYSTEM_NOT_AARCH64: &[&str] = &[
+        "open", "creat", "readlink", "stat", "lstat", "access", "getdents",
+    ];
+
+    /// Class 20, metadata: the calls that change a directory or an inode.
+    const METADATA: &[&str] = &[
+        "unlink",
+        "unlinkat",
+        "rename",
+        "renameat",
+        "renameat2",
+        "link",
+        "linkat",
+        "symlink",
+        "symlinkat",
+        "mkdir",
+        "mkdirat",
+        "rmdir",
+        "mknod",
+        "mknodat",
+        "truncate",
+        "ftruncate",
+        "chmod",
+        "fchmod",
+        "fchmodat",
+        "fchmodat2",
+        "chown",
+        "fchown",
+        "lchown",
+        "fchownat",
+        "utime",
+        "utimes",
+        "utimensat",
+        "futimesat",
+        "setxattr",
+        "lsetxattr",
+        "fsetxattr",
+        "setxattrat",
+        "removexattr",
+        "lremovexattr",
+        "fremovexattr",
+        "removexattrat",
+        "file_setattr",
+    ];
+
+    /// The metadata calls that aarch64 lacks: it has only the `*at` forms of
+    /// the path calls.
+    const METADATA_NOT_AARCH64: &[&str] = &[
+        "unlink",
+        "rename",
+        "link",
+        "symlink",
+        "mkdir",
+        "rmdir",
+        "mknod",
+        "chmod",
+        "chown",
+        "lchown",
+        "utime",
+        "utimes",
+        "futimesat",
+    ];
+
+    fn without<'a>(class: &[&'a str], drop: &[&str]) -> Vec<&'a str> {
+        class
+            .iter()
+            .copied()
+            .filter(|n| !drop.contains(n))
+            .collect()
+    }
 
     /// Every syscall of `class` that an architecture has maps to `group`, and
     /// nothing else does; the ones found are `expect`.
@@ -295,11 +424,64 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_group_x86_64() {
+        check_class(
+            "x86_64",
+            syscall_numbers::x86_64::sys_call_name,
+            FILESYSTEM,
+            9,
+            &without(FILESYSTEM, &["readdir"]),
+        );
+    }
+
+    #[test]
+    fn filesystem_group_aarch64() {
+        let mut drop = FILESYSTEM_NOT_AARCH64.to_vec();
+        drop.push("readdir");
+        check_class(
+            "aarch64",
+            syscall_numbers::aarch64::sys_call_name,
+            FILESYSTEM,
+            9,
+            &without(FILESYSTEM, &drop),
+        );
+    }
+
+    #[test]
+    fn metadata_group_x86_64() {
+        check_class(
+            "x86_64",
+            syscall_numbers::x86_64::sys_call_name,
+            METADATA,
+            20,
+            METADATA,
+        );
+    }
+
+    /// aarch64 has 24 of the 37 metadata calls, so `op="metadata"` is not
+    /// left nearly empty there by counting only the calls x86_64 names
+    /// without `at`.
+    #[test]
+    fn metadata_group_aarch64() {
+        let expect = without(METADATA, METADATA_NOT_AARCH64);
+        assert_eq!(expect.len(), 24);
+        check_class(
+            "aarch64",
+            syscall_numbers::aarch64::sys_call_name,
+            METADATA,
+            20,
+            &expect,
+        );
+    }
+
+    #[test]
     fn groups_native() {
         check_native(TRANSFER, 17);
         check_native(EXEC, 18);
         check_native(CLONE, 19);
         check_native(PROCESS, 11);
+        check_native(FILESYSTEM, 9);
+        check_native(METADATA, 20);
     }
 
     /// Every group the table names fits in the BPF program's bank of
@@ -308,6 +490,6 @@ mod tests {
     fn groups_fit_the_counter_bank() {
         let lut = syscall_lut();
         assert!(lut.iter().all(|g| *g < 24));
-        assert_eq!(lut.iter().max(), Some(&19));
+        assert_eq!(lut.iter().max(), Some(&20));
     }
 }
