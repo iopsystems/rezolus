@@ -626,8 +626,16 @@ performance.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}` |
+| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi,unknown}` |
 | `cgroup_cpu_tlb_flush` | The number of tlb_flush events on a per-cgroup basis | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}`, `name`: the name of the cgroup |
+
+On x86_64 the reasons come from the `tlb_flush` tracepoint. `unknown` there
+counts `TLB_REMOTE_WRONG_CPU` (Linux 6.14 and later): a remote flush request
+that reached a CPU no longer running the target address space, which takes
+the CPU out of that address space's CPU mask and flushes nothing. It has no
+per-cgroup count. ARM64 has no such tracepoint: every flush is counted as
+`unknown` (from a kprobe on `tlb_finish_mmu`), and per cgroup as
+`task_switch`.
 
 ### cpu_usage
 
@@ -1025,7 +1033,7 @@ metadata reads a cold inode cache imposes on `stat` and atime updates.
 | `ext4_allocations` | Extent allocations (`ext4_mballoc_alloc`); more than one per file created is a file split across extents | |
 | `ext4_allocation_blocks` | Blocks requested of and returned by the allocator, summed; returned falling short of requested is fragmentation | `kind={requested,allocated}` |
 | `ext4_allocation_groups_scanned` | Block groups scanned, summed over allocations; per allocation it is the allocator's effort | |
-| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
+| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel; 0 also counts allocations found at the goal block, before any criterion pass. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. An allocation that found nothing counts at the last criterion (3 before 6.5, 4 from 6.5). A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
 | `ext4_freed_blocks` | Blocks returned to the free pool (`ext4_free_blocks`) | |
 | `ext4_inodes` | Inodes allocated and freed | `op={allocated,freed}` |
 | `ext4_writepages` | Writeback passes over an inode's dirty pages (`ext4_writepages_result`) | |
@@ -2176,9 +2184,22 @@ the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
 no socket to receive it, TCP sequence checks and netfilter drops, are not
 counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
 qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
-`TC_INGRESS` and `TC_EGRESS`. On Linux 6.14 to 7.0 some qdiscs, `fq_codel` among
-them, report queue overflow and congestion drops as `QDISC_OVERLIMIT` and
-`QDISC_CONGESTED`, which are not counted.
+`TC_INGRESS` and `TC_EGRESS`. Which qdisc drops are counted depends on the
+kernel. Up to 6.13 a packet a qdisc drops at enqueue carries `QDISC_DROP` and is
+counted; `fq_codel`'s congestion drops at dequeue carry no reason and are not.
+On 6.14 to 7.0 qdiscs report their own core reasons, which are not counted:
+`QDISC_OVERLIMIT` (a queue or flow limit), `QDISC_CONGESTED` (an AQM drop),
+`CAKE_FLOOD`, and `fq`'s `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT` and
+`FQ_HORIZON_LIMIT`. In 7.0 `fq_codel`, `codel`, `cake`, `pie`, `fq_pie`, `red`,
+`sfb`, `gred` and `dualpi2` use the first two, and `pfifo_fast` reports a full
+band as `QDISC_OVERLIMIT` from 6.17; drops by qdiscs that give no reason of
+their own (`pfifo`, `htb`, `tbf`, ...) still carry `QDISC_DROP`. From
+7.1 a qdisc's reasons are its own subsystem's: a drop at enqueue, and a drop at
+dequeue by `codel`, `fq_codel`, `cake` or `dualpi2` when that qdisc is the root
+or sits under `mq` or `mqprio`, is freed as `QDISC_DROP` and counted; a dequeue
+drop by one of those four under any other parent (`htb`, `prio`, ...) keeps the
+subsystem reason and is not. `QDISC_BURST_DROP` (from 6.19, the
+`net.core.qdisc_max_burst` limit) is not counted.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a

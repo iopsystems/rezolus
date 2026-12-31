@@ -516,6 +516,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
   metric's description no longer mentions policy enforcement: firewall drops
   were never among the reasons it names.
+- **Metric descriptions say what lands in three kernel-dependent labels.**
+  `cpu_tlb_flush`'s `reason="unknown"` was described as ARM64's; on x86_64
+  from Linux 6.14 it counts `TLB_REMOTE_WRONG_CPU`, a flush request that
+  reached a CPU no longer running the address space, and `docs/metrics.md`
+  now lists the label. `ext4_allocations_by_criterion`'s `criterion="0"`
+  also counts allocations found at the goal block, before any criterion
+  pass, and the last criterion also counts allocations that found nothing.
+  `docs/metrics.md` says which qdisc drops `network_drop` counts on each
+  kernel: on 6.14 to 7.0 it misses drops that qdiscs report with their own
+  reasons (`QDISC_OVERLIMIT` from `fq_codel`, and from `pfifo_fast` from
+  6.17, among others), and it never counts `QDISC_BURST_DROP`. The counts
+  do not change.
 - **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
   interval is no longer than the stream's.** A sweep held the group's lock
   while it read cgroupfs, and the agent builds each stream frame just after

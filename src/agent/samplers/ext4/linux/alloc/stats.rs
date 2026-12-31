@@ -97,7 +97,7 @@ pub static EXT4_ALLOCATION_GROUPS_SCANNED: CounterGroup = CounterGroup::new(MAX_
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 0, the allocator's first and cheapest pass: a power-of-two aligned free extent of the goal length",
+    description = "Allocations satisfied at criterion 0, the allocator's first and cheapest pass: a power-of-two aligned free extent of the goal length. Also counts allocations found at the goal block, before any criterion pass",
     metadata = { unit = "operations", criterion = "0", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR0: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);
@@ -125,7 +125,7 @@ pub static EXT4_ALLOCATIONS_CR3: CounterGroup = CounterGroup::new(MAX_FILESYSTEM
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 4 or higher: on kernels from 6.5, the last resort that takes any free block. Older kernels have four criteria and never report this",
+    description = "Allocations satisfied at criterion 4 or higher: on kernels from 6.5, the last resort that takes any free block, and allocations that found nothing. Older kernels have four criteria and never report this",
     metadata = { unit = "operations", criterion = "4", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR4: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);
