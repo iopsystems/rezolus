@@ -80,8 +80,8 @@ A, B, C are runs of programs of one sampler on different CPUs; X is the id.
 How long the window of interleavings 1 and 2 lasts depends on preemption:
 - With preemption disabled, the window of interleaving 1 is the zeroing
   itself (the update counts above; their time is not measured), and that of
-  interleaving 2 also includes B's ringbuf reservation and name reads. Adds from other CPUs land in it,
-  and so can adds on the same CPU from an interrupt: `cpu_usage` zeroes from
+  interleaving 2 also includes B's ringbuf reservation and name reads. Adds
+  from other CPUs land in it, and so can adds on the same CPU from an interrupt: `cpu_usage` zeroes from
   `sched_process_exit` and `sched_process_exec`, which run with interrupts
   on, and the tick's `cpuacct_account_field` program can add on that CPU
   in between.
@@ -214,8 +214,8 @@ task group through its own container (`handle_period_timer` steps back from
 `&tg->cfs_bandwidth.period_timer`), not under RCU, so it can run after an
 entry hook has zeroed and write the old `throttled_time` back through
 `array_set_if_larger`. At v6.12 and v7.4 `destroy_cfs_bandwidth` also flushes
-pending unthrottles (`__cfsb_csd_unthrottle`), which reach the `unthrottle_cfs_rq`
-probe. The bandwidth zeroing would have to run at exit; on v5.8 the exit
+pending unthrottles (`__cfsb_csd_unthrottle`), which reach the
+`unthrottle_cfs_rq` probe. The bandwidth zeroing would have to run at exit; on v5.8 the exit
 runs after `sched_free_group` has freed the task group, so the id must be
 saved at entry.
 
@@ -256,5 +256,5 @@ Reopen this as a build task when a lost first count matters enough to pay for
 one of the designs above. The measurement that would size the present loss:
 create cgroups at a fixed rate with a known number of events each on several
 CPUs (for example, threads running a fixed number of syscalls), and compare
-`cgroup_syscall`, summed over `op`, with the known count per cgroup. Do it on a preemptible 7.x
-kernel and on 6.12, with ids reused within one refresh and without.
+`cgroup_syscall`, summed over `op`, with the known count per cgroup. Do it on
+a preemptible 7.x kernel and on 6.12, with ids reused within one refresh and without.
