@@ -921,7 +921,9 @@ pub(crate) fn describe_recording_output(
     selector: &RecordingSelector,
     syntax: SelectorSyntax,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    // ONE open, and every branch below is decided from what it returned.
+    // ONE open of the recordings, and every branch below is decided from what
+    // it returned. (The clock section opens the catalog again to read its
+    // offsets; it decides no branch.)
     //
     // This used to open the archive twice — `detect_rez_format` +
     // `open_recordings` to decide whether to list, both discarded, then

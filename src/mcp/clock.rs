@@ -1,6 +1,6 @@
-//! `describe-recording`'s clock section: a recording whose clock was stepped
-//! after its producer started (`rez::clock`), whose row timestamps are off
-//! the wall clock by the step until the producer restarts.
+//! `describe-recording`'s clock section: a recording whose row timestamps and
+//! host wall clock disagree by 100 ms or more (`rez::clock`), for example
+//! because the clock was stepped after the producer started.
 //!
 //! Said only when a recording shows it. `clock_sync` cannot: after the step it
 //! reads synchronized.
@@ -29,9 +29,8 @@ pub(crate) fn sources_of(name: String, reader: &crate::rez_reader::RezReader) ->
 /// string when none of them reaches `rez::clock::WARN_OFFSET_NS`. With
 /// `combined`, each line names its recording.
 ///
-/// An archive whose catalog cannot be read gets no section: the open that
-/// came before has already read it, so this would only fail on a file
-/// replaced in between, and the rest of the description stands without it.
+/// An archive or a recording whose offsets cannot be read gets a line saying
+/// so: no section would read as a clock that agrees.
 pub(crate) fn format_clock(
     file: &std::path::Path,
     recordings: &[RecordingSources],
@@ -40,22 +39,24 @@ pub(crate) fn format_clock(
     if recordings.iter().all(|r| r.sources.is_empty()) {
         return String::new();
     }
-    let Ok(archive) = dendro::archive::Archive::open(file) else {
-        return String::new();
-    };
-    let lines: Vec<String> = recordings
-        .iter()
-        .filter_map(|rec| {
-            let warning = rez::clock::offsets(&archive, &rec.sources)
-                .ok()??
-                .warning()?;
-            Some(if combined {
-                format!("- [{}] {warning}\n", rec.name)
-            } else {
-                format!("- {warning}\n")
+    let unreadable = |e: &dyn std::fmt::Display| format!("clock offsets could not be read: {e}");
+    let lines: Vec<String> = match dendro::archive::Archive::open(file) {
+        Err(e) => vec![format!("- {}\n", unreadable(&e))],
+        Ok(archive) => recordings
+            .iter()
+            .filter_map(|rec| {
+                let line = match rez::clock::offsets(&archive, &rec.sources) {
+                    Err(e) => unreadable(&e),
+                    Ok(offsets) => offsets?.warning()?,
+                };
+                Some(if combined {
+                    format!("- [{}] {line}\n", rec.name)
+                } else {
+                    format!("- {line}\n")
+                })
             })
-        })
-        .collect();
+            .collect(),
+    };
     if lines.is_empty() {
         return String::new();
     }
