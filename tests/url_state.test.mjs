@@ -28,7 +28,7 @@ test('family: sigma with k, envelope, malformed dropped, round trip', () => {
 
 test('empty search parses to the empty state', () => {
     assert.deepEqual(parseViewState(''), {
-        from: null, to: null, time: null, node: null,
+        from: null, to: null, time: null, fidelity: false, node: null,
         cgroup: [], gpu: [], instance: null, family: null, anchors: {},
     });
     assert.deepEqual(parseViewState('?'), parseViewState(''));
@@ -40,6 +40,7 @@ test('every key round-trips through apply then parse', () => {
         from: T0,
         to: T1,
         time: 'raw',
+        fidelity: true,
         node: 'web-01',
         gpu: [{ vendor: 'nvidia', id: '0' }, { vendor: null, id: '1' }],
         cgroup: ['/system.slice', '/user.slice/a,b'],
@@ -53,6 +54,7 @@ test('every key round-trips through apply then parse', () => {
     assert.equal(st.from, T0);
     assert.equal(st.to, T1);
     assert.equal(st.time, 'raw');
+    assert.equal(st.fidelity, true);
     assert.equal(st.node, 'web-01');
     assert.deepEqual(st.gpu, [{ vendor: 'nvidia', id: '0' }, { vendor: null, id: '1' }]);
     assert.deepEqual(st.cgroup, ['/system.slice', '/user.slice/a,b']);

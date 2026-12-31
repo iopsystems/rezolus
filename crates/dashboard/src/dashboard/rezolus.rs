@@ -48,7 +48,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
             "bpf-execution-time",
             Unit::Time,
         ),
-        "(sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))) / 1000000000".to_string(),
+        "sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))".to_string(),
     );
 
     let clock = rezolus.subgroup("Clock");
@@ -65,12 +65,12 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
     clock.plot_promql(
         Plot::gauge("Clock Maximum Error", "clock-maximum-error", Unit::Time)
             .with_description("The kernel's maximum error: the time daemon's bound plus 500 us for each second since it last wrote one. 16 s is the kernel's ceiling and means the error is unknown, as on a host with no time daemon."),
-        "max(clock_maximum_error) / 1000000000".to_string(),
+        "max(clock_maximum_error)".to_string(),
     );
     clock.plot_promql(
         Plot::gauge("Clock Estimated Error", "clock-estimated-error", Unit::Time)
             .with_description("The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized. systemd-timesyncd always writes 0, which is not an estimate."),
-        "max(clock_estimated_error) / 1000000000".to_string(),
+        "max(clock_estimated_error)".to_string(),
     );
 
     view.group(rezolus);
@@ -89,8 +89,8 @@ mod tests {
         let json = serde_json::to_string(&generate(&store, Vec::new())).unwrap();
         for query in [
             "min(clock_synchronized)",
-            "max(clock_maximum_error) / 1000000000",
-            "max(clock_estimated_error) / 1000000000",
+            "max(clock_maximum_error)",
+            "max(clock_estimated_error)",
         ] {
             let quoted = serde_json::to_string(query).unwrap();
             assert!(json.contains(&quoted), "no plot queries {query}");

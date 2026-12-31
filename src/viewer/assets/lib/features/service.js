@@ -208,6 +208,7 @@ const createServiceRoutes = (deps) => {
                                     chartId: decodeURIComponent(params.chartId),
                                     applyResultToPlot,
                                     sectionRoute,
+                                    comparing: readCompareMode(),
                                 }),
                             ]),
                         ]);
@@ -227,8 +228,9 @@ const createServiceRoutes = (deps) => {
         },
         '/service/:serviceName': {
             onmatch(params, requestedPath) {
-                // `time=raw` is a single chart's mode; a section is on the grid.
-                writeViewState({ time: null });
+                // `time=raw` and `fidelity=1` are a single chart's; a section
+                // is on the grid and has no Fidelity panel.
+                writeViewState({ time: null, fidelity: null });
                 if (m.route.get() === requestedPath) {
                     return new Promise(function () {});
                 }

@@ -199,6 +199,11 @@ echo "==> /api/v1/query_range returns matrix"
 rq=$(curl -fsS "http://127.0.0.1:$PORT_FILE/api/v1/query_range?query=cpu_cores&start=0&end=10000000000&step=60")
 eq "range query status" "$(echo "$rq" | jq -r .status)" "success" "$LOGDIR/file.log"
 
+echo "==> /api/v1/fidelity measures the query's metrics"
+fq=$(curl -fsS "http://127.0.0.1:$PORT_FILE/api/v1/fidelity?query=cpu_cores&start=0&end=10000000000&step=60&points=300")
+eq "fidelity status" "$(echo "$fq" | jq -r .status)" "success" "$LOGDIR/file.log"
+eq "fidelity metric" "$(echo "$fq" | jq -r '.data.metrics[0].metric')" "cpu_cores" "$LOGDIR/file.log"
+
 echo "==> /api/v1/load_url forbidden when proxy disabled"
 lu=$(curl -fsS -X POST -H 'content-type: application/json' \
      -d '{"url":"https://httpbin.org/bytes/100"}' \
