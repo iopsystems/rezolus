@@ -448,6 +448,31 @@ pub(super) struct RangeQueryParams {
     pub(super) scope: Option<String>,
 }
 
+/// The parameters of `/api/v1/fidelity`: those of the chart's range query,
+/// with `start` and `end` the part of it in view (a zoomed chart's window),
+/// and `drawn_start`/`drawn_end` the range the chart's data was fetched
+/// over, when it differs (the display bucket width is that of the drawn
+/// data). `points` is the display budget, absent for a plain range query.
+#[derive(serde::Deserialize, Default)]
+pub(super) struct FidelityParams {
+    pub(super) query: String,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) step: f64,
+    #[serde(default)]
+    pub(super) capture: Option<String>,
+    #[serde(default)]
+    pub(super) points: Option<usize>,
+    #[serde(default)]
+    pub(super) rate_mode: Option<String>,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
+    #[serde(default)]
+    pub(super) drawn_start: Option<f64>,
+    #[serde(default)]
+    pub(super) drawn_end: Option<f64>,
+}
+
 impl RangeQueryParams {
     /// The query's options ([`display_wire::query_options`]); a scope that
     /// does not parse is a `bad_data` error.
@@ -546,11 +571,11 @@ async fn range_query(
 }
 
 /// The sampling fidelity of a chart's query (`dashboard::fidelity`): the
-/// parameters of the range query the chart makes, `points` its display
-/// budget (absent for a plain range query). The WASM viewer answers the
-/// same from `Viewer::fidelity`.
+/// parameters of the range query the chart makes, over the part of it in
+/// view ([`FidelityParams`]). The WASM viewer answers the same from
+/// `Viewer::fidelity`.
 async fn fidelity_handler(
-    Query(params): Query<RangeQueryParams>,
+    Query(params): Query<FidelityParams>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     on_query_slot(&state, move |state| {
@@ -561,7 +586,7 @@ async fn fidelity_handler(
 
 pub(super) fn fidelity_response(
     state: &AppState,
-    params: &RangeQueryParams,
+    params: &FidelityParams,
 ) -> Json<ApiResponse<dashboard::fidelity::Fidelity>> {
     let qopts =
         match display_wire::query_options(params.rate_mode.as_deref(), params.scope.as_deref()) {
@@ -575,7 +600,13 @@ pub(super) fn fidelity_response(
             params.start,
             params.end,
             params.step,
-            params.points,
+            dashboard::fidelity::display(
+                params.points,
+                params.start,
+                params.end,
+                params.drawn_start,
+                params.drawn_end,
+            ),
             &qopts,
         )
     })

@@ -56,7 +56,7 @@ fn a_wide_counter() {
                 .unwrap();
                 let chart = begin.elapsed();
                 let begin = Instant::now();
-                dashboard::fidelity::fidelity(&r, q, start, end, 1.0, Some(200), &opts).unwrap();
+                dashboard::fidelity::fidelity(&r, q, start, end, 1.0, dashboard::fidelity::display(Some(200), start, end, None, None), &opts).unwrap();
                 let fid = begin.elapsed();
                 println!("{label} {q}: chart {chart:.1?}, fidelity {fid:.1?}");
             }
@@ -103,7 +103,7 @@ fn a_fast_or_long_counter() {
                 .unwrap();
             let chart = begin.elapsed();
             let begin = Instant::now();
-            dashboard::fidelity::fidelity(&r, q, t0, end, step, Some(200), &opts).unwrap();
+            dashboard::fidelity::fidelity(&r, q, t0, end, step, dashboard::fidelity::display(Some(200), t0, end, None, None), &opts).unwrap();
             println!(
                 "{period_ms} ms x {rows} rows x {series} series: chart {chart:.1?}, fidelity {:.1?}",
                 begin.elapsed()

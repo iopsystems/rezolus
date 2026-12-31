@@ -6,7 +6,7 @@ use std::path::Path;
 use rez::fixtures::{gauge, one_run_at, snap, write_dendro, Finish, Recording, Source, ANCHOR};
 
 use super::combined_test::{uuids_of, view};
-use super::routes::{fidelity_response, RangeQueryParams};
+use super::routes::{fidelity_response, FidelityParams};
 
 const SEC: u64 = 1_000_000_000;
 
@@ -29,7 +29,7 @@ fn cadences(dir: &Path) -> std::path::PathBuf {
 }
 
 /// The server's answer and the WASM viewer's for one request, as JSON.
-fn both(path: &Path, params: RangeQueryParams) -> (serde_json::Value, serde_json::Value) {
+fn both(path: &Path, params: FidelityParams) -> (serde_json::Value, serde_json::Value) {
     let state = view(path, &[]);
     let server = serde_json::to_value(&fidelity_response(&state, &params).0).unwrap();
     let mut reg = viewer::WasmCaptureRegistry::new();
@@ -45,6 +45,8 @@ fn both(path: &Path, params: RangeQueryParams) -> (serde_json::Value, serde_json
             params.points.unwrap_or(0),
             params.rate_mode.as_deref().unwrap_or("grid"),
             params.scope.clone(),
+            params.drawn_start,
+            params.drawn_end,
         )
         .unwrap();
     (server, serde_json::from_str(&wasm).unwrap())
@@ -55,16 +57,16 @@ fn params(
     end_s: u64,
     points: Option<usize>,
     scope: Option<String>,
-) -> RangeQueryParams {
+) -> FidelityParams {
     let t0 = ANCHOR as f64 / 1e9;
-    RangeQueryParams {
+    FidelityParams {
         query: query.to_string(),
         start: t0,
         end: t0 + end_s as f64,
         step: 1.0,
         points,
         scope,
-        ..RangeQueryParams::default()
+        ..FidelityParams::default()
     }
 }
 

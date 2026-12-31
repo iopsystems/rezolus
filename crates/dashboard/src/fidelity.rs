@@ -32,15 +32,22 @@
 //! A gauge histogram has no raw form (its functions evaluate on the grid),
 //! so it is listed with `measured: false` and no figures.
 //!
+//! So a counter's read has no point at its first row, and a histogram's none
+//! at its first two: [`Cadence::samples`] counts the points of the read, not
+//! the rows.
+//!
 //! `SEL` is each series selector as the query writes it
 //! (`cpu_usage{state="user"}`, `{__name__="disk", dev="b"}`), found by
 //! [`crate::combined::selector_spans`], so the timestamps are those of the
 //! series the chart reads, and two selectors of one metric are measured
 //! apart. A regex on the name (`{__name__=~"a|b"}`) is not resolved to the
 //! metrics it matches: the query parser reports the pattern itself as the
-//! name, which no source holds, so it is listed as kind `unknown`,
-//! `measured: false`, and the verdict is [`Verdict::Unknown`] unless another
-//! selector is degraded. `offset` and `@` are not applied. The series of one selector are joined into one set of instants:
+//! name, so it is listed as kind `pattern`, `measured: false`, and the
+//! verdict is [`Verdict::Unknown`] unless another selector is degraded. A
+//! name the source does not hold is kind `absent`: when another selector
+//! was measured it is listed in [`Fidelity::absent`] and the others decide
+//! the verdict (`x or absent` is drawn from `x` alone); else it is unknown.
+//! `offset` and `@` are not applied. The series of one selector are joined into one set of instants:
 //! they are read by one sampler, on one schedule. A query over several
 //! recordings without a scope joins their instants too, which reads as
 //! jitter; the viewers' per-recording plots carry a scope.
@@ -72,7 +79,7 @@ use crate::combined::selector_spans;
 pub const GAP_FACTOR: f64 = 1.5;
 
 /// A selector whose median interval is at least this many times the
-/// plotted step has most drawn points between two samples.
+/// plotted step has at least half the drawn points between two samples.
 pub const COARSE_FACTOR: f64 = 2.0;
 
 /// The quantile of the intervals' deviation from the median that the
@@ -135,8 +142,9 @@ pub struct Fidelity {
     /// The selector with the longest median interval.
     pub coarsest: Option<String>,
     /// Samples of [`coarsest`](Self::coarsest) per drawn point, on average:
-    /// `plotted_step / median_interval`. Below 1, most points stand between
-    /// two samples.
+    /// `plotted_step / median_interval`. At a value `p` below 1, about one
+    /// point in `1 / p` is at a sample and the others stand between two:
+    /// below 0.5, most do.
     pub samples_per_point: Option<f64>,
     /// Each selector the query reads, coarsest first.
     pub metrics: Vec<Cadence>,
@@ -147,10 +155,25 @@ pub struct Fidelity {
     /// Each way the chart is degraded; empty when it is not.
     pub degraded: Vec<Degraded>,
     /// The selectors nothing could be judged from: those not measured (a
-    /// gauge histogram, a name the source does not hold, a failed read), and
-    /// those measured with no sample in view and too few around it for an
-    /// interval.
+    /// gauge histogram, a name pattern, a failed read, and a name the source
+    /// does not hold when no selector was measured), and those measured with
+    /// no point in view and too few around it for an interval.
     pub unknown: Vec<String>,
+    /// The names the source does not hold, when another selector was
+    /// measured: they draw nothing, so the measured selectors decide the
+    /// verdict.
+    pub absent: Vec<String>,
+}
+
+/// How a display query made the chart's points: its budget, and the range
+/// it was fetched for, which a zoomed chart shows part of. The bucket width
+/// is that of the drawn data, so it is computed over this range, not the
+/// view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Display {
+    pub points: usize,
+    pub start: f64,
+    pub end: f64,
 }
 
 /// Whether a chart is faithful to its samples.
@@ -187,13 +210,16 @@ pub struct Cadence {
     pub metric: String,
     /// The selector as the query writes it, or the metric name.
     pub selector: String,
-    /// `counter`, `gauge`, `histogram`, `gauge_histogram`, or `unknown` for
-    /// a name the source does not hold.
+    /// `counter`, `gauge`, `histogram`, `gauge_histogram`, `absent` for a
+    /// name the source does not hold, or `pattern` for a regex on the name.
     pub kind: &'static str,
-    /// Whether the instants could be read; false for a gauge histogram, for
-    /// a name the source does not hold, and for a read that failed.
+    /// Whether the instants could be read; false for a gauge histogram, an
+    /// absent name, a pattern, and a read that failed.
     pub measured: bool,
-    /// Distinct sample instants in the range.
+    /// Distinct points of the read in the range: a gauge's samples; a
+    /// counter's, less its first row; a histogram's rows, less its first
+    /// two (see the module docs). So a counter with two rows in view counts
+    /// one, and a histogram with two counts none.
     pub samples: usize,
     pub first: Option<f64>,
     pub last: Option<f64>,
@@ -210,6 +236,17 @@ pub struct Cadence {
     /// Intervals overlapping the range longer than [`GAP_FACTOR`] times the
     /// median.
     pub gaps: Vec<Gap>,
+    /// The stretch before the selector's first point, when the view starts
+    /// before it, the recording has rows before it, and it is longer than a
+    /// gap ([`GAP_FACTOR`] medians, plus the rows a counter's or histogram's
+    /// read has no point for): the series starts late. `start` is the later
+    /// of the view's and the recording's start, `end` the first point
+    /// (clipped to the view), `interval` from the recording's start.
+    pub missing_before: Option<Gap>,
+    /// The stretch after the selector's last point, likewise, when the view
+    /// and the recording go on past it: the series stops early. `interval`
+    /// is to the recording's end.
+    pub missing_after: Option<Gap>,
 }
 
 /// A run of missing samples: the interval from the sample before it to the
@@ -233,15 +270,28 @@ pub enum Degraded {
         median_interval: f64,
         plotted_step: f64,
     },
-    /// A measured selector has fewer than two samples in the range, and
-    /// either an interval measured around it or one sample in it. (No
-    /// sample and no interval is [`Fidelity::unknown`].)
-    FewSamples { selector: String, samples: usize },
+    /// A measured selector has fewer than two points in the range, and
+    /// either an interval measured around it or one point in it. (No point
+    /// and no interval is [`Fidelity::unknown`].) `samples` counts the
+    /// read's points ([`Cadence::samples`]), so for a counter or a
+    /// histogram it is not the number of rows; `kind` says which.
+    FewSamples {
+        selector: String,
+        kind: &'static str,
+        samples: usize,
+    },
     /// A selector has `count` gaps in the range longer than [`GAP_FACTOR`]
     /// times the larger of its median interval and the plotted step: a hole
     /// the chart can show. Shorter gaps are only listed in
     /// [`Cadence::gaps`].
     Gaps { selector: String, count: usize },
+    /// A selector has no point from the start of the view to `first`
+    /// ([`Cadence::missing_before`]), longer than [`GAP_FACTOR`] times the
+    /// larger of its median interval and the plotted step.
+    MissingBefore { selector: String, first: f64 },
+    /// A selector has no point from `last` to the end of the view
+    /// ([`Cadence::missing_after`]), likewise.
+    MissingAfter { selector: String, last: f64 },
     /// A selector's jitter exceeds [`JITTER_FRACTION`] of its median
     /// interval.
     Jitter {
@@ -251,9 +301,26 @@ pub enum Degraded {
     },
 }
 
+/// The [`Display`] of a request: `points` (the budget, `None` for a plain
+/// range query) over `drawn_start`..`drawn_end`, each defaulting to the
+/// view's own edge. The viewers' parameters, read the same by both.
+pub fn display(
+    points: Option<usize>,
+    start: f64,
+    end: f64,
+    drawn_start: Option<f64>,
+    drawn_end: Option<f64>,
+) -> Option<Display> {
+    points.filter(|p| *p > 0).map(|points| Display {
+        points,
+        start: drawn_start.unwrap_or(start),
+        end: drawn_end.unwrap_or(end),
+    })
+}
+
 /// The fidelity of `query` over `[start, end]` at `step` (seconds), as a
-/// chart drawing it shows it: `points` is the display query's budget
-/// (`None` for a plain range query). `opts` are the chart's query options;
+/// chart drawing it shows it: `display` is the display query's budget and
+/// range (`None` for a plain range query). `opts` are the chart's query options;
 /// their scope applies, and the instants are read in raw mode whatever
 /// their rate mode.
 ///
@@ -267,7 +334,7 @@ pub fn fidelity(
     start: f64,
     end: f64,
     step: f64,
-    points: Option<usize>,
+    display: Option<Display>,
     opts: &QueryOptions,
 ) -> Result<Fidelity, QueryError> {
     if !(step.is_finite() && step > 0.0) {
@@ -293,7 +360,7 @@ pub fn fidelity(
             let kind = kinds.kind(&name);
             let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
             let instants = read.clone().unwrap_or_default();
-            (cadence(name, selector, kind, read, start, end), instants)
+            (cadence(name, selector, kind, read, start, end, bounds), instants)
         })
         .collect();
     // Coarsest first; unmeasured last; ties keep `selectors_of`'s order.
@@ -303,13 +370,20 @@ pub fn fidelity(
             .total_cmp(&a.median_interval.unwrap_or(f64::NEG_INFINITY))
     });
 
-    let evaluated = match opts.rate_mode {
-        RateMode::Raw => None,
-        RateMode::Grid => cross_cadence(source, query, start, end, step, opts, &read),
+    // In raw mode the engine puts a point at every sample of every series
+    // the query reads, whatever the step: the spacing is that of the union
+    // of the selectors' instants (for one selector, its median interval).
+    let (evaluated, spacing) = match opts.rate_mode {
+        RateMode::Raw => (None, raw_spacing(&read).unwrap_or(step)),
+        RateMode::Grid => {
+            let evaluated = cross_cadence(source, query, start, end, step, opts, &read);
+            let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
+            (evaluated, spacing)
+        }
     };
     let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
-    let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
-    let bucket = points.and_then(|b| metriken_query::bucket_width(start, end, step, b));
+    let bucket =
+        display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
     let heatmap = query.trim_start().starts_with("histogram_heatmap");
     let (plotted_step, statistic) = match bucket {
         Some(width) if width > spacing => (
@@ -347,7 +421,26 @@ pub fn fidelity(
         if m.measured && m.samples < 2 && (m.samples > 0 || m.median_interval.is_some()) {
             degraded.push(Degraded::FewSamples {
                 selector: m.selector.clone(),
+                kind: m.kind,
                 samples: m.samples,
+            });
+        }
+    }
+    for m in &metrics {
+        let Some(median) = m.median_interval else {
+            continue;
+        };
+        let visible = GAP_FACTOR * median.max(plotted_step) + lead_rows(m.kind) * median;
+        if let Some(g) = m.missing_before.filter(|g| g.interval > visible) {
+            degraded.push(Degraded::MissingBefore {
+                selector: m.selector.clone(),
+                first: g.end,
+            });
+        }
+        if let Some(g) = m.missing_after.filter(|g| g.interval > GAP_FACTOR * median.max(plotted_step)) {
+            degraded.push(Degraded::MissingAfter {
+                selector: m.selector.clone(),
+                last: g.start,
             });
         }
     }
@@ -375,8 +468,18 @@ pub fn fidelity(
             });
         }
     }
+    // An absent name draws nothing: when another selector was measured,
+    // that one decides.
+    let any_measured = metrics.iter().any(|m| m.measured);
+    let is_absent = |m: &&Cadence| any_measured && m.kind == "absent";
+    let absent: Vec<String> = metrics
+        .iter()
+        .filter(is_absent)
+        .map(|m| m.selector.clone())
+        .collect();
     let unknown: Vec<String> = metrics
         .iter()
+        .filter(|m| !is_absent(m))
         .filter(|m| !m.measured || (m.samples == 0 && m.median_interval.is_none()))
         .map(|m| m.selector.clone())
         .collect();
@@ -404,7 +507,32 @@ pub fn fidelity(
         verdict,
         degraded,
         unknown,
+        absent,
     })
+}
+
+/// The median spacing of the union of the measured selectors' instants:
+/// where a raw query's points are.
+fn raw_spacing(read: &[(Cadence, Vec<f64>)]) -> Option<f64> {
+    let mut all: Vec<f64> = read
+        .iter()
+        .filter(|(m, _)| m.measured)
+        .flat_map(|(_, t)| t.iter().copied())
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    let spacing: Vec<f64> = all.windows(2).map(|w| w[1] - w[0]).collect();
+    median(&spacing).filter(|s| *s > 0.0)
+}
+
+/// The rows at the start of a recording a read of `kind` has no point for
+/// (see the module docs).
+fn lead_rows(kind: &str) -> f64 {
+    match kind {
+        "counter" => 1.0,
+        "histogram" => 2.0,
+        _ => 0.0,
+    }
 }
 
 /// The error type the viewers' API reports for a query error, as
@@ -438,6 +566,10 @@ impl Kinds {
 
     fn kind(&self, name: &str) -> &'static str {
         let has = |names: &[String]| names.iter().any(|n| n == name);
+        let identifier = name
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c == ':' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()));
         if has(&self.counters) {
             "counter"
         } else if has(&self.gauges) {
@@ -446,8 +578,10 @@ impl Kinds {
             "histogram"
         } else if has(&self.gauge_histograms) {
             "gauge_histogram"
+        } else if identifier && !name.is_empty() {
+            "absent"
         } else {
-            "unknown"
+            "pattern"
         }
     }
 }
@@ -560,7 +694,7 @@ fn instants(
 }
 
 /// The figures of one selector from its instants read around
-/// `[start, end]`.
+/// `[start, end]`; `bounds` is the recording's time range.
 fn cadence(
     metric: String,
     selector: String,
@@ -568,6 +702,7 @@ fn cadence(
     read: Option<Vec<f64>>,
     start: f64,
     end: f64,
+    bounds: Option<(f64, f64)>,
 ) -> Cadence {
     let measured = read.is_some();
     let all = read.unwrap_or_default();
@@ -604,6 +739,29 @@ fn cadence(
             })
             .collect();
     }
+    // A late start or an early stop: no point between an edge of the view
+    // and the series' first (last) one, where the recording has rows.
+    let (mut missing_before, mut missing_after) = (None, None);
+    if let (Some(m), Some(&first), Some(&last), Some((rec_first, rec_last))) =
+        (median_interval, all.first(), all.last(), bounds)
+    {
+        let from = start.max(rec_first);
+        if first > start && first - rec_first > GAP_FACTOR * m + lead_rows(kind) * m {
+            missing_before = Some(Gap {
+                start: from.min(end),
+                end: first.min(end),
+                interval: first - rec_first,
+            });
+        }
+        let to = end.min(rec_last);
+        if last < end && rec_last - last > GAP_FACTOR * m {
+            missing_after = Some(Gap {
+                start: last.max(start),
+                end: to.max(start),
+                interval: rec_last - last,
+            });
+        }
+    }
     Cadence {
         metric,
         selector,
@@ -617,6 +775,8 @@ fn cadence(
         max_interval: lengths.iter().copied().reduce(f64::max),
         jitter,
         gaps,
+        missing_before,
+        missing_after,
     }
 }
 

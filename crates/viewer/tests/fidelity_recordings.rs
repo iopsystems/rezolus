@@ -61,7 +61,7 @@ fn tally(path: &str) -> Tally {
     let mut t = Tally::default();
     for (query, scope) in queries {
         let answer: Value =
-            serde_json::from_str(&viewer.fidelity(&query, start, end, step, 200, "grid", scope))
+            serde_json::from_str(&viewer.fidelity(&query, start, end, step, 200, "grid", scope, None, None))
                 .unwrap();
         let data = &answer["data"];
         let measured = data["metrics"]

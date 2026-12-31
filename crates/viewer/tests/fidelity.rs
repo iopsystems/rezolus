@@ -70,7 +70,7 @@ fn fid(r: &RezReader, q: &str, start: f64, end: f64, step: f64, points: Option<u
         t0() + start,
         t0() + end,
         step,
-        points,
+        dashboard::fidelity::display(points, t0() + start, t0() + end, None, None),
         &QueryOptions::default(),
     )
     .unwrap()
@@ -92,6 +92,8 @@ fn reasons(f: &Fidelity) -> Vec<&'static str> {
             Degraded::FewSamples { .. } => "few_samples",
             Degraded::Gaps { .. } => "gaps",
             Degraded::Jitter { .. } => "jitter",
+            Degraded::MissingBefore { .. } => "missing_before",
+            Degraded::MissingAfter { .. } => "missing_after",
         })
         .collect();
     if f.verdict == Verdict::Unknown {
@@ -281,7 +283,8 @@ fn a_slow_series_zoomed_in_is_not_faithful() {
         f.degraded[1],
         Degraded::FewSamples {
             selector: "zoom".into(),
-            samples: 0
+            kind: "gauge",
+            samples: 0,
         }
     );
     assert_eq!(reasons(&f), vec!["coarse", "few_samples"]);
@@ -377,8 +380,17 @@ fn two_samplers(dir: &Path) -> RezReader {
 
 /// The distinct timestamps of the points the engine returns.
 fn points_of(r: &RezReader, q: &str, step: f64) -> Vec<f64> {
+    points_with(r, q, step, &QueryOptions::default())
+}
+
+/// The same in raw mode.
+fn raw_points_of(r: &RezReader, q: &str, step: f64) -> Vec<f64> {
+    points_with(r, q, step, &QueryOptions::with_rate_mode(RateMode::Raw))
+}
+
+fn points_with(r: &RezReader, q: &str, step: f64, opts: &QueryOptions) -> Vec<f64> {
     let QueryResult::Matrix { result, .. } = r
-        .query_range_opts(q, t0(), t0() + 600.0, step, &QueryOptions::default())
+        .query_range_opts(q, t0(), t0() + 600.0, step, opts)
         .unwrap()
     else {
         panic!("a matrix");
@@ -420,18 +432,32 @@ fn two_samplers_are_evaluated_at_the_slow_ones_rows() {
     assert_eq!(f.evaluated_at, None);
     assert_eq!(reasons(&f), NONE);
 
-    // In raw mode nothing is moved, and the slow one is coarse.
+    // In raw mode nothing is moved: the engine puts a point at every
+    // sample of either, a second apart whatever the step, and each holds
+    // the slow one's last reading. So the slow one is coarse.
     let raw = QueryOptions::with_rate_mode(RateMode::Raw);
-    let f = fidelity(&r, "fast_g / slow_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
-    assert_eq!(f.evaluated_at, None);
-    assert_eq!(
-        f.degraded,
-        vec![Degraded::Coarse {
-            selector: "slow_g".into(),
-            median_interval: 60.0,
-            plotted_step: 1.0,
-        }]
-    );
+    for step in [1.0, 10.0] {
+        let points = raw_points_of(&r, "fast_g / slow_g", step);
+        assert_eq!(points.len(), 601, "{step}");
+        let f = fidelity(&r, "fast_g / slow_g", t0(), t0() + 600.0, step, None, &raw).unwrap();
+        assert_eq!(f.evaluated_at, None);
+        assert!(close(f.plotted_step, 1.0), "{f:?}");
+        assert_eq!(
+            f.degraded,
+            vec![Degraded::Coarse {
+                selector: "slow_g".into(),
+                median_interval: 60.0,
+                plotted_step: 1.0,
+            }]
+        );
+    }
+    // The slow one alone in raw mode is drawn once per sample: a point is
+    // one reading, not coarse.
+    assert_eq!(raw_points_of(&r, "slow_g", 1.0).len(), 11);
+    let f = fidelity(&r, "slow_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
+    assert!(close(f.plotted_step, 60.0), "{f:?}");
+    assert!(close(f.samples_per_point.unwrap(), 1.0));
+    assert_eq!(reasons(&f), NONE);
 
     // A query of one sampler stays on the grid, and the slow one alone is
     // coarse.
@@ -626,7 +652,7 @@ fn a_name_regex_is_unknown() {
     let r = at(dir.path(), "o", &every(SEC, 600));
     let f = fid(&r, r#"{__name__=~"o|o_total"}"#, 0.0, 600.0, 1.0, None);
     assert_eq!(f.metrics.len(), 1, "{f:?}");
-    assert_eq!(f.metrics[0].kind, "unknown");
+    assert_eq!(f.metrics[0].kind, "pattern");
     assert!(!f.metrics[0].measured);
     assert_eq!(reasons(&f), vec!["unknown"]);
     // A gauge histogram alone, which has no raw form: unknown too.
@@ -734,4 +760,149 @@ fn a_filtered_grid_query_stays_on_the_grid() {
     let f = fid(&r, q, 0.0, 600.0, 1.0, None);
     assert_eq!(f.evaluated_at, None, "{f:?}");
     assert!(close(f.plotted_step, 1.0));
+}
+
+/// Three 1 s gauges over ten minutes: `whole_g` throughout, `late_g` from
+/// `late` seconds on, `early_g` until `early` seconds; and counters and
+/// histograms beside the late and early ones.
+fn partial(dir: &Path, late: u64, early: u64) -> RezReader {
+    let rows = (0..=600u64)
+        .map(|s| {
+            let ts = ANCHOR + s * SEC;
+            let mut g = vec![gauge("whole_g", "whole", 1, None)];
+            let mut c = vec![];
+            if s >= late {
+                g.push(gauge("late_g", "late", 1, None));
+                c.push(counter("late_c", "late", s * 10, None));
+            }
+            if s <= early {
+                g.push(gauge("early_g", "early", 1, None));
+                c.push(counter("early_c", "early", s * 10, None));
+            }
+            (snap(ts, c, g), ts)
+        })
+        .collect();
+    open(dir, &format!("partial{late}_{early}"), vec![Source::rezolus(rows)])
+}
+
+#[test]
+fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = partial(dir.path(), 182, 30);
+    // Throughout: faithful.
+    assert_eq!(reasons(&fid(&r, "whole_g", 0.0, 600.0, 1.0, None)), NONE);
+    // From 182 s of the recording: nothing before it.
+    for q in ["late_g", "irate(late_c[1m])"] {
+        let f = fid(&r, q, 0.0, 323.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["missing_before"], "{q} {f:?}");
+        let g = f.metrics[0].missing_before.unwrap();
+        assert!(g.start == t0() && g.end >= t0() + 182.0, "{g:?}");
+        assert!(f.metrics[0].gaps.is_empty());
+    }
+    let f = fid(&r, "late_g", 0.0, 323.0, 1.0, None);
+    assert_eq!(
+        f.degraded,
+        vec![Degraded::MissingBefore {
+            selector: "late_g".into(),
+            first: t0() + 182.0,
+        }]
+    );
+    // Until 30 s: nothing after it.
+    for q in ["early_g", "irate(early_c[1m])"] {
+        let f = fid(&r, q, 0.0, 600.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["missing_after"], "{q} {f:?}");
+    }
+    let f = fid(&r, "early_g", 0.0, 600.0, 1.0, None);
+    assert_eq!(
+        f.degraded,
+        vec![Degraded::MissingAfter {
+            selector: "early_g".into(),
+            last: t0() + 30.0,
+        }]
+    );
+    // A view of the part each has: faithful.
+    assert_eq!(reasons(&fid(&r, "late_g", 200.0, 600.0, 1.0, None)), NONE);
+    assert_eq!(reasons(&fid(&r, "early_g", 0.0, 30.0, 1.0, None)), NONE);
+    // A start or a stop within the gap rule is not one: a counter's first
+    // point is at its second row, and a series one second late is on time.
+    let r = partial(dir.path(), 1, 599);
+    for q in ["late_g", "early_g", "irate(late_c[1m])", "irate(early_c[1m])"] {
+        let f = fid(&r, q, 0.0, 600.0, 1.0, None);
+        assert_eq!(reasons(&f), NONE, "{q} {f:?}");
+        assert_eq!(f.metrics[0].missing_before, None, "{q}");
+        assert_eq!(f.metrics[0].missing_after, None, "{q}");
+    }
+    // A late start a chart of 10 s buckets cannot show (5 s): listed, not
+    // degraded.
+    let r = partial(dir.path(), 5, 600);
+    let f = fid(&r, "late_g", 0.0, 600.0, 10.0, None);
+    assert!(f.metrics[0].missing_before.is_some(), "{f:?}");
+    assert_eq!(reasons(&f), NONE);
+    let f = fid(&r, "late_g", 0.0, 600.0, 1.0, None);
+    assert_eq!(reasons(&f), vec!["missing_before"]);
+}
+
+#[test]
+fn a_late_histogram_counts_its_first_two_rows() {
+    // A histogram's read has no point for its first two rows: from the
+    // recording's start, it is on time.
+    let dir = tempfile::tempdir().unwrap();
+    let r = hist(dir.path(), "hon", &every(SEC, 600));
+    let f = fid(&r, "histogram_quantile(0.5, hon)", 0.0, 600.0, 1.0, None);
+    assert_eq!(f.metrics[0].missing_before, None, "{f:?}");
+    assert_eq!(reasons(&f), NONE);
+}
+
+#[test]
+fn an_absent_name_beside_a_measured_one_does_not_decide() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "here", &every(SEC, 600));
+    // `here or gone` is drawn from `here` alone.
+    let f = fid(&r, "here or gone", 0.0, 600.0, 1.0, None);
+    assert_eq!(f.verdict, Verdict::Faithful, "{f:?}");
+    assert_eq!(f.absent, vec!["gone".to_string()]);
+    assert!(f.unknown.is_empty());
+    let gone = f.metrics.iter().find(|m| m.selector == "gone").unwrap();
+    assert_eq!((gone.kind, gone.measured), ("absent", false));
+    // The measured one degraded (one sample in view): degraded.
+    let f = fid(&r, "here or gone", 0.0, 0.5, 0.1, None);
+    assert_eq!(reasons(&f), vec!["few_samples"], "{f:?}");
+    assert_eq!(f.absent, vec!["gone".to_string()]);
+    // Alone, nothing is measured: unknown.
+    let f = fid(&r, "gone", 0.0, 600.0, 1.0, None);
+    assert_eq!(reasons(&f), vec!["unknown"]);
+    assert_eq!(f.unknown, vec!["gone".to_string()]);
+    assert!(f.absent.is_empty());
+    // A pattern beside a measured name is still unknown: it may match
+    // what is drawn.
+    let f = fid(&r, r#"here or {__name__=~"he.*"}"#, 0.0, 600.0, 1.0, None);
+    assert_eq!(reasons(&f), vec!["unknown"], "{f:?}");
+}
+
+#[test]
+fn a_zoomed_display_keeps_the_bucket_width_of_the_drawn_data() {
+    use dashboard::fidelity::{Display, display};
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "z", &every(SEC, 600));
+    let opts = QueryOptions::default();
+    // Drawn over 600 s in 60 buckets: 10 s each.
+    let whole = fidelity(&r, "z", t0(), t0() + 600.0, 1.0, display(Some(60), t0(), t0() + 600.0, None, None), &opts).unwrap();
+    assert!(close(whole.plotted_step, 10.0), "{whole:?}");
+    assert_eq!(whole.statistic, Statistic::Median);
+    // Zoomed to 60 s of it: the buckets drawn are still 10 s, not 1 s.
+    let d = display(Some(60), t0() + 100.0, t0() + 160.0, Some(t0()), Some(t0() + 600.0));
+    assert_eq!(
+        d,
+        Some(Display {
+            points: 60,
+            start: t0(),
+            end: t0() + 600.0
+        })
+    );
+    let zoomed = fidelity(&r, "z", t0() + 100.0, t0() + 160.0, 1.0, d, &opts).unwrap();
+    assert!(close(zoomed.plotted_step, 10.0), "{zoomed:?}");
+    assert_eq!(zoomed.metrics[0].samples, 61);
+    // Without the drawn range, the view's own: a point per evaluation.
+    let own = fidelity(&r, "z", t0() + 100.0, t0() + 160.0, 1.0, display(Some(60), t0() + 100.0, t0() + 160.0, None, None), &opts).unwrap();
+    assert!(close(own.plotted_step, 1.0), "{own:?}");
 }

@@ -855,8 +855,10 @@ impl Viewer {
 
     /// The sampling fidelity of a chart's query (`dashboard::fidelity`), as
     /// `/api/v1/fidelity` answers it: `{"status":"success","data":...}` or
-    /// an error. `points` is the display budget, 0 for a plain range query;
-    /// `rate_mode` and `scope` as for [`Self::query_range`].
+    /// an error. `start` and `end` are the part of the chart in view;
+    /// `points` is the display budget, 0 for a plain range query, and
+    /// `drawn_start`/`drawn_end` the range the chart's data was fetched over
+    /// when it differs; `rate_mode` and `scope` as for [`Self::query_range`].
     #[allow(clippy::too_many_arguments)]
     pub fn fidelity(
         &self,
@@ -867,6 +869,8 @@ impl Viewer {
         points: usize,
         rate_mode: &str,
         scope: Option<String>,
+        drawn_start: Option<f64>,
+        drawn_end: Option<f64>,
     ) -> String {
         let qopts = match dashboard::display_wire::query_options(Some(rate_mode), scope.as_deref())
         {
@@ -880,14 +884,20 @@ impl Viewer {
                 .to_string();
             }
         };
-        let points = (points > 0).then_some(points);
+        let display = dashboard::fidelity::display(
+            (points > 0).then_some(points),
+            start,
+            end,
+            drawn_start,
+            drawn_end,
+        );
         match dashboard::fidelity::fidelity(
             self.reader.as_ref(),
             query,
             start,
             end,
             step,
-            points,
+            display,
             &qopts,
         ) {
             Ok(f) => serde_json::json!({"status": "success", "data": f}).to_string(),
@@ -1516,9 +1526,22 @@ impl WasmCaptureRegistry {
         points: usize,
         rate_mode: &str,
         scope: Option<String>,
+        drawn_start: Option<f64>,
+        drawn_end: Option<f64>,
     ) -> Result<String, JsValue> {
-        self.require_slot(capture)
-            .map(|v| v.fidelity(query, start, end, step, points, rate_mode, scope))
+        self.require_slot(capture).map(|v| {
+            v.fidelity(
+                query,
+                start,
+                end,
+                step,
+                points,
+                rate_mode,
+                scope,
+                drawn_start,
+                drawn_end,
+            )
+        })
     }
 
     pub fn query(&self, capture: &str, query: &str, time: f64) -> Result<String, JsValue> {
