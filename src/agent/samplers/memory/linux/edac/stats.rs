@@ -80,7 +80,7 @@ pub static MAPS: [(&str, &CounterGroup); 2] = [
 ];
 
 /// The kernel's `enum hw_event_mc_err_type` (include/linux/edac.h): each
-/// enumerator, its value since Linux 4.x, and the counter slot an event of
+/// enumerator, its value since Linux v4.10, and the counter slot an event of
 /// that type adds to (`None`: not counted). mod.bpf.c's `error_counter()`
 /// holds the same table; the tests below compare the two. Only the tests read
 /// it: it is the reference the BPF program is checked against.
@@ -214,6 +214,100 @@ mod edac_tests {
                 .name()
                 .to_string();
             assert_eq!(name, format!("memory_errors_{map}"), "MAPS[{slot}]");
+        }
+    }
+
+    /// The text of `#define <name>(...)` in mod.bpf.c, continuation lines
+    /// joined and whitespace collapsed to single spaces.
+    fn macro_body(name: &str) -> String {
+        let prefix = format!("#define {name}(");
+        let mut lines = BPF.lines().skip_while(|l| !l.starts_with(&prefix));
+        let mut text = String::new();
+        for line in lines.by_ref() {
+            let (body, more) = match line.trim_end().strip_suffix('\\') {
+                Some(body) => (body, true),
+                None => (line, false),
+            };
+            text.push_str(body);
+            text.push(' ');
+            if !more {
+                break;
+            }
+        }
+        assert!(!text.is_empty(), "mod.bpf.c defines {name}");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The type test reads the kernel's enum through CO-RE when its BTF has
+    /// it, and falls back to the numbering in `ERROR_TYPES` only when it
+    /// does not. Any edit to the macro, such as dropping the CO-RE branch,
+    /// fails here: review it against the kernel before updating the text.
+    #[test]
+    fn bpf_type_test_uses_core_relocation_first() {
+        assert_eq!(
+            macro_body("TYPE_IS"),
+            "#define TYPE_IS(type, name, fallback) \
+             (bpf_core_type_exists(enum hw_event_mc_err_type___rezolus) \
+             ? (bpf_core_enum_value_exists(enum hw_event_mc_err_type___rezolus, \
+             HW_EVENT_ERR_##name##___rezolus) && \
+             (type) == bpf_core_enum_value(enum hw_event_mc_err_type___rezolus, \
+             HW_EVENT_ERR_##name##___rezolus)) \
+             : (type) == (fallback))"
+        );
+        assert_eq!(
+            macro_body("MAP_TYPE"),
+            "#define MAP_TYPE(type, name, fallback, counter) \
+             if (TYPE_IS(type, name, fallback)) return counter"
+        );
+    }
+
+    /// The names of the parameters in a C parameter list.
+    fn param_names(list: &str) -> Vec<String> {
+        list.split(',')
+            .map(|p| {
+                p.trim()
+                    .rsplit(|c: char| c.is_whitespace() || c == '*')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Both programs take the tracepoint's arguments in the kernel's order
+    /// (`err_type, error_msg, label, error_count, mc_index`) and pass type,
+    /// count and controller to the handler in the handler's order, so a
+    /// swapped argument fails here.
+    #[test]
+    fn programs_pass_the_tracepoint_arguments_in_order() {
+        let flat = BPF.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        let handler = "static int __always_inline handle_mc_event(";
+        let at = flat
+            .find(handler)
+            .expect("mod.bpf.c defines handle_mc_event")
+            + handler.len();
+        let list = &flat[at..at + flat[at..].find(')').unwrap()];
+        assert_eq!(param_names(list), ["type", "error_count", "mc_index"]);
+
+        for prog in ["mc_event_btf", "mc_event_raw"] {
+            let head = format!("int BPF_PROG({prog}, ");
+            let at = flat
+                .find(&head)
+                .unwrap_or_else(|| panic!("mod.bpf.c defines {prog}"))
+                + head.len();
+            let list = &flat[at..at + flat[at..].find(')').unwrap()];
+            let params = param_names(list);
+            assert_eq!(
+                params,
+                ["err_type", "error_msg", "label", "error_count", "mc_index"],
+                "{prog}'s arguments"
+            );
+            let body = &flat[at..at + flat[at..].find('}').unwrap()];
+            assert!(
+                body.contains("{ return handle_mc_event(err_type, error_count, mc_index); "),
+                "{prog} passes type, count and controller in order: {body}"
+            );
         }
     }
 

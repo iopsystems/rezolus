@@ -19,17 +19,30 @@
 //! driver reports them through other tracepoints (`ras:arm_event`,
 //! `ras:non_standard_event`, `mce:mce_record`), which this sampler does not
 //! read. With `ghes_edac` bound, firmware-reported errors do arrive here.
+//! On x86, the kernel's Corrected Errors Collector (`CONFIG_RAS_CEC`, unless
+//! booted with `ras=cec_disable`) takes corrected DRAM errors off the
+//! machine-check chain before the EDAC drivers see them and passes on only
+//! the one that takes a page to its threshold, so most corrected errors
+//! never fire `mc_event` (docs/metrics.md says which).
 //!
 //! Controllers: an EDAC driver is often a module udev loads after the agent
 //! starts, so with no controller at init the sampler waits (unsupported
 //! meanwhile, see `deferred::until_ready`) and starts when one registers.
 //! Once running, it rescans `/sys/devices/system/edac/mc` at most once per
-//! `interval` (default 60s), off the sample cycle on the BPF thread, and at
-//! once when a controller it has not labelled reports an error, so a
-//! controller registered later gets its series too. The program counts every
+//! `interval` (default 60s), and at once when a controller it has not
+//! labelled reports an error, so a controller registered later gets its
+//! series too. The rescan runs in the map sweep on the BPF thread, which
+//! `AsyncBpf::refresh` waits for, so it delays that refresh. That is
+//! accepted rather than moved to a thread of its own (as `cpuset::sweep`
+//! is): it is one `read_dir` and one small `mc_name` read per controller,
+//! a few files on a server, against `cpuset`'s walk of the whole cgroup
+//! tree. Its cost has not been measured. The program counts every
 //! controller from the start; a slot is published once labelled, and a
 //! controller with errors that sysfs no longer lists is still published,
-//! without `controller_name`. A slot's labels never change once set.
+//! without `controller_name`. A slot's labels never change once set: a
+//! driver unbound after the start leaves its controllers' series flat and
+//! the sampler active, and a different controller registered later under
+//! the same `mcN` keeps the first one's `controller_name`.
 //!
 //! Not recorded: the DIMM. The event carries the DIMM's label as a string and
 //! its position as up to three layer indices whose meaning is per driver; a
@@ -121,7 +134,7 @@ fn start(config: Arc<Config>) -> SamplerResult {
     .required_programs(&[(keep, LABEL)]);
 
     for (map, _) in &MAPS {
-        builder = builder.map_sweep(*map, sweep);
+        builder = builder.map_sweep(map, sweep);
     }
 
     Ok(Some(Box::new(builder.build()?)))

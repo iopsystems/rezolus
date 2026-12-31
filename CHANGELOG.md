@@ -40,7 +40,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   default; its program runs only when an error is reported. A host with no
   EDAC driver bound (most VMs) reports the sampler unsupported and publishes
   no series, and starts it if a controller registers later. Errors that
-  firmware handles without an EDAC driver are not counted. (#1569)
+  firmware handles without an EDAC driver are not counted, nor, on x86
+  kernels running the Corrected Errors Collector (`CONFIG_RAS_CEC`), the
+  corrected errors it holds back from EDAC: boot with `ras=cec_disable` to
+  count them. Not yet checked against a real memory error. (#1569)
 
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
