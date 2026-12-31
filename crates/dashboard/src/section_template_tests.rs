@@ -1380,7 +1380,7 @@ fn the_isolation_plots_need_an_isolated_cpu() {
 }
 
 /// Whether `query` scales by a nanosecond-to-second factor: divides by 1e9
-/// (`/ 1000000000`, `/ 1e9`, `/ (1e9)`) or multiplies by 1e-9.
+/// (`/ 1000000000`, `/ 1e9`, `/ (1e9)`) or has `* 1e-9` after a value.
 fn scales_by_a_billionth(query: &str) -> bool {
     let chars: Vec<char> = query.chars().collect();
     (0..chars.len()).any(|i| {
@@ -1452,9 +1452,10 @@ fn scales_by_a_billionth_spots_each_spelling() {
 /// `Unit::Time` is nanoseconds (metriken-charts' `time` unit system has base
 /// `ns`), and every Rezolus time metric is recorded in nanoseconds, so a time
 /// plot that divides by 1e9 shows seconds as nanoseconds: 16 s reads 16 ns.
-/// Checked on what the generators and the section template render, and on
-/// the service templates' KPIs, whose `_seconds` histograms the chart
-/// rescales from their stored unit instead.
+/// Checked on what the generators and the section template render, on the
+/// section template itself (some of its plots need a label that no named
+/// catalog has), and on the service templates' KPIs, whose `_seconds`
+/// histograms the chart rescales from their stored unit instead.
 #[test]
 fn no_time_plot_converts_nanoseconds_to_seconds() {
     let t = template();
@@ -1474,6 +1475,16 @@ fn no_time_plot_converts_nanoseconds_to_seconds() {
     assert!(
         queries.iter().any(|q| q == "scheduler_runqueue_latency"),
         "the walk found no time plot"
+    );
+    time_queries(
+        &serde_json::from_str(&crate::rezolus_template::json()).unwrap(),
+        &mut queries,
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("tcp_connect_latency{outcome=")),
+        "the walk missed the section template's own plots"
     );
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
     for entry in std::fs::read_dir(&dir).unwrap() {
