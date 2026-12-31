@@ -34,7 +34,7 @@ fn stepped(t: u64) -> i64 {
 /// between the two clock reads, here the largest the committed recordings
 /// show.
 fn steady(t: u64) -> i64 {
-    if t % 2 == 0 {
+    if t.is_multiple_of(2) {
         840
     } else {
         -23_500
