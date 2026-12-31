@@ -697,9 +697,9 @@ fn two_samplers_with_peaks(dir: &Path) -> RezReader {
         .map(|o| {
             let ts = ANCHOR + o;
             let s = o / SEC;
-            let v = if s % 7 == 0 { 100 } else { 1 };
+            let v = if s.is_multiple_of(7) { 100 } else { 1 };
             let mut g = vec![gauge("fast_g", "fast", v, None)];
-            if s % 60 == 0 {
+            if s.is_multiple_of(60) {
                 g.push(gauge("slow_g", "slow", 2, None));
             }
             (snap(ts, vec![], g), ts)
