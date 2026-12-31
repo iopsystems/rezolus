@@ -782,7 +782,11 @@ fn partial(dir: &Path, late: u64, early: u64) -> RezReader {
             (snap(ts, c, g), ts)
         })
         .collect();
-    open(dir, &format!("partial{late}_{early}"), vec![Source::rezolus(rows)])
+    open(
+        dir,
+        &format!("partial{late}_{early}"),
+        vec![Source::rezolus(rows)],
+    )
 }
 
 #[test]
@@ -826,7 +830,12 @@ fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
     // A start or a stop within the gap rule is not one: a counter's first
     // point is at its second row, and a series one second late is on time.
     let r = partial(dir.path(), 1, 599);
-    for q in ["late_g", "early_g", "irate(late_c[1m])", "irate(early_c[1m])"] {
+    for q in [
+        "late_g",
+        "early_g",
+        "irate(late_c[1m])",
+        "irate(early_c[1m])",
+    ] {
         let f = fid(&r, q, 0.0, 600.0, 1.0, None);
         assert_eq!(reasons(&f), NONE, "{q} {f:?}");
         assert_eq!(f.metrics[0].missing_before, None, "{q}");
@@ -886,11 +895,26 @@ fn a_zoomed_display_keeps_the_bucket_width_of_the_drawn_data() {
     let r = at(dir.path(), "z", &every(SEC, 600));
     let opts = QueryOptions::default();
     // Drawn over 600 s in 60 buckets: 10 s each.
-    let whole = fidelity(&r, "z", t0(), t0() + 600.0, 1.0, display(Some(60), t0(), t0() + 600.0, None, None), &opts).unwrap();
+    let whole = fidelity(
+        &r,
+        "z",
+        t0(),
+        t0() + 600.0,
+        1.0,
+        display(Some(60), t0(), t0() + 600.0, None, None),
+        &opts,
+    )
+    .unwrap();
     assert!(close(whole.plotted_step, 10.0), "{whole:?}");
     assert_eq!(whole.statistic, Statistic::Median);
     // Zoomed to 60 s of it: the buckets drawn are still 10 s, not 1 s.
-    let d = display(Some(60), t0() + 100.0, t0() + 160.0, Some(t0()), Some(t0() + 600.0));
+    let d = display(
+        Some(60),
+        t0() + 100.0,
+        t0() + 160.0,
+        Some(t0()),
+        Some(t0() + 600.0),
+    );
     assert_eq!(
         d,
         Some(Display {
@@ -903,7 +927,16 @@ fn a_zoomed_display_keeps_the_bucket_width_of_the_drawn_data() {
     assert!(close(zoomed.plotted_step, 10.0), "{zoomed:?}");
     assert_eq!(zoomed.metrics[0].samples, 61);
     // Without the drawn range, the view's own: a point per evaluation.
-    let own = fidelity(&r, "z", t0() + 100.0, t0() + 160.0, 1.0, display(Some(60), t0() + 100.0, t0() + 160.0, None, None), &opts).unwrap();
+    let own = fidelity(
+        &r,
+        "z",
+        t0() + 100.0,
+        t0() + 160.0,
+        1.0,
+        display(Some(60), t0() + 100.0, t0() + 160.0, None, None),
+        &opts,
+    )
+    .unwrap();
     assert!(close(own.plotted_step, 1.0), "{own:?}");
 }
 
@@ -940,10 +973,17 @@ impl MetricsSource for Counting<'_> {
         self.0
             .query_range_display_opts(expr, start_s, end_s, step_s, display, opts)
     }
-    fn query(&self, expr: &str, time: Option<f64>) -> Result<QueryResult, metriken_query::QueryError> {
+    fn query(
+        &self,
+        expr: &str,
+        time: Option<f64>,
+    ) -> Result<QueryResult, metriken_query::QueryError> {
         self.0.query(expr, time)
     }
-    fn columns(&self, query: &str) -> Result<std::collections::HashSet<String>, metriken_query::QueryError> {
+    fn columns(
+        &self,
+        query: &str,
+    ) -> Result<std::collections::HashSet<String>, metriken_query::QueryError> {
         self.0.columns(query)
     }
     fn time_range(&self) -> Option<(f64, f64)> {

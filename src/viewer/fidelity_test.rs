@@ -52,12 +52,7 @@ fn both(path: &Path, params: FidelityParams) -> (serde_json::Value, serde_json::
     (server, serde_json::from_str(&wasm).unwrap())
 }
 
-fn params(
-    query: &str,
-    end_s: u64,
-    points: Option<usize>,
-    scope: Option<String>,
-) -> FidelityParams {
+fn params(query: &str, end_s: u64, points: Option<usize>, scope: Option<String>) -> FidelityParams {
     let t0 = ANCHOR as f64 / 1e9;
     FidelityParams {
         query: query.to_string(),

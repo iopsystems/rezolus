@@ -360,7 +360,10 @@ pub fn fidelity(
             let kind = kinds.kind(&name);
             let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
             let instants = read.clone().unwrap_or_default();
-            (cadence(name, selector, kind, read, start, end, bounds), instants)
+            (
+                cadence(name, selector, kind, read, start, end, bounds),
+                instants,
+            )
         })
         .collect();
     // Coarsest first; unmeasured last; ties keep `selectors_of`'s order.
@@ -382,8 +385,7 @@ pub fn fidelity(
         }
     };
     let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
-    let bucket =
-        display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
+    let bucket = display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
     let heatmap = query.trim_start().starts_with("histogram_heatmap");
     let (plotted_step, statistic) = match bucket {
         Some(width) if width > spacing => (
@@ -437,7 +439,10 @@ pub fn fidelity(
                 first: g.end,
             });
         }
-        if let Some(g) = m.missing_after.filter(|g| g.interval > GAP_FACTOR * median.max(plotted_step)) {
+        if let Some(g) = m
+            .missing_after
+            .filter(|g| g.interval > GAP_FACTOR * median.max(plotted_step))
+        {
             degraded.push(Degraded::MissingAfter {
                 selector: m.selector.clone(),
                 last: g.start,
@@ -566,10 +571,9 @@ impl Kinds {
 
     fn kind(&self, name: &str) -> &'static str {
         let has = |names: &[String]| names.iter().any(|n| n == name);
-        let identifier = name
-            .chars()
-            .enumerate()
-            .all(|(i, c)| c == '_' || c == ':' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()));
+        let identifier = name.chars().enumerate().all(|(i, c)| {
+            c == '_' || c == ':' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+        });
         if has(&self.counters) {
             "counter"
         } else if has(&self.gauges) {
