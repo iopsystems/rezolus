@@ -3705,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "rezolus"
-version = "6.0.0-alpha.246"
+version = "6.0.0-alpha.248"
 dependencies = [
  "allan",
  "anyhow",

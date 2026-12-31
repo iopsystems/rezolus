@@ -72,6 +72,10 @@
                   "lower": "filesystem"
                 },
                 {
+                  "name": "Metadata",
+                  "lower": "metadata"
+                },
+                {
                   "name": "Sync",
                   "lower": "sync"
                 },

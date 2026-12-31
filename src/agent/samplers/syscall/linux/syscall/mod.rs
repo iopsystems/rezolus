@@ -60,6 +60,7 @@ static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[&[
     &CGROUP_SYSCALL_TRANSFER,
     &CGROUP_SYSCALL_EXEC,
     &CGROUP_SYSCALL_CLONE,
+    &CGROUP_SYSCALL_METADATA,
 ]];
 
 fn handle_cgroup_info(data: &[u8]) -> i32 {
@@ -156,6 +157,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &mut maps.transfer_latency,
                 &mut maps.exec_latency,
                 &mut maps.clone_latency,
+                &mut maps.metadata_latency,
             ]);
         }
         if !counts {
@@ -185,6 +187,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
                 &mut maps.cgroup_syscall_transfer,
                 &mut maps.cgroup_syscall_exec,
                 &mut maps.cgroup_syscall_clone,
+                &mut maps.cgroup_syscall_metadata,
             ]);
         }
         for map in skip {
@@ -253,6 +256,7 @@ impl SkelExt for ModSkel<'_> {
             "cgroup_syscall_transfer" => &self.maps.cgroup_syscall_transfer,
             "cgroup_syscall_exec" => &self.maps.cgroup_syscall_exec,
             "cgroup_syscall_clone" => &self.maps.cgroup_syscall_clone,
+            "cgroup_syscall_metadata" => &self.maps.cgroup_syscall_metadata,
             "counters" => &self.maps.counters,
             "syscall_lut" => &self.maps.syscall_lut,
             "other_latency" => &self.maps.other_latency,
@@ -275,6 +279,7 @@ impl SkelExt for ModSkel<'_> {
             "transfer_latency" => &self.maps.transfer_latency,
             "exec_latency" => &self.maps.exec_latency,
             "clone_latency" => &self.maps.clone_latency,
+            "metadata_latency" => &self.maps.metadata_latency,
             _ => unimplemented!(),
         }
     }
