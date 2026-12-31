@@ -691,9 +691,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   6.14 and `pfifo_fast`, the default qdisc, from 6.17. It now also counts
   `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`, and
   `QDISC_BURST_DROP` (6.19 and later), so on those kernels `network_drop`
-  rises where queues overflow. A qdisc's congestion drops (`QDISC_CONGESTED`,
-  `CAKE_FLOOD`, `DUALPI2_STEP_DROP`) and `fq`'s `FQ_HORIZON_LIMIT` are still
-  not counted; from 7.1 the kernel reports most congestion drops as
+  rises where queues overflow. Drops a qdisc reports as congestion
+  (`QDISC_CONGESTED`, `CAKE_FLOOD`, `DUALPI2_STEP_DROP`) and `fq`'s
+  `FQ_HORIZON_LIMIT` are still not counted; from 7.1 the kernel reports most congestion drops as
   `QDISC_DROP`, which is counted. `docs/metrics.md` lists what is counted on
   each kernel. The agent now reads each reason's value from the kernel's BTF
   into a table at start, and the BPF program runs at most as many
