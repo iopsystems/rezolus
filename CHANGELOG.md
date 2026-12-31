@@ -33,8 +33,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 ### Added
 
 - The `gpu_nvidia` sampler records the video engines, which are separate
-  from the SMs and so do not show in `gpu_utilization` (#1194):
-  `gpu_encoder_utilization`,
+  hardware from the SMs (#1194): `gpu_encoder_utilization`,
   `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
   (percent of NVML's sampling period), that period as
   `gpu_video_utilization_sampling_period{engine}`, and `gpu_encoder_sessions`,
@@ -48,6 +47,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   cannot be opened on a refresh has these metrics absent for that sample.
   Each refresh makes five more NVML calls per GPU (three without an
   encoder). The viewer's GPU section has a Video Engines group.
+- `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
+  section when a recording's row timestamps and its host's wall clock disagree
+  by 100 ms or more, for example because the clock was stepped after the agent
+  started. It gives the offset and says how to correct for it before comparing
+  the recording with another host's by time. It works on existing recordings,
+  except those upgraded from parquet or a v2 `.rez`, which hold no offsets.
+  (#1058)
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of

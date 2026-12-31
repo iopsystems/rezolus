@@ -298,7 +298,9 @@ What these do not cover:
   system clock's reading beside its timestamp, and `rezolus recording
   metadata` prints the latest difference between them on its `clock` line
   (`latest offset`), where such a step shows. A recording still being
-  written shows no offset until its first segment is sealed.
+  written shows no offset there until its first segment is sealed.
+  `rezolus mcp describe-recording` reads the unsealed rows' offsets too, and
+  prints a Clock section when any reaches 100 ms.
 - The kernel knows only what the time daemon tells it. `maxerror` is what the
   daemon last wrote plus 500 µs for each second since, so it is no better than
   the daemon's estimate. systemd-timesyncd writes 0 to both fields at each
