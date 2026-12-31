@@ -278,6 +278,34 @@ pub fn resolve_order(configured: &[String]) -> Vec<(&'static str, PmuKind, usize
     order
 }
 
+/// The claim order the agent plans over: [`resolve_order`], less every PMU
+/// sampler the config does not enable.
+///
+/// A disabled sampler opens no events, so it has no grant and does not count
+/// towards the demand. Enabled is
+/// [`Config::enabled`](crate::agent::config::Config::enabled), which every PMU
+/// sampler's `init` checks first.
+pub fn enabled_order(config: &crate::agent::config::Config) -> Vec<(&'static str, PmuKind, usize)> {
+    resolve_order(config.general().pmu_priority())
+        .into_iter()
+        .filter(|(name, _, _)| config.enabled(name))
+        .collect()
+}
+
+/// The agent's PMU decision for a config: the [`plan`] over
+/// [`enabled_order`], and that order's [`core_demand`].
+///
+/// The plan and the demand cover the same samplers.
+pub fn budget(
+    config: &crate::agent::config::Config,
+    available: usize,
+    reserved: usize,
+    cpus: &CpuSplit,
+) -> (Vec<Grant>, usize) {
+    let order = enabled_order(config);
+    (plan(&order, available, reserved, cpus), core_demand(&order))
+}
+
 /// Parse a CPU list like `"0-3,8,12-15"` into sorted, de-duplicated ids.
 ///
 /// Returns `None` for anything unparseable rather than a partial set: a mask
@@ -648,6 +676,82 @@ mod tests {
         // the sysfs file, so assert the property that holds either way: no
         // reserved CPU is beyond the machine.
         assert!(split.reserved.iter().all(|c| *c < split.total().max(1)));
+    }
+
+    fn config(toml: &str) -> crate::agent::config::Config {
+        toml::from_str(toml).expect("valid config")
+    }
+
+    /// With every other PMU sampler disabled, `cpu_branch` has the whole budget
+    /// to itself: three free counters cover its pair.
+    #[test]
+    fn only_enabled_samplers_take_counters() {
+        let config = config(
+            r#"
+            [defaults]
+            enabled = false
+
+            [samplers.cpu_branch]
+            enabled = true
+            "#,
+        );
+        let (decided, demand) = budget(&config, 3, 0, &CpuSplit::all(8));
+        let names: Vec<&str> = decided.iter().map(|g| g.sampler).collect();
+        assert_eq!(names, vec!["cpu_branch"]);
+        assert_eq!(demand, 2);
+
+        let branch = decided.iter().find(|g| g.sampler == "cpu_branch").unwrap();
+        assert!(branch.granted, "three free counters cover a pair");
+        assert_eq!(branch.free_at_decision, 3);
+        assert_eq!(branch.partial, None);
+    }
+
+    /// With no PMU sampler enabled there is nothing to plan: no grant, so no
+    /// sampler is skipped as starved before its `init` can report it disabled,
+    /// and no demand to compare against the budget.
+    #[test]
+    fn disabled_samplers_are_neither_planned_nor_starved() {
+        let config = config(
+            r#"
+            [defaults]
+            enabled = false
+
+            [samplers.cpu_usage]
+            enabled = true
+            "#,
+        );
+        let (decided, demand) = budget(&config, 3, 0, &CpuSplit::all(8));
+        assert!(
+            decided.iter().all(|g| g.granted),
+            "a disabled sampler must not be refused for counters: {decided:?}"
+        );
+        assert!(decided.is_empty(), "no PMU sampler is enabled: {decided:?}");
+        assert_eq!(demand, 0);
+    }
+
+    /// The configured order applies among the enabled samplers.
+    #[test]
+    fn enabled_order_keeps_the_configured_rank() {
+        let config = config(
+            r#"
+            [general]
+            pmu_priority = ["cpu_dtlb", "cpu_branch"]
+
+            [samplers.cpu_perf]
+            enabled = false
+            "#,
+        );
+        let names: Vec<&str> = enabled_order(&config).iter().map(|(n, _, _)| *n).collect();
+        assert_eq!(
+            names,
+            vec![
+                "cpu_dtlb",
+                "cpu_branch",
+                "cpu_l3",
+                "cpu_frequency",
+                "cpu_power"
+            ]
+        );
     }
 
     /// Every name in the priority table is a real sampler.
