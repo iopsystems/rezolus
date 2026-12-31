@@ -9,12 +9,13 @@ This guide walks you through all the available metrics, organized by category.
 
 The `cgroup_*` series of the BPF samplers come from a path in each sampler's
 hook that reads the task's cgroup, checks whether the cgroup is new, and adds
-to a per-cgroup counter. That path runs on every event the hook sees, so it
-is a share of the sampler's cost, and the config option `cgroup_attribution`
-removes it. With `cgroup_attribution = false` in a sampler's section (or in
-`[defaults]`, which reaches every sampler that has the option), the path is
-folded out of the loaded program, the `cgroup_*` series are absent, and the
-host-level series are unchanged.
+to a per-cgroup counter. That path is a share of the sampler's cost: in most
+of these samplers it runs on every event the hook sees, and in
+`memory_writeback` only when a writer is made to sleep. The config option
+`cgroup_attribution` removes it. With `cgroup_attribution = false` in a
+sampler's section (or in `[defaults]`, which reaches every sampler that has
+the option), the path is folded out of the loaded program, the `cgroup_*`
+series are absent, and the host-level series are unchanged.
 
 | Sampler | `cgroup_attribution` default | Series it controls |
 |---|---|---|
@@ -26,6 +27,7 @@ host-level series are unchanged.
 | `ext4_ops` | off | `cgroup_ext4_ops`, `cgroup_ext4_op_time` |
 | `xfs_log` | off | `cgroup_xfs_log_waits`, `cgroup_xfs_log_wait_time` |
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
+| `memory_writeback` | off | `cgroup_writeback_throttle_events`, `cgroup_writeback_throttled_time` |
 
 `cpu_bandwidth` has no option: all of its series are per cgroup.
 
@@ -2178,11 +2180,35 @@ over the free-run ceiling, midway between the background and hard limits, so
 the limit and rises only when the throttle is being considered;
 `writeback_throttle_events` counts the evaluations that made the writer sleep.
 The sleep is a raw argument in jiffies, converted with the measured tick, so
-the histogram has one-jiffy resolution. That tracepoint has had
+the histogram has one-jiffy resolution. It is the sleep the kernel decided on,
+traced before the writer sleeps: from Linux 6.0, a caller that passes
+`BDP_ASYNC` (a non-blocking buffered write) gets `-EAGAIN` after the
+tracepoint instead of sleeping, so it is counted in
+`writeback_throttle_events`, `writeback_throttled_time` and the histogram
+(and in the per-cgroup series below) without having slept, and a fatal signal
+can end a sleep early. That tracepoint has had
 two argument lists across kernel versions, and the sampler picks the program
 written for the one BTF reports; a kernel with neither, or without BTF, runs
 without the throttle metrics and reports the sampler unsupported, naming
 writeback throttling, rather than reading the wrong argument.
+
+With `cgroup_attribution = true` (off by default) each throttle sleep is also
+counted against the cgroup of the writer that was made to sleep:
+`cgroup_writeback_throttled_time / cgroup_writeback_throttle_events` is that
+cgroup's mean sleep, and the series join `cgroup_scheduler_offcpu` on `name`.
+The per-cgroup path runs once per sleep, not once per evaluation, so there is
+no per-cgroup `writeback_throttle_checks` and no per-cgroup sleep histogram.
+The cgroup is the writer's CPU-controller cgroup, as in the other `cgroup_*`
+series, not the memory cgroup, if any, whose dirty limits made it sleep: the
+limit that throttled it is often the host's. A cgroup's slot gets its `name`
+at its first throttle sleep, so a cgroup that was never throttled has no
+series rather than a zero one, and with the option on and no writer
+throttled a recording looks as it does with the option off. The first value of
+a cgroup's series already includes the sleeps up to that reading, so `rate()`
+and `irate()` do not show them: a cgroup throttled in only one interval has a
+non-zero counter and a zero rate, and in that interval the per-cgroup rates sum
+to less than the machine-wide rate. Read the counter's value to see those
+sleeps.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -2192,6 +2218,8 @@ writeback throttling, rather than reading the wrong argument.
 | `writeback_throttled_time` | Total writer sleep in the throttle, in nanoseconds | |
 | `writeback_runs` | Flusher passes (one work item covering many inodes makes several), by why the work ran: `background` (dirty pages over the background threshold), `periodic` (the `dirty_writeback_centisecs` flusher), `sync`, `vmscan` (memory reclaim), `laptop_timer`, `fs_free_space`, `forker_thread`, `foreign_flush` (cgroup writeback) | `reason={background,vmscan,sync,periodic,laptop_timer,fs_free_space,forker_thread,foreign_flush}` |
 | `writeback_pages_written` | Pages the flushers reported written back, summed over flusher wakeups | |
+| `cgroup_writeback_throttle_events` | Throttle evaluations that made the writer sleep, by the writer's cgroup (`cgroup_attribution = true`) | `name` |
+| `cgroup_writeback_throttled_time` | Time a cgroup's writers slept in the throttle, in nanoseconds | `name` |
 
 ## Network
 

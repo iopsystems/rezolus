@@ -32,6 +32,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `memory_writeback` can attribute the writeback throttle to cgroups: with
+  `cgroup_attribution = true` in `[samplers.memory_writeback]` (off by
+  default) it adds `cgroup_writeback_throttle_events` and
+  `cgroup_writeback_throttled_time`, counted against the cgroup of the writer
+  that was made to sleep. `writeback_throttle_events` says that writers are
+  being throttled; these say whose, and they join `cgroup_scheduler_offcpu` on
+  `name`. Divide the time by the events for a cgroup's mean sleep. The Memory
+  section's Writeback Throttle group plots both when a recording has them.
+  There is no per-cgroup count of throttle evaluations and no per-cgroup sleep
+  histogram, and a cgroup that was never throttled has no series rather than a
+  zero one. The sleeps before a series' first point are in its value but not
+  in its rate, so the plots do not show them. `[defaults] cgroup_attribution =
+  true` also turns this on, so a configuration that sets it gains these series
+  on upgrade. (#1532)
 - The `gpu_nvidia` sampler records the video engines, which are separate
   hardware from the SMs (#1194): `gpu_encoder_utilization`,
   `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
