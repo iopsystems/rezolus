@@ -51,6 +51,7 @@ pub fn app(livereload: LiveReloadLayer, app_state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/query", get(instant_query))
         .route("/query_range", get(range_query))
+        .route("/fidelity", get(fidelity_handler))
         .route("/labels", get(label_names))
         .route("/label/{name}/values", get(label_values))
         .route("/metadata", get(metadata))
@@ -419,32 +420,32 @@ struct QueryParams {
     scope: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct RangeQueryParams {
-    query: String,
-    start: f64,
-    end: f64,
-    step: f64,
+#[derive(serde::Deserialize, Default)]
+pub(super) struct RangeQueryParams {
+    pub(super) query: String,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) step: f64,
     #[serde(default)]
-    capture: Option<String>,
+    pub(super) capture: Option<String>,
     /// `display` selects the decimated boxplot response (binary). Absent =
     /// today's PromQL-compatible JSON matrix.
     #[serde(default)]
-    format: Option<String>,
+    pub(super) format: Option<String>,
     /// Point budget per series for display mode. Default 500.
     #[serde(default)]
-    points: Option<usize>,
+    pub(super) points: Option<usize>,
     /// Inner-band quantiles as `"lo,hi"` (e.g. `"0.25,0.75"`). Default IQR.
     #[serde(default)]
-    band: Option<String>,
+    pub(super) band: Option<String>,
     /// Rate time-alignment mode: `"raw"` for real sample timestamps; absent or
     /// anything else is the default grid-aligned mode.
     #[serde(default)]
-    rate_mode: Option<String>,
+    pub(super) rate_mode: Option<String>,
     /// The sources the query reads, as uuids separated by commas
     /// (`display_wire::parse_scope`); absent reads every source.
     #[serde(default)]
-    scope: Option<String>,
+    pub(super) scope: Option<String>,
 }
 
 impl RangeQueryParams {
@@ -486,9 +487,10 @@ where
 
 /// Run `f` against the resolved capture's data source; on a missing
 /// capture, return a `capture_not_found` ApiResponse.
-fn run_query<F>(state: &AppState, capture: Option<&str>, f: F) -> Json<ApiResponse<QueryResult>>
+fn run_query<T, F>(state: &AppState, capture: Option<&str>, f: F) -> Json<ApiResponse<T>>
 where
-    F: FnOnce(&dyn metriken_query::MetricsSource) -> Result<QueryResult, QueryError>,
+    T: serde::Serialize,
+    F: FnOnce(&dyn metriken_query::MetricsSource) -> Result<T, QueryError>,
 {
     let capture = capture.unwrap_or(capture_registry::BASELINE_ID);
     let Some(data) = state.captures.get_by_id(capture) else {
@@ -541,6 +543,39 @@ async fn range_query(
         .into_response()
     })
     .await
+}
+
+/// The sampling fidelity of a chart's query (`dashboard::fidelity`): the
+/// parameters of the range query the chart makes, `points` its display
+/// budget (absent for a plain range query). The WASM viewer answers the
+/// same from `Viewer::fidelity`.
+async fn fidelity_handler(
+    Query(params): Query<RangeQueryParams>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    on_query_slot(&state, move |state| fidelity_response(state, &params).into_response()).await
+}
+
+pub(super) fn fidelity_response(
+    state: &AppState,
+    params: &RangeQueryParams,
+) -> Json<ApiResponse<dashboard::fidelity::Fidelity>> {
+    let qopts =
+        match display_wire::query_options(params.rate_mode.as_deref(), params.scope.as_deref()) {
+            Ok(qopts) => qopts,
+            Err(e) => return ApiResponse::err(format!("invalid scope: {e}"), "bad_data"),
+        };
+    run_query(state, params.capture.as_deref(), |data| {
+        dashboard::fidelity::fidelity(
+            data,
+            &params.query,
+            params.start,
+            params.end,
+            params.step,
+            params.points,
+            &qopts,
+        )
+    })
 }
 
 /// Display-mode range query: decimate to per-bucket boxplots and return the
