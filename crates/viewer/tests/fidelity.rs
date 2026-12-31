@@ -1217,6 +1217,9 @@ fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
         "histogram_mean(lat)",
         "histogram_quantile(0.5, lat) * 1000",
         "abs(histogram_quantile(0.5, lat))",
+        // The engine's grouped form.
+        "histogram_mean by (x) (lat)",
+        "histogram_count without (x) (lat)",
     ] {
         let points = any_points(&r, q, 0.0, 1200.0, 1.0);
         assert_eq!(points.len(), 20, "{q}");
@@ -1241,6 +1244,8 @@ fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
     for q in [
         "histogram_heatmap(lat, 4)",
         "histogram_quantiles([0.5], lat, 4)",
+        "histogram_mean by (x) (lat, 4)",
+        "histogram_count without (x) (lat, 4)",
     ] {
         let points = any_points(&r, q, 0.0, 1200.0, 1.0);
         assert!(close(spacing(&points), 4.0), "{q}");

@@ -1081,7 +1081,17 @@ fn histogram_calls(query: &str) -> Vec<HistogramCall> {
             b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => i = skip_number(bytes, i),
             c if is_ident_start(c) => {
                 let end = skip_ident(bytes, i);
-                let next = skip_ws(bytes, end);
+                let mut next = skip_ws(bytes, end);
+                // The engine's grouped form, `histogram_mean by (x) (h)`:
+                // the body's `(` follows the label list. The engine takes
+                // the keywords in lower case only.
+                let word = skip_ident(bytes, next);
+                if matches!(&query[next..word], "by" | "without") {
+                    let list = skip_ws(bytes, word);
+                    if bytes.get(list) == Some(&b'(') {
+                        next = skip_ws(bytes, skip_until(bytes, list + 1, b')'));
+                    }
+                }
                 let name = query[i..end].to_ascii_lowercase();
                 if bytes.get(next) == Some(&b'(')
                     && HISTOGRAM_FUNCTIONS.iter().any(|(f, _)| *f == name)
@@ -1350,6 +1360,15 @@ mod tests {
         assert!(!call("histogram_count(lat) * on() group_left rate(x[5m])").3);
         // A name in a string is not a call.
         assert!(histogram_calls(r#"x{a="histogram_count(lat)"}"#).is_empty());
+        // The grouped form: the selector is the body's, not the label list.
+        assert_eq!(
+            call("histogram_mean by (x) (lat)"),
+            ("histogram_mean".into(), s("lat"), None, false)
+        );
+        assert_eq!(
+            call("histogram_count without (x, y)(lat, 30)"),
+            ("histogram_count".into(), s("lat"), Some(30.0), false)
+        );
     }
 
     #[test]
