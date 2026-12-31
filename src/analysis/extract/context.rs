@@ -179,6 +179,8 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cgroup_scheduler_runqueue_wait", "scheduler"),
     ("cgroup_scheduler_uninterruptible_wait", "scheduler"),
     ("cgroup_syscall", "syscall"),
+    ("cgroup_writeback_throttle_events", "memory_writeback"),
+    ("cgroup_writeback_throttled_time", "memory_writeback"),
     ("cgroup_xfs_log_wait_time", "xfs_log"),
     ("cgroup_xfs_log_waits", "xfs_log"),
     // Not prefix-recoverable: `clock_synchronized` is not `clock_sync_`.
@@ -209,6 +211,7 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("cpu_package_energy", "cpu_power"),
     ("cpu_platform_energy", "cpu_power"),
     ("cpu_soc_energy", "cpu_power"),
+    ("cpu_throttle_duration", "cpu_bandwidth"),
     ("cpu_tsc", "cpu_frequency"),
     ("drive_performance_exceeded_time", "drivehealth"),
     ("drive_queue_length", "drivehealth"),

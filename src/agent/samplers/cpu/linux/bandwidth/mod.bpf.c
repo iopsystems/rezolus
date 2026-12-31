@@ -2,7 +2,8 @@
 // Copyright (c) 2025 The Rezolus Authors
 
 // This BPF program probes CFS throttling events and changes to CFS bandwidth
-// settings to capture metrics about throttling and cpu quota. It also counts
+// settings to capture metrics about throttling and cpu quota, and a host-wide
+// histogram of throttle durations. It also counts
 // events that can change a cgroup's cpuset.cpus.effective, so userspace reads
 // the cpuset files only after one.
 
@@ -13,6 +14,8 @@
 #include <bpf/bpf_core_read.h>
 #include <bpf/bpf_tracing.h>
 
+#define HISTOGRAM_BUCKETS HISTOGRAM_BUCKETS_POW_3
+#define HISTOGRAM_POWER 3
 #define MAX_CPUS 1024
 
 // kernel/sched/sched.h and include/vdso/time64.h; macros, so not in
@@ -119,6 +122,16 @@ struct {
     __type(value, u64);
     __uint(max_entries, MAX_CGROUPS);
 } bandwidth_throttled_time SEC(".maps");
+
+// Host-wide throttle durations in nanoseconds, one value per throttle of one
+// cgroup's runqueue on one CPU.
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, HISTOGRAM_BUCKETS * HISTOGRAM_SLICES);
+} throttle_duration SEC(".maps");
 
 // The number of events that can have changed a cgroup's
 // cpuset.cpus.effective, or the set of cgroups: entry 0, the only one.
@@ -339,12 +352,14 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     if (!start_ts || *start_ts == 0)
         return 0;
 
-    // One unthrottle per throttle that took effect, so the count and the
-    // time are both added here, when the throttle ends.
+    // The count, the time and the histogram are added here, when the throttle
+    // ends. From v6.18 unthrottle_cfs_rq can return with the runqueue still
+    // throttled; the throttle is then recorded up to this first call only.
     u64 now = bpf_ktime_get_ns();
     u64 duration = now - *start_ts;
     array_add(&throttled_time, cgroup_id, duration);
     array_incr(&throttled_count, cgroup_id);
+    histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);
 
     u64 zero = 0;
     bpf_map_update_elem(&throttle_start, &cgroup_runqueue_idx, &zero, BPF_ANY);
