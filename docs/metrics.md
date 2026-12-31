@@ -178,6 +178,7 @@ capabilities the BPF samplers need, as on the host.
   - [gpu_apple](#gpu_apple)
 - [Memory](#memory)
   - [memory_cgroup](#memory_cgroup)
+  - [memory_edac](#memory_edac)
   - [memory_meminfo](#memory_meminfo)
   - [memory_pagecache](#memory_pagecache)
   - [memory_slabinfo](#memory_slabinfo)
@@ -236,6 +237,7 @@ storage system tuning, application optimization, and capacity planning.
 | `blockio_size` | Distribution of blockio operation sizes | `op={read,write,flush,discard}` |
 | `blockio_operations` | The number of completed operations for block devices | `op={read,write,flush,discard}` |
 | `blockio_bytes` | The number of bytes transferred for block devices | `op={read,write,flush,discard}` |
+| `blockio_errors` | Terminal block IO failures, by the request's `blk_status_t`: `io` is `BLK_STS_IOERR` or `BLK_STS_MEDIUM`; `timeout` `BLK_STS_TIMEOUT`; `nospc` `BLK_STS_NOSPC`; `target` `BLK_STS_TARGET` or a reservation conflict (`BLK_STS_NEXUS`, named `BLK_STS_RESV_CONFLICT` from Linux 6.5); `protection` `BLK_STS_PROTECTION`; `unsupported` `BLK_STS_NOTSUPP`; `other` every other status, including `BLK_STS_INVAL`. From Linux 5.8 to 5.15 the tracepoint reports the status's errno (`-EIO`, `-EBADE`, ...), which lands in the same class, except `BLK_STS_ZONE_RESOURCE`, a status drivers return at dispatch | `op={read,write,flush,discard}`, `error={io,timeout,nospc,target,protection,unsupported,other}` |
 
 On macOS there is no request trace. The sampler reads each
 `IOBlockStorageDriver`'s cumulative statistics from the I/O registry (the
@@ -536,8 +538,9 @@ part as much as by vendor. Only what the hardware actually implements is
 reported, so the metric set differs between machines.
 
 Each PMU's `cpumask` states its counters' scope: a package-scope PMU names one
-CPU per package, a core-scope PMU one CPU per physical core with SMT siblings
-excluded. Core-scope metrics are indexed by that CPU id, so the id identifies a
+CPU per package (or per die, where the kernel counts per die), a core-scope PMU
+one CPU per physical core with SMT siblings excluded. Core-scope metrics are
+indexed by the CPU id it named when the agent started, so the id identifies a
 core — on hybrid parts this distinguishes P-cores from E-cores, which idle in
 different states. Package-scope metrics are indexed by the package's ordinal
 position in the mask instead, since the mask's CPU ids are sparse (`0,64` on a
@@ -562,12 +565,12 @@ off, the hardware simply is not there.
 |--------|-------------|----------|
 | `cpu_package_energy` | Cumulative package energy, including cores, uncore, and integrated graphics | id: package ordinal; unit: `microjoules` |
 | `cpu_cores_energy` | Cumulative energy for all cores in the package (Intel PP0) | id: package ordinal; unit: `microjoules` |
-| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU reading that core; unit: `microjoules` |
+| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU that read that core when the agent started; unit: `microjoules` |
 | `cpu_igpu_energy` | Cumulative integrated graphics energy | id: package ordinal; unit: `microjoules` |
 | `cpu_dram_energy` | Cumulative energy for the DRAM attached to the package | id: package ordinal; unit: `microjoules` |
 | `cpu_platform_energy` | Cumulative whole-platform energy (PSys) | id: always `0`; unit: `microjoules` |
-| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU reading that core; unit: `cycles` |
-| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU reading that core; unit: `cycles` |
+| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU that read that core when the agent started; unit: `cycles` |
+| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU that read that core when the agent started; unit: `cycles` |
 | `package_c1_residency` .. `package_c10_residency` | Cumulative TSC cycles a package spent in that idle state | id: package ordinal; unit: `cycles` |
 
 Only the domains and C-state levels the hardware implements appear; the rest are
@@ -1789,6 +1792,97 @@ See the [kernel memory controller documentation](https://docs.kernel.org/admin-g
 for precise accounting semantics. Sampling is not atomic across files, and
 kernel accounting may lag allocations; breakdowns need not exactly match
 `memory.current` at an instant.
+
+### memory_edac
+
+BPF sampler on the kernel's `ras:mc_event` tracepoint, which the EDAC core
+fires for every memory error a memory controller's EDAC driver reports.
+Counts errors per memory controller. Corrected-error counts that keep rising
+are the usual early sign of a failing DIMM, and a burst of them costs CPU time
+in the error handler. The BPF program runs only when an error is reported.
+Each refresh also checks the 512 counter slots, and at most once per
+`interval` rescans sysfs; that cost has not been measured. The sampler is on by
+default.
+
+Each report carries an error type and an error count; the sampler adds the
+count, as the kernel adds it to the controller's `ce_count` or `ue_count`.
+Types: `corrected` counts as corrected; `uncorrected`, `deferred` (AMD's
+poisoned-but-not-yet-consumed) and `fatal` count as uncorrected; `info`
+(a firmware informational record) is not counted, though the kernel's
+`ue_count` includes it. With the EDAC core's `edac_mc_panic_on_ue` set, an
+error of any type but corrected panics the host right after the event, and no
+recording sees it.
+
+The sampler's BPF program has not been loaded on a Linux host with an EDAC
+driver, nor checked against a real memory error: its counting follows the
+kernel source (`edac_raw_mc_handle_error()` in `drivers/edac/edac_mc.c` and
+`enum hw_event_mc_err_type` in `include/linux/edac.h`) and is tested with
+synthetic input only.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `memory_errors_corrected` | Memory errors ECC corrected, summed by each report's error count, since the agent started | `controller=mcN`, `controller_name` |
+| `memory_errors_uncorrected` | Memory errors ECC could not correct (uncorrected, deferred, fatal), since the agent started | `controller=mcN`, `controller_name` |
+
+`controller` is the controller's sysfs name (`/sys/devices/system/edac/mc/mcN`)
+and `controller_name` the driver's name for it (`mcN/mc_name`, for example
+`Skylake Socket#0 IMC#0`), when sysfs has one. The DIMM is not recorded: the
+event names it as a free-form string, and `edac-util` or the kernel log say
+which DIMM a controller's errors came from.
+
+What these metrics do not cover:
+
+- **No EDAC driver.** A host with no EDAC driver bound has no
+  `/sys/devices/system/edac/mc/mcN`, and the sampler reports itself
+  unsupported and publishes no series: an absent series means no source, not
+  zero errors. (With `snapshot_format = "v2"` a zero entry is omitted, so there
+  an absent series can also mean no errors yet; `rezolus status` tells the two
+  apart.) This is the usual case in a VM. The tracepoint exists on any
+  kernel built with `CONFIG_RAS`, driver or not, so its presence says nothing.
+  An EDAC driver is often a module udev loads after the agent starts, so the
+  sampler waits for a controller to register and starts when one does.
+- **Firmware-first servers.** Where firmware handles memory errors first
+  (GHES), they reach `ras:mc_event`, the only tracepoint this sampler reads,
+  through an EDAC driver. With `ghes_edac` bound they are counted. Without it,
+  on x86 the kernel passes an error that has a physical address to the
+  machine-check log (`mce:mce_record`), where an EDAC driver that decodes
+  machine checks can still report it, unless the collector below holds it
+  back; any other error is not counted. `ras:arm_event` and
+  `ras:non_standard_event` do not carry standard memory error records.
+- **Corrected errors the kernel's collector holds back (x86).** A kernel built
+  with `CONFIG_RAS_CEC` runs the Corrected Errors Collector on the
+  machine-check decode chain ahead of the EDAC drivers. It takes each
+  corrected DRAM error that has a usable address, counts it against its 4 KiB
+  page, and marks it handled; Intel EDAC drivers that decode machine checks
+  (`skx_edac`, `i10nm_edac` and `sb_edac` among them) and AMD's decoder
+  (`edac_mce_amd`, which feeds `amd64_edac`) then skip it, so `ras:mc_event`
+  never fires for it. Only the error that takes a page to the collector's
+  action threshold is passed on, and that page is soft-offlined. The threshold
+  is 1023, so almost none is counted, except on Intel since Linux 6.1, where
+  it is 2: a page's first corrected error is held back and its second counted
+  (the page then goes offline). `/sys/kernel/debug/ras/cec/action_threshold`
+  has the running kernel's value, and exists only where the collector runs.
+  The collector ages its per-page counts every 24 hours. Such a host shows an
+  active sampler with few or no corrected errors while its DIMMs correct
+  errors; uncorrected errors, errors with no usable address, and EDAC drivers
+  that are not on the machine-check chain (chipset polling drivers,
+  `ghes_edac`, non-x86) are not affected. Boot with `ras=cec_disable` to send
+  every corrected error to the EDAC driver; on a kernel also built with
+  `CONFIG_RAS_CEC_DEBUG` (off by default), the collector's own count is the
+  `CEs:` line of `/sys/kernel/debug/ras/cec/array`.
+- **Errors before the agent started.** The counters start at zero; the
+  kernel's sysfs `ce_count`/`ue_count` cover the time since the driver loaded.
+- **Controllers registered later.** The sampler rescans sysfs at most once per
+  `interval` (default 60s), and at once when a controller it has not labelled
+  reports an error, so such a controller's series appear within a minute, or
+  with its first error. In the second case the series starts at that error's
+  count, so the chart, which plots increases, does not show that error; the
+  counter does.
+- **Drivers unbound after the start.** A controller's series stay, flat,
+  and the sampler stays active when its driver is unloaded; it does not go
+  back to unsupported. A slot's labels are set once, so a different
+  controller registered later under the same `mcN` keeps the first one's
+  `controller_name`.
 
 ### memory_meminfo
 

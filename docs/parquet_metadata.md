@@ -418,9 +418,9 @@ only the BPF programs whose `verdict` is neither `ok` nor `not_applicable`,
 and is left out when none remain: a healthy program's entry says only that it
 attached, and a `not_applicable` one that it was not expected to (a probe for
 a network driver the host does not have). Estimated from a generated fixture
-with the 43 samplers a Linux build registers, all healthy, and every BPF
-program in their sources (176, 12 of them `not_applicable`; a host loads
-fewer), the array is about 2.7 KB this way, against about 30 KB for
+with the 44 samplers a Linux build registers, all healthy, and every BPF
+program in their sources (178, 12 of them `not_applicable`; a host loads
+fewer), the array is about 2.8 KB this way, against about 31 KB for
 `/status`'s whole `samplers` array.
 
 **Set at record time** by `record`, `hindsight` and the live viewer, from the
