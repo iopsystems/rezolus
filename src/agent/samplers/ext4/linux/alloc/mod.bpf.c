@@ -29,10 +29,10 @@
 // running kernel's BTF) because the vendored x86_64 vmlinux.h lacks the ext4
 // types. Only the fields read are declared; offsets come from the kernel.
 //
-// ac_criteria was a __u8 until the allocator criteria became an enum (4
-// bytes) in 6.5. It is read with BPF_CORE_READ_BITFIELD_PROBED, which takes
-// the field's size from the kernel's BTF, so the declaration below is a
-// placeholder for the name, not a claim about the width.
+// ac_criteria is a __u8 in fs/ext4/mballoc.h at v5.8, v6.1, v6.5, v6.12 and
+// v7.4; from 6.5 it holds an enum criteria value. It is read with
+// BPF_CORE_READ_BITFIELD_PROBED, which takes the field's size from the
+// kernel's BTF, so a later change of width is read correctly too.
 struct ext4_free_extent___rz {
     __u32 fe_logical;
     int fe_start;
@@ -59,7 +59,16 @@ struct ext4_allocation_context___rz {
 #define C_ALLOC_BLOCKS_ALLOCATED 2
 #define C_ALLOC_GROUPS_SCANNED 3
 // allocations by the criterion the allocator finished at: slots for 0, 1,
-// 2, 3 and "4 or higher" (kernels from 6.5 have five criteria, older four).
+// 2, 3 and "4 or higher". The value is the kernel's own number, not
+// relocated, and its meaning changed in 6.5: up to 6.4 there are four
+// criteria (cr 0-3), from 6.5 five (enum criteria: CR_POWER2_ALIGNED,
+// CR_GOAL_LEN_FAST, CR_BEST_AVAIL_LEN, CR_GOAL_LEN_SLOW, CR_ANY_FREE, in that
+// order through v7.4), so 2 and 3 name different passes before and after.
+// An allocation found at the goal, before any criterion pass, reads 0 (the
+// context is zero-allocated). One that found nothing reads the last pass
+// tried: 3 before 6.5, 4 from 6.5, or 5 where the loop steps past CR_ANY_FREE
+// (v6.17 on), which the clamp puts in slot 4. Preallocation hits (criterion
+// 10 and 20 before 6.5) fire ext4_mballoc_prealloc, not this tracepoint.
 #define C_ALLOC_CR_BASE 4
 #define ALLOC_CR_SLOTS 5
 #define C_FREED_BLOCKS 9

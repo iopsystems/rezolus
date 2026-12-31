@@ -496,6 +496,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A disabled PMU sampler no longer takes hardware counters, and is no longer
+  listed as `pmu-starved` in `rezolus status`.** The agent shared out the
+  core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
+  checked which were enabled, so a disabled sampler could be granted counters
+  an enabled one then went without, and one that was not granted was reported
+  `pmu-starved` (counted as unsupported) instead of `disabled`. `/samplers`
+  and `rezolus status --json` now report it as `disabled`; the text of
+  `rezolus status` leaves it out, as it does every disabled sampler. With three
+  free counters, enabling only `cpu_branch` refused it, because the disabled
+  `cpu_perf` had been given two of the three. The `core PMU budget ... core
+  demand` log line now counts enabled samplers only.
+
 - **A second stop of `hindsight` leaves nothing behind.** A second SIGTERM
   or SIGINT exits at once with status 2, and could leave the buffer
   directory in place, holding files created while it was being removed,
@@ -523,6 +535,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the 23 reasons, and the
   metric's description no longer mentions policy enforcement: firewall drops
   were never among the reasons it names.
+- **Metric descriptions say what two kernel-dependent labels count.**
+  `cpu_tlb_flush{reason="unknown"}` on x86_64 is `TLB_REMOTE_WRONG_CPU`
+  (Linux 6.14 and later). `ext4_allocations_by_criterion` counts goal-block
+  hits under criterion 0 and failed allocations under the last criterion.
+  `docs/metrics.md` now has a table of the qdisc drops `network_drop` counts
+  on each kernel; on 6.14 to 7.0 it misses those of `fq_codel`, and of
+  `pfifo_fast` from 6.17. No count changes.
 - **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
   interval is no longer than the stream's.** A sweep held the group's lock
   while it read cgroupfs, and the agent builds each stream frame just after

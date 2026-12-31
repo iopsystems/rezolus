@@ -95,7 +95,7 @@ pub static TLB_FLUSH_REMOTE_SEND_IPI: CounterGroup = CounterGroup::new(MAX_CPUS)
 
 #[metric(
     name = "cpu_tlb_flush",
-    description = "The number of tlb_flush events with unknown reason (e.g., ARM64 where reason breakdown is unavailable)",
+    description = "The number of tlb_flush events with no other reason label: on x86_64 from Linux 6.14, TLB_REMOTE_WRONG_CPU (a remote flush request that reached a CPU no longer running the address space, which flushes nothing); on ARM64, every batched flush (tlb_finish_mmu), since the reason is unavailable there",
     metadata = { reason = "unknown", acq_group = "cpu_tlb_flush_events" }
 )]
 pub static TLB_FLUSH_UNKNOWN: CounterGroup = CounterGroup::new(MAX_CPUS);
