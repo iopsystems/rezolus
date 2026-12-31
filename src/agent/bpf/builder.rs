@@ -1327,7 +1327,9 @@ where
             // Slot 0 holds every scheduler autogroup, which BPF never names;
             // name it so its counts are published (`agent::autogroup`).
             crate::agent::autogroup::name_autogroup_slot(
-                self.cgroup_counters.iter().map(|(_, _, _, identity)| *identity),
+                self.cgroup_counters
+                    .iter()
+                    .map(|(_, _, _, identity)| *identity),
             );
 
             // One `CgroupCounters` per group, as for histograms: the maps of
