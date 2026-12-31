@@ -616,6 +616,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   thread with that id, and could be of any length. On x86_64, earlier agents
   recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
   `op="other"` for `clone3`. aarch64 kernels do not trace that return.
+- **`blockio_errors` files errors under their class on Linux 5.8 to 5.15,
+  and an invalid request under `error="other"` on 6.11 and later.** From
+  5.8 to 5.15 the `block_rq_complete` tracepoint reports a failed request's
+  errno rather than its `blk_status_t`, and the `blockio` sampler compared
+  it with status numbers only, so on those kernels every error was counted
+  under `other`. The errnos are now classified too, into the same classes
+  as the statuses they stand for. On 6.11 and later, status 19 is
+  `BLK_STS_INVAL`, an invalid size or alignment, which the sampler counted
+  under `target` as if it were a reservation conflict; it is now counted
+  under `other`. A reservation conflict is status 6 (`BLK_STS_NEXUS`, named
+  `BLK_STS_RESV_CONFLICT` from 6.5) and is still counted under `target`.
+  `docs/metrics.md` now lists `blockio_errors` and the statuses in each
+  class.
 - **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
   Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
   the query engine refuses, since `cpu_usage` is a counter, and
