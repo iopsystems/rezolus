@@ -459,8 +459,8 @@ const NVIDIA_VIDEO_METRICS: &[&str] = &[
 ];
 
 /// Video engine utilization and encoder sessions from the `gpu_nvidia`
-/// sampler. The engines are separate hardware from the SMs, so their work
-/// does not show in GPU Utilization.
+/// sampler. The engines are separate hardware from the SMs, so GPU
+/// Utilization does not measure how busy they are.
 fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
     if !NVIDIA_VIDEO_METRICS.iter().any(|m| has_metric(data, m)) {
         return;
@@ -471,8 +471,8 @@ fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
     let engines = video.subgroup("Engine Utilization");
     engines.describe(
         "Percent of NVML's sampling period each video engine was busy. These engines are \
-         separate from the SMs, so a GPU busy encoding or decoding can show 0% GPU \
-         utilization. A GPU without an engine may still report 0% for it.",
+         separate from the SMs, so a GPU busy encoding or decoding can show little \
+         GPU utilization. A GPU without an engine may still report 0% for it.",
     );
     for (title, id, metric) in [
         ("Encoder %", "video-encoder-pct", "gpu_encoder_utilization"),
@@ -501,7 +501,7 @@ fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
     );
     sessions.plot_promql(
         Plot::gauge("Average Latency", "video-encoder-latency", Unit::Time),
-        "sum by (id, vendor) (gpu_encoder_latency_average) / 1000000000".to_string(),
+        "sum by (id, vendor) (gpu_encoder_latency_average)".to_string(),
     );
 
     let period = video.subgroup("NVML Sampling Period");
@@ -511,8 +511,7 @@ fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
     );
     period.plot_promql(
         Plot::gauge("Sampling Period", "video-sampling-period", Unit::Time),
-        "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period) / 1000000000"
-            .to_string(),
+        "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period)".to_string(),
     );
 
     view.group(video);

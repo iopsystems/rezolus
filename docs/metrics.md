@@ -1444,12 +1444,17 @@ consumption, and thermal conditions.
 #### Video engines
 
 The video engines (NVENC, NVDEC, NVJPG and OFA) are separate hardware from the
-SMs, so their work does not show in `gpu_utilization`, which counts the time a
-kernel was resident. (How low `gpu_utilization` reads on a GPU busy only
-encoding or decoding has not been measured yet.) Each refresh makes five NVML
-calls per GPU for them: `nvmlDeviceGetEncoderUtilization`,
-`nvmlDeviceGetDecoderUtilization`, `nvmlDeviceGetJpgUtilization`,
-`nvmlDeviceGetOfaUtilization` and `nvmlDeviceGetEncoderStats`.
+SMs, so `gpu_utilization`, which counts the time a kernel was resident, does
+not measure how busy they are. On an NVIDIA L4 with driver 550, one unpaced
+1080p H.264 stream read 12% `gpu_utilization` while NVENC encoded frames
+decoded on the CPU (encoder 50%), 1% while NVDEC decoded (decoder 25%), and 2%
+while the GPU did both.
+
+Each refresh makes five NVML calls per GPU for them:
+`nvmlDeviceGetEncoderUtilization`, `nvmlDeviceGetDecoderUtilization`,
+`nvmlDeviceGetJpgUtilization`, `nvmlDeviceGetOfaUtilization` and
+`nvmlDeviceGetEncoderStats`. On that L4 they added about 2.4 ms to an idle
+GPU's refresh, which took about 47.6 ms without them (p50, built without LTO).
 
 A query that gives no value (NVML returns `NOT_SUPPORTED`, the driver's NVML
 library lacks the JPEG or optical-flow function, or any other error) leaves
@@ -1472,8 +1477,9 @@ encoder metrics (`gpu_encoder_utilization`, its sampling period,
 encoder calls (three calls per GPU instead of five), and the startup line
 names `encoder (no H.264 or HEVC encoder)`. Any other answer, a capacity of 0
 or an error included, changes nothing. This follows NVML's documentation and
-has not been checked on a GPU without an encoder. NVML documents nothing
-equivalent for the decoder, JPEG or optical-flow engines.
+has not been checked on a GPU without an encoder; an NVIDIA L4 answers a
+capacity of 100 for H.264 and HEVC. NVML documents nothing equivalent for the
+decoder, JPEG or optical-flow engines.
 
 Apart from that probe, a 0 is what the engine answered, and NVML gives no
 way to tell a GPU that has no such engine but answers 0 from an idle one.
@@ -1485,13 +1491,16 @@ chooses and reports with the value; it is recorded as
 `gpu_video_utilization_sampling_period{engine}`, in nanoseconds. It need not
 equal the sampling interval. When it is shorter, the reading covers only part
 of each interval and a burst between two readings is missed; when it is
-longer, consecutive readings overlap and can repeat a value. The period a
-given GPU and driver report has not been measured yet.
+longer, consecutive readings overlap and can repeat a value. An NVIDIA L4 with
+driver 550 reported 200 ms for all four engines, both idle and while encoding
+or decoding.
 
 NVML defines `gpu_encoder_fps_average` as the trailing average FPS of all
 active sessions, and `gpu_encoder_latency_average` as the encode latency in
 microseconds (recorded here in nanoseconds), without saying what it averages
-over. NVML does not say what either reads with no session; both are absent
+over. On an NVIDIA L4 encoding one unpaced stream at 439 fps, the average
+latency NVML returned cycled between about 0.3 and 9.7 s, so do not read it as
+the time to encode one frame. NVML does not say what either reads with no session; both are absent
 when `gpu_encoder_sessions` is 0. `nvmlDeviceGetEncoderStats` covers NVENC
 only; NVML has no decoder equivalent.
 

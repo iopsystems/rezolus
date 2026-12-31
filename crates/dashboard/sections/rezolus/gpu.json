@@ -560,7 +560,7 @@
           "subgroups": [
             {
               "name": "Engine Utilization",
-              "description": "Percent of NVML's sampling period each video engine was busy. These engines are separate from the SMs, so a GPU busy encoding or decoding can show 0% GPU utilization. A GPU without an engine may still report 0% for it.",
+              "description": "Percent of NVML's sampling period each video engine was busy. These engines are separate from the SMs, so a GPU busy encoding or decoding can show little GPU utilization. A GPU without an engine may still report 0% for it.",
               "plots": [
                 {
                   "kind": "gauge",
@@ -620,7 +620,7 @@
                   "title": "Average Latency",
                   "id": "video-encoder-latency",
                   "unit": "time",
-                  "query": "sum by (id, vendor) (gpu_encoder_latency_average) / 1000000000"
+                  "query": "sum by (id, vendor) (gpu_encoder_latency_average)"
                 }
               ]
             },
@@ -633,7 +633,7 @@
                   "title": "Sampling Period",
                   "id": "video-sampling-period",
                   "unit": "time",
-                  "query": "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period) / 1000000000"
+                  "query": "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period)"
                 }
               ]
             }

@@ -2,8 +2,9 @@
 //! values and to the startup line's names.
 //!
 //! The engines are NVENC (encoder), NVDEC (decoder), NVJPG (JPEG) and OFA
-//! (optical flow). They are separate hardware from the SMs, so their work
-//! does not show in `gpu_utilization`, which counts kernel residency.
+//! (optical flow). They are separate hardware from the SMs, so
+//! `gpu_utilization`, which counts kernel residency, does not measure how
+//! busy they are.
 //!
 //! This file uses neither NVML nor metriken types, so that its tests build on
 //! every platform: `gpu/mod.rs` also compiles it as a test module where the
