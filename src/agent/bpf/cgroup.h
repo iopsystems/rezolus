@@ -114,8 +114,8 @@ struct cgroup_info {
  * The zeroing window is one bpf_map_update_elem() per copy of each counter:
  * 5 to 320 helper calls, depending on the sampler. Without preemption,
  * only adds from other CPUs can land in it. A preemptible run (fentry/fexit
- * since 5.11 on a preemptible kernel, tp_btf and raw_tp from 7.0) can be
- * preempted inside the window. Other programs on the same CPU can then add
+ * since 5.11 on a preemptible kernel; tp_btf and raw_tp from 7.0, at
+ * sys_enter and sys_exit from 7.2) can be preempted inside the window. Other programs on the same CPU can then add
  * and be erased, and the window lasts until the run is scheduled again.
  *
  * No order of the store and the zeroing, and no claim on the serial number,

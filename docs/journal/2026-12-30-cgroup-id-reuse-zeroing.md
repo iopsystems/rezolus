@@ -64,7 +64,10 @@ How long the window lasts depends on preemption:
   (`__bpf_prog_enter`, `kernel/bpf/trampoline.c`; `migrate_disable` became a
   real function for non-RT kernels in 5.11, `include/linux/preempt.h`).
   tp_btf and raw_tp run that way from 7.0 (`__bpf_trace_run`,
-  `kernel/trace/bpf_trace.c:2079` at v7.0). On a preemptible kernel such a run
+  `kernel/trace/bpf_trace.c:2079` at v7.0), except at `sys_enter` and
+  `sys_exit`, whose BPF glue disabled preemption through 7.1 and stopped in
+  7.2 (`include/trace/bpf_probe.h:56-63` at v7.1 and v7.2). On a preemptible
+  kernel such a run
   can be preempted inside the window. Other programs of the sampler on the
   same CPU then add and are erased, and the window lasts until the run is
   scheduled again. Runs of the same program on that CPU are skipped by the
