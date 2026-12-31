@@ -311,6 +311,69 @@ fn bytes_on_disk(path: &Path) -> u64 {
     total
 }
 
+/// The directories dumps in progress are staged in, for an exit that skips
+/// destructors to remove ([`remove_staging_dirs`]).
+static STAGING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A temporary directory a dump is staged in, listed in [`STAGING`] for as
+/// long as it exists: [`dump`]'s own, and the one `GET /dump` writes the
+/// dump's output to before serving it.
+pub(super) struct Staging(Option<tempfile::TempDir>);
+
+impl Staging {
+    /// Create a temporary directory in `parent`, or in the system's
+    /// temporary directory when `parent` is `None`, and list it. The list's
+    /// lock is held while the directory is created, so that
+    /// [`remove_staging_dirs`] never runs between the two and misses it.
+    pub(super) fn new_in(parent: Option<&Path>) -> std::io::Result<Self> {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = match parent {
+            Some(parent) => tempfile::tempdir_in(parent),
+            None => tempfile::tempdir(),
+        }?;
+        staging.push(dir.path().to_path_buf());
+        Ok(Self(Some(dir)))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        self.0.as_ref().expect("held until dropped").path()
+    }
+}
+
+impl Drop for Staging {
+    /// Remove the directory, then unlist it, holding the list's lock
+    /// throughout, so that [`remove_staging_dirs`] finds the directory listed
+    /// or gone, never unlisted and still there.
+    fn drop(&mut self) {
+        let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = self.0.take() {
+            let path = dir.path().to_path_buf();
+            drop(dir);
+            staging.retain(|p| *p != path);
+        }
+    }
+}
+
+/// Remove the staging directories of the dumps in progress, saying on stderr
+/// where one is left if its removal fails. For a second stop, which exits
+/// without waiting for the capture or the `GET /dump` requests in progress
+/// and runs no destructors. A capture that has completed has already moved
+/// its copy out to its output, so nothing it wrote is lost; for `GET /dump`
+/// that output is itself in a staging directory, and the request fails.
+///
+/// The process must exit right after this returns: the list's lock is never
+/// released, so that a dump that starts meanwhile waits in
+/// [`Staging::new_in`] rather than creating a directory nobody removes, and
+/// a dump that ends waits in [`Staging`]'s drop. Nothing on the way to the
+/// exit takes this lock.
+pub fn remove_staging_dirs() {
+    let mut staging = STAGING.lock().unwrap_or_else(|e| e.into_inner());
+    for dir in staging.drain(..) {
+        crate::common::remove_dir::remove_dir_or_report(&dir, "a dump's staging directory");
+    }
+    std::mem::forget(staging);
+}
+
 /// Write the buffer out to `dest` as a standalone, finished dendro archive,
 /// replacing whatever was there.
 ///
@@ -335,18 +398,16 @@ fn bytes_on_disk(path: &Path) -> u64 {
 ///
 /// The copy is staged beside `dest` and renamed into place, so a failed dump
 /// leaves the previous one intact and no consumer ever sees a half-written
-/// file at `dest`.
+/// file at `dest`. A second stop, which does not wait for a dump, removes
+/// its staging directory ([`remove_staging_dirs`]).
 pub fn dump(buffer: &Path, dest: &Path, range: &TimeRange) -> Result<Summary, String> {
     use dendro::archive::Archive;
     use dendro::rewrite::CopySpec;
     let err = |e: dendro::Error| e.to_string();
 
     let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
-    let staging = match parent {
-        Some(dir) => tempfile::tempdir_in(dir),
-        None => tempfile::tempdir(),
-    }
-    .map_err(|e| format!("failed to stage the dump beside {}: {e}", dest.display()))?;
+    let staging = Staging::new_in(parent)
+        .map_err(|e| format!("failed to stage the dump beside {}: {e}", dest.display()))?;
     let staged = staging.path().join("dump.dendro");
 
     // A second connection, deliberately: the writer thread owns its own.
