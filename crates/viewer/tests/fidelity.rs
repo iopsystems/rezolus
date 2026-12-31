@@ -1252,3 +1252,79 @@ fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
     assert!(close(f.plotted_step, 60.0), "{f:?}");
     assert_eq!(reasons(&f), NONE);
 }
+
+#[test]
+fn raw_mode_over_two_offset_samplers_is_drawn_at_the_fastest_interval() {
+    // `a_g` and `b_g` both read every second, `b_g` stamped 10 ms after.
+    // In raw mode the engine puts a point at every sample of either, so
+    // the points alternate 10 ms and 990 ms apart; each selector is drawn
+    // at every one of its samples, which is not coarse.
+    let dir = tempfile::tempdir().unwrap();
+    let mut rows = Vec::new();
+    for s in 0..=600u64 {
+        let ts = ANCHOR + s * SEC;
+        rows.push((snap(ts, vec![], vec![gauge("a_g", "a", 1, None)]), ts));
+        let ts = ts + 10_000_000;
+        rows.push((snap(ts, vec![], vec![gauge("b_g", "b", 2, None)]), ts));
+    }
+    let r = open(dir.path(), "offset", vec![Source::rezolus(rows)]);
+    let raw = QueryOptions::with_rate_mode(RateMode::Raw);
+    let points = raw_points_of(&r, "a_g / b_g", 1.0);
+    assert!(points.len() > 1000, "{}", points.len());
+    let f = fidelity(&r, "a_g / b_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
+    assert!(close(f.plotted_step, 1.0), "{f:?}");
+    assert_eq!(reasons(&f), NONE, "{f:?}");
+}
+
+#[test]
+fn a_hole_longer_than_the_wide_margin_is_not_a_late_start() {
+    // Samples every second for the first hour, none for 152 minutes, then
+    // every second again to 300 minutes.
+    let dir = tempfile::tempdir().unwrap();
+    let offsets: Vec<u64> = (0..=18_000u64)
+        .filter(|s| *s < 3600 || *s >= 211 * 60)
+        .map(|s| s * SEC)
+        .collect();
+    let r = at(dir.path(), "holey", &offsets);
+    // A view of 180 to 240 minutes: the read reaches back 60 minutes, not
+    // to the recording's start, so all it can say is that there is no
+    // sample from the view's start to 211 minutes.
+    for (q, kind) in [("holey", "gauge"), ("irate(holey_total[1m])", "counter")] {
+        let f = fid(&r, q, 180.0 * 60.0, 240.0 * 60.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["missing_before"], "{q} {f:?}");
+        assert_eq!(
+            f.degraded,
+            vec![Degraded::MissingBefore {
+                selector: f.metrics[0].selector.clone(),
+                kind,
+                first: t0() + 211.0 * 60.0,
+                from: Some(t0() + 180.0 * 60.0),
+            }],
+            "{q}"
+        );
+        let g = f.metrics[0].missing_before.unwrap();
+        assert!(g.cut, "{q} {g:?}");
+        // From where the read stopped, not from the recording's start.
+        assert!(close(g.interval, 211.0 * 60.0 - 120.0 * 60.0), "{q} {g:?}");
+    }
+    // A view of 30 to 90 minutes, which the hole ends: nothing from the
+    // last sample to the view's end, and the read stopped short of the
+    // recording's end.
+    for (q, kind) in [("holey", "gauge"), ("irate(holey_total[1m])", "counter")] {
+        let f = fid(&r, q, 30.0 * 60.0, 90.0 * 60.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["missing_after"], "{q} {f:?}");
+        assert_eq!(
+            f.degraded,
+            vec![Degraded::MissingAfter {
+                selector: f.metrics[0].selector.clone(),
+                kind,
+                last: t0() + 3599.0,
+                to: Some(t0() + 90.0 * 60.0),
+            }],
+            "{q}"
+        );
+        let g = f.metrics[0].missing_after.unwrap();
+        assert!(g.cut, "{q} {g:?}");
+        assert!(close(g.interval, 150.0 * 60.0 - 3599.0), "{q} {g:?}");
+    }
+}

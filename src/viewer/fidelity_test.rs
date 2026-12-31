@@ -3,14 +3,18 @@
 
 use std::path::Path;
 
-use rez::fixtures::{gauge, one_run_at, snap, write_dendro, Finish, Recording, Source, ANCHOR};
+use rez::fixtures::{
+    counter, gauge, one_run_at, snap, with_histogram, write_dendro, Finish, Recording, Source,
+    ANCHOR,
+};
 
 use super::combined_test::{uuids_of, view};
 use super::routes::{fidelity_response, FidelityParams};
 
 const SEC: u64 = 1_000_000_000;
 
-/// A 1 s gauge with a hole, and a 60 s gauge beside it.
+/// A 1 s gauge with a hole, a 60 s gauge and a 60 s histogram beside it,
+/// and a 1 s counter from 300 s on.
 fn cadences(dir: &Path) -> std::path::PathBuf {
     let path = dir.join("cadences.dendro");
     let rows = (0..=600u64)
@@ -21,7 +25,16 @@ fn cadences(dir: &Path) -> std::path::PathBuf {
             if s % 60 == 0 {
                 g.push(gauge("slow_g", "slow", 1, None));
             }
-            (snap(ts, vec![], g), ts)
+            let c = if s >= 300 {
+                vec![counter("late_c", "late", s * 10, None)]
+            } else {
+                vec![]
+            };
+            let mut row = snap(ts, c, g);
+            if s % 60 == 0 {
+                row = with_histogram(row, "lat", "lat", 1000, s + 1);
+            }
+            (row, ts)
         })
         .collect();
     write_dendro(&path, &[Source::rezolus(rows)], None, Finish::Finalized);
@@ -74,6 +87,9 @@ fn both_viewers_give_the_same_fidelity() {
         ("fast_g", Some(75)),
         ("slow_g", None),
         ("fast_g / slow_g", Some(300)),
+        ("histogram_quantile(0.5, lat)", None),
+        ("histogram_heatmap(lat, 4)", None),
+        ("irate(late_c[1m])", None),
     ] {
         let (server, wasm) = both(&path, params(query, 600, points, None));
         assert_eq!(server["status"], "success", "{query}: {server}");
@@ -100,6 +116,20 @@ fn both_viewers_give_the_same_fidelity() {
     assert_eq!(server["data"]["evaluated_at"], "slow_g");
     assert_eq!(server["data"]["plotted_step"], 60.0);
     assert_eq!(server["data"]["metrics"][1]["gaps"][0]["interval"], 6.0);
+    // A histogram's quantile is drawn once per row.
+    let (server, _) = both(&path, params("histogram_quantile(0.5, lat)", 600, None, None));
+    assert_eq!(server["data"]["per_row"], "lat");
+    assert_eq!(server["data"]["plotted_step"], 60.0);
+    assert_eq!(server["data"]["verdict"], "faithful");
+    let (server, _) = both(&path, params("histogram_heatmap(lat, 4)", 600, None, None));
+    assert_eq!(server["data"]["stride"], 4.0);
+    assert_eq!(reasons(&server), ["coarse"]);
+    // A counter's late start names its first sample, with its kind.
+    let (server, _) = both(&path, params("irate(late_c[1m])", 600, None, None));
+    let d = &server["data"]["degraded"][0];
+    assert_eq!(d["reason"], "missing_before");
+    assert_eq!(d["kind"], "counter");
+    assert_eq!(d["first"], ANCHOR as f64 / 1e9 + 300.0);
 }
 
 #[test]

@@ -60,6 +60,25 @@
 //! the spread of intervals, jitter and gaps are of the view; the median is of
 //! the whole read.
 //!
+//! # Where the points are
+//!
+//! The chart's points are on the step grid, except:
+//!
+//! - a histogram function outside a subquery places them itself, in either
+//!   rate mode (metriken-query's crate docs): an unstrided one
+//!   (`histogram_quantile(0.5, h)`, `histogram_heatmap(h)`, also under
+//!   scalar arithmetic or a function of one value) one per row of the
+//!   histogram, a strided one (`histogram_heatmap(h, 4)`) one per stride
+//!   window. This is read from the query's structure
+//!   ([`Fidelity::per_row`], [`Fidelity::stride`]); inside a subquery the
+//!   points are on its grid.
+//! - in raw mode the engine puts a point at every sample of every series
+//!   the query reads, so the points are as close as the fastest selector's
+//!   samples (its median interval: not the spacing of the union, which two
+//!   samplers stamped apart would make tiny);
+//! - a query over two cadences may be evaluated at the slower sampler's
+//!   rows ([`Fidelity::evaluated_at`]).
+//!
 //! Not given here: the nominal interval a sampler was configured with (a
 //! recording does not carry it per sampler: `sampling_interval_ms` is the
 //! stream's interval, the fastest any sampler is read), and the width of each
