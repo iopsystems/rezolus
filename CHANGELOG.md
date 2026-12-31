@@ -675,13 +675,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   the `_count` and `_sum` counters recorded beside it) whose query returns
   one series, the recorder's bucket is about 1% wide around each `le`
   bound, so the floor counts bounds instead: a sample must be at least 2
-  bounds from its neighbours, or at least 10 times their level, so a
-  quantile that hops between two adjacent bounds less than 10 times apart
-  is not listed. Only the bounds that the histogram's observations reached
+  bounds from its neighbours, or rise to at least 10 times their 20th
+  percentile, so a quantile that hops between two adjacent bounds less than
+  10 times apart is not listed. The 20th percentile is the level outside a
+  burst of up to 16 samples at either end of the series (or beside a trend
+  change) and up to 32 elsewhere, so each sample of such a burst is judged
+  against that level; in a longer burst the 20th percentile rises with the
+  burst. Only the bounds that the histogram's observations reached
   somewhere in the recording count: a jump is not counted as crossing a
   bound that no observation reached. A fall to the next reached bound below
   is not listed however far it falls, nor is a rise to the next reached
-  bound above to less than 10 times the level. When the selector matches
+  bound above to less than 10 times the level, nor a rise one bound up from
+  a level of 0 (an `le="0"` bound). When the selector matches
   several histograms, such as two services exposing one name with
   different bounds, the quantile is of their summed buckets, and the
   bounds counted are those that either reached. The output says when a
