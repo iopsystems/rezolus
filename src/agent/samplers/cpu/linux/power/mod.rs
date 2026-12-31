@@ -49,6 +49,32 @@
 //! arbitrary (`0,64` on a two-socket host), whereas the ordinal is dense and
 //! matches the `MAX_PACKAGES` sizing of those metric groups.
 //!
+//! # CPU hotplug
+//!
+//! When a counter's reader CPU goes offline and another CPU of its scope is
+//! online, the kernel moves the event there and the counter carries on. When
+//! every CPU of the scope goes offline (a package or die for `power` and
+//! `cstate_pkg`, a core for `power_core` and `cstate_core`; with SMT off, any
+//! one CPU), the kernel removes the event and does not add it back when the
+//! scope returns. Its fd still reads the last count, without error.
+//!
+//! Each counter is a [`ScopedCounter`]: a read whose enabled time has not
+//! advanced since the previous one (`perf_group::judge`'s `Retired`) writes
+//! nothing and closes the counter, and a group none of whose readers wrote
+//! stamps no window. A closed counter is reopened at most once per
+//! `perf_group::RETRY_INTERVAL`, on the PMU's current cpumask entry that falls
+//! in its scope, which is recorded at startup from sysfs topology: SMT
+//! siblings for core scope; the die, or the package where the startup
+//! cpumask has one entry per package, for package scope. The first read after
+//! a reopen is a baseline, so the time offline is not attributed, and the
+//! counter writes at the index it was given at startup.
+//!
+//! While a scope is offline its series is flat. Windows are per metric, so
+//! when another member of the same metric (another package or core) is still
+//! read, the group's window advances over the flat series. A CPU whose scope
+//! was offline at startup is never opened. `energy-psys` follows the package
+//! of the first startup cpumask entry, the one that holds CPU0.
+//!
 //! # Why perf only
 //!
 //! RAPL can also be read from `/dev/cpu/N/msr`, but the perf PMUs cover every
@@ -63,9 +89,11 @@ const NAME: &str = "cpu_power";
 
 use crate::agent::*;
 
+use crate::agent::scoped_counter::{core_scope, package_scope, reopen_target, ScopedCounter};
 use crate::agent::timing::AcquisitionGroup;
 use metriken::CounterGroup;
 use perf_event::events::Dynamic;
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 mod stats;
@@ -74,10 +102,13 @@ use stats::*;
 
 /// A counter we sample every refresh.
 struct Reader {
-    counter: perf_event::Counter,
-    /// The index this counter's samples are written at within its metric
-    /// group. Derived from the CPU the counter was created on via `Index`.
-    index: usize,
+    /// The counter, its scope and its metric index. The index is derived from
+    /// the CPU the counter was first created on via `Index`, and a reopen
+    /// keeps it (see "CPU hotplug" above).
+    counter: ScopedCounter<perf_event::Counter>,
+    /// The PMU and event, to reopen the counter.
+    pmu: &'static str,
+    event: String,
     kind: Kind,
     /// The acquisition group this counter belongs to -- equivalently, the
     /// metric it feeds, since each metric owns a group. Held per reader so
@@ -85,9 +116,6 @@ struct Reader {
     /// the readers into `ReaderGroup`s, which is what lets `refresh` bracket
     /// each group over only its own readers.
     acq: &'static AcquisitionGroup,
-    /// Previous cumulative value, for differencing. `None` until the first
-    /// sample establishes a baseline.
-    previous: Option<u64>,
 }
 
 /// What a counter measures and how its raw value should be interpreted.
@@ -226,7 +254,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
         // Declared even when empty: a group with no readers is a metric whose
         // PMU this part does not expose, and an empty member set is how it
         // says "no members" rather than falling back to backing capacity.
-        acq.set_member_set(&mine.iter().map(|r| r.index).collect::<Vec<_>>());
+        acq.set_member_set(&mine.iter().map(|r| r.counter.index()).collect::<Vec<_>>());
 
         if !mine.is_empty() {
             groups.push(ReaderGroup { acq, readers: mine });
@@ -315,6 +343,13 @@ impl PowerInner {
         let total = CPU_POWER_CORE_CSTATE_ACQ.acquire();
         let mut total_wrote = false;
 
+        // One clock read per refresh, for the closed counters' retry timers.
+        let now = Instant::now();
+
+        // Each PMU's current cpumask, read at most once per refresh and only
+        // when a closed counter is due a reopen attempt.
+        let mut masks: Vec<(&'static str, Vec<usize>)> = Vec::new();
+
         for group in self.groups.iter_mut() {
             let guard = group.acq.acquire();
 
@@ -328,22 +363,27 @@ impl PowerInner {
             let mut wrote = false;
 
             for reader in group.readers.iter_mut() {
-                let Ok(raw) = reader.counter.read() else {
+                let (pmu, event) = (reader.pmu, reader.event.as_str());
+
+                // Nothing to write for a failed read, a baseline (the first
+                // read after an open), a counter that went backwards (reset
+                // underneath us: re-baselined rather than a bogus spike), and
+                // a counter whose scope went offline (see "CPU hotplug").
+                let Some(delta) = reader.counter.read(now, |scope| {
+                    let mask = match masks.iter().position(|(p, _)| *p == pmu) {
+                        Some(i) => &masks[i].1,
+                        None => {
+                            masks.push((pmu, cpumask(pmu)));
+                            &masks[masks.len() - 1].1
+                        }
+                    };
+                    let cpu = reopen_target(mask, scope)?;
+                    open_counter(pmu, event, cpu)
+                }) else {
                     continue;
                 };
 
-                // The first sample only establishes a baseline. A counter that
-                // goes backwards was reset underneath us; re-baseline and skip
-                // the interval rather than emitting a bogus spike.
-                let Some(previous) = reader.previous.replace(raw) else {
-                    continue;
-                };
-
-                let Some(delta) = raw.checked_sub(previous) else {
-                    continue;
-                };
-
-                let index = reader.index;
+                let index = reader.counter.index();
 
                 match &mut reader.kind {
                     Kind::Energy {
@@ -521,6 +561,23 @@ impl Index {
         Some(index)
     }
 
+    /// The CPUs whose reader may read a counter opened on `cpu`, from sysfs
+    /// at startup, while `cpu` is online: the topology directory of an
+    /// offline CPU may be missing. `cpumask` is the PMU's at startup, which
+    /// says whether a package-scope PMU is divided by die.
+    fn scope(self, cpu: usize, cpumask: &[usize]) -> Vec<usize> {
+        match self {
+            Index::Cpu => core_scope(cpu, topology(cpu, "thread_siblings_list")),
+            Index::Ordinal | Index::Zero => package_scope(
+                cpu,
+                cpumask,
+                topology(cpu, "die_cpus_list"),
+                // `core_siblings_list` is the older name of the same list.
+                topology(cpu, "package_cpus_list").or_else(|| topology(cpu, "core_siblings_list")),
+            ),
+        }
+    }
+
     /// The capacity this index space is bounded by, for the over-capacity
     /// summary its callers emit.
     fn limit(self) -> usize {
@@ -553,7 +610,7 @@ fn warn_over_capacity(pmu: &str, event: &str, index: Index, skipped: usize, tota
 
 /// Open one energy counter per CPU in the PMU's cpumask.
 fn open_energy(
-    pmu: &str,
+    pmu: &'static str,
     event: &str,
     index: Index,
     energy: &'static CounterGroup,
@@ -564,13 +621,13 @@ fn open_energy(
         return;
     };
 
-    let cpus = cpumask(pmu);
+    let all_cpus = cpumask(pmu);
 
     // A host-scope domain is one quantity however many CPUs may read it, so
     // take a single reader for it. Every other scope opens its whole cpumask.
     let cpus = match index {
-        Index::Zero => &cpus[..cpus.len().min(1)],
-        Index::Cpu | Index::Ordinal => &cpus[..],
+        Index::Zero => &all_cpus[..all_cpus.len().min(1)],
+        Index::Cpu | Index::Ordinal => &all_cpus[..],
     };
 
     let mut skipped = 0;
@@ -588,15 +645,20 @@ fn open_energy(
         debug!("{NAME}: {pmu}/{event} on cpu{cpu}");
 
         readers.push(Reader {
-            counter,
-            index: resolved,
+            counter: ScopedCounter::new(
+                format!("{NAME}: {pmu}/{event} (index {resolved})"),
+                resolved,
+                counter,
+                index.scope(cpu, &all_cpus),
+            ),
+            pmu,
+            event: event.to_string(),
             kind: Kind::Energy {
                 scale,
                 energy,
                 energy_uj: 0.0,
             },
             acq,
-            previous: None,
         });
     }
 
@@ -607,7 +669,7 @@ fn open_energy(
 /// cpumask. Which levels exist varies by part, so they are enumerated from the
 /// PMU's events directory rather than assumed.
 fn open_cstate(
-    pmu: &str,
+    pmu: &'static str,
     index: Index,
     level_metric: fn(u8) -> Option<(&'static CounterGroup, &'static AcquisitionGroup)>,
     total: Option<(&'static CounterGroup, &'static AcquisitionGroup)>,
@@ -640,14 +702,19 @@ fn open_cstate(
             debug!("{NAME}: {pmu}/{event} on cpu{cpu}");
 
             readers.push(Reader {
-                counter,
-                index: resolved,
+                counter: ScopedCounter::new(
+                    format!("{NAME}: {pmu}/{event} (index {resolved})"),
+                    resolved,
+                    counter,
+                    index.scope(cpu, &cpus),
+                ),
+                pmu,
+                event: event.clone(),
                 kind: Kind::Cstate {
                     residency,
                     total: total.map(|(metric, _)| metric),
                 },
                 acq,
-                previous: None,
             });
         }
 
@@ -815,6 +882,13 @@ fn cpumask(pmu: &str) -> Vec<usize> {
     // an unreadable or unparseable cpumask lands in the same place an absent
     // PMU does -- no counters for it.
     crate::agent::pmu::parse_cpu_list(&raw).unwrap_or_default()
+}
+
+/// A CPU list from `cpu`'s sysfs topology directory.
+fn topology(cpu: usize, file: &str) -> Option<Vec<usize>> {
+    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/{file}");
+    let raw = std::fs::read_to_string(path).ok()?;
+    crate::agent::pmu::parse_cpu_list(&raw).filter(|cpus| !cpus.is_empty())
 }
 
 #[cfg(test)]

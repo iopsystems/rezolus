@@ -105,12 +105,9 @@ impl<C: Readable> ScopedCounter<C> {
         self.index
     }
 
-    pub fn scope(&self) -> &[usize] {
-        &self.scope
-    }
-
     /// Whether the counter is open.
-    pub fn is_open(&self) -> bool {
+    #[cfg(test)]
+    fn is_open(&self) -> bool {
         matches!(self.state, State::Open { .. })
     }
 
@@ -166,9 +163,7 @@ impl<C: Readable> ScopedCounter<C> {
             next_attempt: now + self.retry,
         };
 
-        let Some(mut counter) = reopen(&self.scope) else {
-            return None;
-        };
+        let mut counter = reopen(&self.scope)?;
 
         debug!("{}: reopened", self.name);
 
@@ -428,7 +423,11 @@ mod tests {
         // Intel, two dies per package: the cpumask names one CPU per die.
         let mask = [0, 28];
         let scope = package_scope(28, &mask, Some(range(28..=55)), Some(range(0..=55)));
-        assert_eq!(scope, range(28..=55), "die scope: two entries in the package");
+        assert_eq!(
+            scope,
+            range(28..=55),
+            "die scope: two entries in the package"
+        );
 
         // Die 1 offline and back; the kernel named CPU 30 its reader.
         assert_eq!(reopen_target(&[0, 30], &scope), Some(30));
@@ -503,7 +502,10 @@ mod tests {
         assert_eq!(core_scope(3, Some(vec![4, 5])), [3]);
         assert_eq!(package_scope(3, &[3], None, None), [3]);
         // A kernel without die_cpus_list: package scope.
-        assert_eq!(package_scope(3, &[0], None, Some(range(0..=7))), range(0..=7));
+        assert_eq!(
+            package_scope(3, &[0], None, Some(range(0..=7))),
+            range(0..=7)
+        );
         // Two entries in the package but no die list: not the package, which
         // holds the other die's reader.
         assert_eq!(package_scope(0, &[0, 4], None, Some(range(0..=7))), [0]);
