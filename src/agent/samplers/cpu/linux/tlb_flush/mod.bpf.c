@@ -214,7 +214,7 @@ int BPF_KPROBE(tlb_finish_mmu) {
                 cgroup_zero(&cgroup_task_switch, cgroup_id);
             }
 
-            // On ARM64, count all flushes in the task_switch bucket
+            // On ARM64, count every batched flush in the task_switch bucket
             // (we don't have reason breakdown)
             cgroup_incr(&cgroup_task_switch, cgroup_id);
         }

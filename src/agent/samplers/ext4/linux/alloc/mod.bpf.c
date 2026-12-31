@@ -67,8 +67,8 @@ struct ext4_allocation_context___rz {
 // An allocation found at the goal, before any criterion pass, reads 0 (the
 // context is zero-allocated). One that found nothing reads the last pass
 // tried: 3 before 6.5, 4 from 6.5, or 5 where the loop steps past CR_ANY_FREE
-// (v6.17 on), which the clamp puts in slot 4. Preallocation hits (criterion 10 and 20 before 6.5) fire
-// ext4_mballoc_prealloc, not this tracepoint.
+// (v6.17 on), which the clamp puts in slot 4. Preallocation hits (criterion
+// 10 and 20 before 6.5) fire ext4_mballoc_prealloc, not this tracepoint.
 #define C_ALLOC_CR_BASE 4
 #define ALLOC_CR_SLOTS 5
 #define C_FREED_BLOCKS 9
