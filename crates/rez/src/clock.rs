@@ -218,8 +218,8 @@ fn segment_extremes(bytes: Vec<u8>) -> Result<Vec<(u64, i64)>, String> {
 }
 
 /// [`ClockOffsets`] of the recording made of `sources` in `archive`; `None`
-/// when it has no observation (a recording made before offsets were kept, or
-/// a Prometheus scrape converted from a 5.x archive).
+/// when it has no observation (a recording upgraded from a v2 `.rez` or a
+/// parquet file, which kept none).
 pub fn offsets(archive: &Archive, sources: &[SourceInfo]) -> Result<Option<ClockOffsets>, String> {
     Ok(ClockOffsets::of(&observations(archive, sources)?))
 }

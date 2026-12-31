@@ -33,6 +33,13 @@ the file if you were not given one; `rezolus record -o out.dendro` writes one.
    selection shows none; describe each recording with a selector.
    `describe_metrics` puts a `Sampler health` line under each metric of such
    a sampler.
+   A Clock section, when present, says a recording's row timestamps are
+   off the wall clock of the host that stamped them by the offset it gives
+   (the clock was stepped, or the host suspended, after the producer
+   started; `clock_sync` reads synchronized after a step and cannot show
+   it). Before lining that recording up with another host's by time, add
+   the offset to its timestamps. No section means no offset of 100 ms or
+   more was recorded.
 2. **`describe_metrics`** before any query. Metric names, types and labels
    come from the recording, not from memory. A counter is queried with
    `irate(name[1m])` (the per-step rate; `rate(name[5m])` is the average
