@@ -820,7 +820,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   counter and reopens it, at most once a second, once the kernel lists a
   reader CPU for its core, die or package again; it continues from where it
   stopped and keeps its index. While the core or package is offline its
-  series stays flat.
+  series stays flat. A core or package that is offline when the agent starts
+  is still not counted.
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a
