@@ -100,8 +100,9 @@ on Linux 6.12, and what does it add to the agent's cost per refresh?
 
   The load was the same in every run, and host CPU use and the migration rate
   were similar (51 to 63 migrations/s in the syscall runs, 61 to 66 in the
-  writeback runs) and did not follow the level. The cause is open. Pinning the agent is the next thing to try. Until then, a
-  cost comparison on this class cannot resolve a few percent.
+  writeback runs) and did not follow the level. The cause is open.
+  Pinning the agent is the next thing to try. Until then, a cost comparison on
+  this class cannot resolve a few percent.
 - **Agent CPU resolution.** Agent CPU in 10 ms ticks is 7–11 ticks per 60 s
   for one sampler. 5% of that is under one tick, so a single-sampler CPU
   comparison needs `schedstat` or a longer run.
