@@ -313,7 +313,10 @@ static __always_inline int handle_throttle_cfs_rq(struct cfs_rq* cfs_rq) {
     return 0;
 }
 
-static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
+// Called at the exit of unthrottle_cfs_rq (fexit) or, in the kprobe fallback,
+// at its entry. `at_exit` says which: only at exit is cfs_rq->throttled the
+// outcome of the call.
+static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq, bool at_exit) {
     int cpu = BPF_CORE_READ(cfs_rq, rq, cpu);
 
     // get the cgroup id
@@ -338,8 +341,8 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
 
     // nr_periods and nr_throttled are read by the period timer below, the
     // only place the kernel changes them. throttled_time is added to in
-    // unthrottle_cfs_rq itself, after this entry probe, so the value read here
-    // lacks this unthrottle's interval until the next read.
+    // unthrottle_cfs_rq itself: the fexit reads it with this unthrottle's
+    // interval, the kprobe fallback without it until the next read.
     u64 cgroup_throttled_time = BPF_CORE_READ(cfs_rq, tg, cfs_bandwidth.throttled_time);
 
     // benign race: the kernel counter is monotone, so the non-atomic
@@ -347,19 +350,44 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     // concurrent update and the next observation self-heals
     array_set_if_larger(&bandwidth_throttled_time, (u32)cgroup_id, cgroup_throttled_time);
 
+    // From v6.18 unthrottle_cfs_rq returns early, with the runqueue still
+    // throttled, when cfs_rq->runtime_enabled && runtime_remaining <= 0: a
+    // task still running in the kernel used the new runtime first (in v7.4
+    // update_curr, just before the check, charges what it ran since the last
+    // clock update). The throttle has not ended, so nothing is recorded and
+    // throttle_start is kept for the unthrottle that takes effect. Only
+    // throttle_cfs_rq sets throttled, and it cannot run on this runqueue
+    // between the call clearing throttled and returning: the caller holds this
+    // rq's lock, and nothing the call does reaches throttle_cfs_rq for this
+    // runqueue (checked in v5.8, v6.12, v6.18 and v7.4). So before v6.18 the
+    // check always passes. Nor does throttle_cfs_rq run, and stamp again,
+    // while the runqueue stays throttled: each of its callers returns first
+    // when the runqueue is throttled.
+    //
+    // The kprobe fallback fires at entry and cannot see the outcome. From
+    // v6.18 it records a throttle that the call leaves in place, up to that
+    // call, and the unthrottle that later takes effect finds throttle_start
+    // zeroed and records nothing.
+    if (at_exit && BPF_CORE_READ(cfs_rq, throttled))
+        return 0;
+
     u32 cgroup_runqueue_idx = cpu * MAX_CGROUPS + (u32)cgroup_id;
     u64* start_ts = bpf_map_lookup_elem(&throttle_start, &cgroup_runqueue_idx);
     if (!start_ts || *start_ts == 0)
         return 0;
 
     // The count, the time and the histogram are added here, when the throttle
-    // ends. From v6.18 unthrottle_cfs_rq can return with the runqueue still
-    // throttled; the throttle is then recorded up to this first call only.
+    // ends. A stamp later than now would underflow into the histogram's top
+    // bucket, so, as in the scheduler sampler, it is dropped rather than
+    // counted.
     u64 now = bpf_ktime_get_ns();
-    u64 duration = now - *start_ts;
-    array_add(&throttled_time, cgroup_id, duration);
-    array_incr(&throttled_count, cgroup_id);
-    histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);
+    u64 start = *start_ts;
+    if (now >= start) {
+        u64 duration = now - start;
+        array_add(&throttled_time, cgroup_id, duration);
+        array_incr(&throttled_count, cgroup_id);
+        histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);
+    }
 
     u64 zero = 0;
     bpf_map_update_elem(&throttle_start, &cgroup_runqueue_idx, &zero, BPF_ANY);
@@ -503,14 +531,16 @@ int BPF_KPROBE(throttle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
     return handle_throttle_cfs_rq(cfs_rq);
 }
 
-SEC("fentry/unthrottle_cfs_rq")
-int BPF_PROG(unthrottle_cfs_rq_fentry, struct cfs_rq* cfs_rq) {
-    return handle_unthrottle_cfs_rq(cfs_rq);
+// fexit, so the handler sees whether the call ended the throttle; the kprobe
+// fallback fires at entry. See handle_unthrottle_cfs_rq.
+SEC("fexit/unthrottle_cfs_rq")
+int BPF_PROG(unthrottle_cfs_rq_fexit, struct cfs_rq* cfs_rq) {
+    return handle_unthrottle_cfs_rq(cfs_rq, true);
 }
 
 SEC("kprobe/unthrottle_cfs_rq")
 int BPF_KPROBE(unthrottle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
-    return handle_unthrottle_cfs_rq(cfs_rq);
+    return handle_unthrottle_cfs_rq(cfs_rq, false);
 }
 
 // Events after which a cgroup's cpuset.cpus.effective, or the set of cgroups,

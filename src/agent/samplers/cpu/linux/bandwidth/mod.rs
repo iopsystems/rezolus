@@ -2,7 +2,7 @@
 //! * `tg_set_bandwidth` on 6.17+, else `tg_set_cfs_bandwidth` (fexit when the
 //!   kernel's BTF has it, else kprobe)
 //! * `throttle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
-//! * `unthrottle_cfs_rq` (fentry when the kernel's BTF has it, else kprobe)
+//! * `unthrottle_cfs_rq` (fexit when the kernel's BTF has it, else kprobe)
 //! * `sched_cfs_period_timer` (fexit when the kernel's BTF has it, else kprobe)
 //!
 //! And produces these stats:
@@ -122,7 +122,7 @@ const HOOKS: [(&str, &str, &str); 3] = [
     ),
     (
         "unthrottle_cfs_rq",
-        "unthrottle_cfs_rq_fentry",
+        "unthrottle_cfs_rq_fexit",
         "unthrottle_cfs_rq_kprobe",
     ),
     (
@@ -455,8 +455,8 @@ impl OpenSkelExt for ModSkel<'_> {
             self.progs.throttle_cfs_rq_kprobe.insn_cnt()
         );
         debug!(
-            "{NAME} unthrottle_cfs_rq_fentry() BPF instruction count: {}",
-            self.progs.unthrottle_cfs_rq_fentry.insn_cnt()
+            "{NAME} unthrottle_cfs_rq_fexit() BPF instruction count: {}",
+            self.progs.unthrottle_cfs_rq_fexit.insn_cnt()
         );
         debug!(
             "{NAME} unthrottle_cfs_rq_kprobe() BPF instruction count: {}",
@@ -569,7 +569,7 @@ mod tests {
         let all = [
             "throttle_cfs_rq_fentry",
             "throttle_cfs_rq_kprobe",
-            "unthrottle_cfs_rq_fentry",
+            "unthrottle_cfs_rq_fexit",
             "unthrottle_cfs_rq_kprobe",
             "sched_cfs_period_timer_fexit",
             "sched_cfs_period_timer_kprobe",
@@ -592,7 +592,7 @@ mod tests {
             loaded(&disabled),
             [
                 "throttle_cfs_rq_fentry",
-                "unthrottle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fexit",
                 "sched_cfs_period_timer_fexit",
                 "tg_set_bandwidth_fexit",
             ]
@@ -608,7 +608,7 @@ mod tests {
             loaded(&disabled),
             [
                 "throttle_cfs_rq_fentry",
-                "unthrottle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fexit",
                 "sched_cfs_period_timer_fexit",
                 "tg_set_cfs_bandwidth_fexit",
             ]
@@ -625,7 +625,7 @@ mod tests {
             loaded(&disabled),
             [
                 "throttle_cfs_rq_fentry",
-                "unthrottle_cfs_rq_fentry",
+                "unthrottle_cfs_rq_fexit",
                 "sched_cfs_period_timer_fexit",
                 "tg_set_bandwidth_kprobe",
             ]

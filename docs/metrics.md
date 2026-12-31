@@ -390,8 +390,11 @@ ends. Each throttle also adds one to `cgroup_cpu_throttled` and its length to
 the histogram is not. Values are bucketed to within 6.25%. Cgroups whose id is
 4096 or higher, and throttles that began before the agent started, are left
 out. From kernel 6.18 the kernel can try to end a throttle and leave it in
-place, when a task still running in the kernel has used the new runtime; the
-value then stops at the first attempt, here and in `cgroup_cpu_throttled_time`.
+place, when a task still running in the kernel has used the new runtime; such
+an attempt is not counted, and the throttle is recorded when it ends. Where
+the agent falls back to a kprobe (the kernel's BTF lacks `unthrottle_cfs_rq`,
+or fexit cannot attach), the value stops at the first attempt instead, here
+and in `cgroup_cpu_throttled_time`, and the throttle's count is still one.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from
