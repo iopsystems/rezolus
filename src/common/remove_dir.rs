@@ -168,6 +168,70 @@ mod tests {
         assert_eq!(left, dir);
     }
 
+    /// What [`a_report_to_a_closed_stderr_does_not_panic`] asks of the child
+    /// process it runs this test binary as.
+    const CHILD: &str = "REZOLUS_REMOVE_DIR_TEST_CHILD";
+
+    /// The child's half of [`a_report_to_a_closed_stderr_does_not_panic`]:
+    /// report a removal that fails, through [`remove_dir_or_report`] or,
+    /// as the control, `eprintln!`. Does nothing when run as a test of its
+    /// own.
+    #[test]
+    fn report_a_failed_removal_in_a_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(how) = std::env::var(CHILD) else {
+            return;
+        };
+        let parent = tempfile::tempdir().expect("a parent directory");
+        let dir = parent.path().join("buffer");
+        std::fs::create_dir(&dir).expect("the buffer directory");
+        std::fs::File::create(dir.join("segment")).expect("a file");
+        let read_only = std::fs::Permissions::from_mode(0o500);
+        std::fs::set_permissions(parent.path(), read_only).expect("a read-only parent");
+        let report = std::panic::catch_unwind(|| match how.as_str() {
+            "report" => remove_dir_or_report(&dir, "the buffer directory"),
+            _ => eprintln!("could not remove the buffer directory {}", dir.display()),
+        });
+        let writable = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(parent.path(), writable).expect("a writable parent");
+        assert!(report.is_ok(), "the report panicked");
+    }
+
+    /// A report on a stderr whose reader has gone (a closed pipe) does not
+    /// panic: on the way to an exit, a panic would end the process before the
+    /// removals that follow, or hang it in the viewer's panic hook. Run in a
+    /// child process, whose stderr is a pipe closed before it writes, with
+    /// `eprintln!`, which panics there, as the control. Not run as root,
+    /// which may remove the directory regardless.
+    #[test]
+    fn a_report_to_a_closed_stderr_does_not_panic() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let run = |how: &str| {
+            let mut child = std::process::Command::new(std::env::current_exe().expect("this test"))
+                .args([
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                    "common::remove_dir::tests::report_a_failed_removal_in_a_child",
+                ])
+                .env(CHILD, how)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("the child test");
+            drop(child.stderr.take());
+            let out = child.wait_with_output().expect("the child's exit");
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(stdout.contains("1 passed") || stdout.contains("1 failed"), "{stdout}");
+            out.status.success()
+        };
+        assert!(!run("eprintln"), "the control: eprintln! did not panic");
+        assert!(run("report"), "remove_dir_or_report panicked");
+    }
+
     /// A directory that is already gone is not an error.
     #[test]
     fn a_missing_directory_is_not_an_error() {
