@@ -46,8 +46,10 @@
 /// those in its smoothing window that pass. `magnitude` is computed from the
 /// smoothed value there, so it can be below the detection threshold.
 /// v10: on a quantile of a histogram scraped from Prometheus (recorded with
-/// its `_count` and `_sum` counters), that floor is 2 of the `le` bounds the
-/// histogram's observations reached in the recording, not 3 bucket widths.
+/// its `_count` and `_sum` counters) whose query returns one series, that
+/// floor is 2 of the `le` bounds the histogram's observations reached in the
+/// recording, not 3 bucket widths, unless the sample is at least 10 times
+/// its neighbourhood's level.
 pub const RECORD_SCHEMA_VERSION: u32 = 10;
 
 use serde::{Deserialize, Serialize};
