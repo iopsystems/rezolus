@@ -71,10 +71,11 @@ A, B, C are runs of programs of one sampler on different CPUs; X is the id.
    `src/agent/bpf/counters.rs:437`, through `publish_cgroup_sums`) and keeps
    no total of its own. What the old cgroup counted after the last refresh is
    still in the slot until the id is reused; if a new cgroup takes the id
-   before the next refresh, the zeroing erases it unread. Quick reuse is
-   likely: a css id comes from `cgroup_idr_alloc(&ss->css_idr, NULL, 2, 0, ...)`
-   in `css_create` (`kernel/cgroup/cgroup.c`), and `idr_alloc` returns the
-   lowest free id.
+   before the next refresh, the zeroing erases it unread. A freed id
+   is reused as soon as it is the lowest free one: `css_create`
+   (`kernel/cgroup/cgroup.c`) takes it from
+   `cgroup_idr_alloc(&ss->css_idr, NULL, 2, 0, ...)`, and `idr_alloc` returns
+   the lowest free id.
 
 How long the window of interleavings 1 and 2 lasts depends on preemption:
 - With preemption disabled, the window is the zeroing itself (the update
@@ -93,7 +94,8 @@ How long the window of interleavings 1 and 2 lasts depends on preemption:
   kernel such a run can be preempted inside the window. Other programs of the
   sampler on the same CPU then add and are erased, and the window lasts until
   the run is scheduled again. Runs of the same program on that CPU are
-  skipped by the kernel's recursion guard and lost anyway.
+  skipped by the kernel's recursion guard (for fentry/fexit, from 5.12) and
+  lost anyway.
 - Hooks that hold a runqueue lock (`sched_switch`,
   `throttle_cfs_rq`) and hardirq hooks are not preemptible on any kernel.
 
@@ -143,8 +145,8 @@ only after the slots are zero. This is not done here. For a later change:
 - The record pointer has to survive up to 320 helper calls. A ringbuf record
   is `PTR_TO_MEM`, which `is_spillable_regtype` does not accept on 5.8 or
   5.10 (`kernel/bpf/verifier.c`), so it must stay in a callee-saved register;
-  whether the compiler keeps it there for every sampler is a question for the
-  verifier on 5.8, under load.
+  whether the compiler keeps it there for every sampler needs a load test on
+  5.8.
 
 ## Designs that would lose less, not built
 
@@ -153,13 +155,14 @@ only after the slots are zero. This is not done here. For a later change:
 Keep two sets of counters per id and store `serial << 1 | bank` in the
 existing serial map. A run whose css serial number matches the stored word's
 takes the stored bank. A run that sees another serial number takes the other
-bank, which is already zero, and stores the new word. Two claimers read the
+bank, which userspace has already cleared, and stores the new word. Two claimers read the
 same old word and compute the same new one, so no compare-and-exchange is
 needed, and no run zeroes on the event path. With a full ringbuf the word is
 not stored, but every run still derives the same bank from the old word.
 Userspace reads and clears the retired bank after the announcement; nothing
 adds to it any more, since no run can still hold the freed task group (see
-below).
+below). The word must be stored before the record is submitted, or userspace
+could take the new bank for the retired one.
 
 The same enumeration of three one-add runs always gives 3, also when one of
 them fails to announce.
@@ -167,8 +170,9 @@ them fails to announce.
 Cost: a shift, a mask and an index offset on the known path (a few ALU
 instructions more than today), and twice the counter memory. Open: an id
 reused twice before userspace has cleared the retired bank would add to a
-bank that still holds counts; userspace would have to detect that and the
-loader size the refresh to make it rare. Interleaving 5 also stays unless
+bank that still holds counts; userspace would have to mark a bank
+clean once it has cleared it, and a run that finds the other bank not clean
+would have to fall back to zeroing in place. Interleaving 5 also stays unless
 userspace reads the retired bank before clearing it.
 
 ### A serial number per CPU
@@ -218,14 +222,16 @@ This design is not lossless either, because of interleaving 5's mechanism:
 userspace keeps no total, so what the old cgroup counted after the last
 refresh would be erased unread, where today it stays readable until the id is
 reused. A job that starts and ends between two refreshes would read 0.
-Userspace would have to read the slot before it is zeroed: for example, the
-release hook sends the id, and userspace folds the slot into a total before
-the zeroing, which then cannot happen in the hook.
+The hook would have to save the counts itself: add the slot's copies into a
+second map keyed by id, then zero them, and userspace would publish that map
+under the old labels. Userspace cannot do the zeroing, because the id can be
+reused as soon as `css_free` returns. An id freed twice between two refreshes
+would merge two cgroups' last counts.
 
-With that fixed, the first-sight path keeps the serial number and the
-ringbuf send, for names, and stops zeroing; interleavings 1 to 4 cannot
-happen, since the slots are zero before the new cgroup exists. The known path
-is unchanged.
+With the counts saved in the hook, the first-sight path keeps the serial
+number and the ringbuf send, for names, and stops zeroing; interleavings 1 to
+4 cannot happen, since the slots are zero before the new cgroup exists. The
+known path is unchanged.
 
 Other costs and open points:
 - One program per sampler with per-cgroup counters (two for `cpu_bandwidth`),
