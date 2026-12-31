@@ -35,9 +35,15 @@ const OPT_IN_SAMPLERS: &[&str] = &[
     "xfs_log",
 ];
 
-/// Parts of samplers that were not merged from older ones, each on by default:
-/// a source the sampler can leave out.
-const SAMPLER_PARTS: &[(&str, &[&str])] = &[("hw_sensors", &["corsair_axi"])];
+/// Parts of samplers that were not merged from older ones: a source the
+/// sampler can leave out. Each is on by default unless `OPT_IN_PARTS` lists it.
+const SAMPLER_PARTS: &[(&str, &[&str])] =
+    &[("hw_sensors", &["corsair_axi"]), ("syscall", &["errors"])];
+
+/// Parts that are off unless the sampler's section turns them on, as
+/// (sampler, part). `syscall`'s `errors` adds work to every syscall exit, and
+/// its cost has not been measured yet.
+const OPT_IN_PARTS: &[(&str, &str)] = &[("syscall", "errors")];
 
 /// An old sampler, the part of the merged sampler it became, and whether it
 /// had a per-cgroup path (so its `cgroup_attribution` carries over).
@@ -255,15 +261,15 @@ impl Config {
             }
             let valid: Vec<&str> = MERGED_SAMPLERS
                 .iter()
-                .find(|(merged, _)| merged == name)
-                .map(|(_, parts)| parts.iter().map(|(_, part, _)| *part).collect())
-                .or_else(|| {
+                .filter(|(merged, _)| merged == name)
+                .flat_map(|(_, parts)| parts.iter().map(|(_, part, _)| *part))
+                .chain(
                     SAMPLER_PARTS
                         .iter()
-                        .find(|(sampler, _)| sampler == name)
-                        .map(|(_, parts)| parts.to_vec())
-                })
-                .unwrap_or_default();
+                        .filter(|(sampler, _)| sampler == name)
+                        .flat_map(|(_, parts)| parts.iter().copied()),
+                )
+                .collect();
             for part in self.samplers[name].parts_set() {
                 if !valid.contains(&part) {
                     warnings.push(format!(
@@ -280,14 +286,15 @@ impl Config {
         warnings
     }
 
-    /// Whether `part` of sampler `name` is on: its section's
-    /// switch, else on. The sampler's own `enabled` gates every part.
+    /// Whether `part` of sampler `name` is on: its section's switch, else
+    /// on, or off for a part in `OPT_IN_PARTS`. The sampler's own `enabled`
+    /// gates every part.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn part(&self, name: &str, part: &str) -> bool {
         self.samplers
             .get(name)
             .and_then(|v| v.part(part))
-            .unwrap_or(true)
+            .unwrap_or_else(|| !OPT_IN_PARTS.contains(&(name, part)))
     }
 
     pub fn log(&self) -> &Log {
@@ -965,6 +972,25 @@ mod tests {
         assert!(!c.enabled("hw_sensors"));
         let c = config("[defaults]\nenabled = false\n");
         assert!(!c.enabled("hw_sensors"));
+    }
+
+    #[test]
+    fn syscall_counts_errors_only_when_turned_on() {
+        let c = config("");
+        assert!(!c.part("syscall", "errors"));
+        assert!(c.part("syscall", "counts"));
+        assert!(c.part("syscall", "latency"));
+        let c = config("[samplers.syscall]\n");
+        assert!(!c.part("syscall", "errors"));
+        let c = config("[samplers.syscall]\nerrors = true\nlatency = false\n");
+        assert!(c.part("syscall", "errors"));
+        assert!(!c.part("syscall", "latency"));
+        assert!(c.part("syscall", "counts"));
+        assert!(c.unknown_names().is_empty(), "{:?}", c.unknown_names());
+        // only syscall has the part
+        let c = config("[samplers.blockio]\nerrors = true\n");
+        let w = c.unknown_names();
+        assert!(w.len() == 1 && w[0].contains("errors"), "{w:?}");
     }
 
     #[test]

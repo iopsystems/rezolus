@@ -6,12 +6,16 @@
 //! * `syscall` (part `counts`)
 //! * `cgroup_syscall` (part `counts`, with `cgroup_attribution`)
 //! * `syscall_latency` (part `latency`)
+//! * `syscall_errors` (part `errors`)
+//! * `cgroup_syscall_errors` (part `errors`, with `cgroup_attribution`)
 //!
 //! One program per hook: this sampler replaced `syscall_counts` and
 //! `syscall_latency`, which each had a program on `sys_enter`
 //! (docs/journal/2026-10-03-one-program-per-hook.md). The parts are the
-//! config options `counts` and `latency`, both on by default; a config that
-//! still names the old samplers is translated at load (`Config::load`).
+//! config options `counts` and `latency`, both on by default, and `errors`,
+//! off by default; a config that still names the old samplers is translated
+//! at load (`Config::load`). `Parts` (stats.rs) decides which programs load
+//! and which maps are created.
 
 const NAME: &str = "syscall";
 
@@ -27,6 +31,7 @@ use stats::*;
 use super::syscall_lut;
 use crate::agent::*;
 
+use libbpf_rs::skel::OpenSkel as _;
 use std::sync::Arc;
 
 unsafe impl plain::Plain for bpf::types::cgroup_info {}
@@ -39,29 +44,40 @@ impl_cgroup_info!(bpf::types::cgroup_info);
 static CGROUP_IDENTITY: metriken::group::SlotIdentity =
     metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_GROUPS);
 
-static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[&[
-    &CGROUP_SYSCALL_OTHER,
-    &CGROUP_SYSCALL_READ,
-    &CGROUP_SYSCALL_WRITE,
-    &CGROUP_SYSCALL_POLL,
-    &CGROUP_SYSCALL_LOCK,
-    &CGROUP_SYSCALL_TIME,
-    &CGROUP_SYSCALL_SLEEP,
-    &CGROUP_SYSCALL_SOCKET,
-    &CGROUP_SYSCALL_YIELD,
-    &CGROUP_SYSCALL_FILESYSTEM,
-    &CGROUP_SYSCALL_MEMORY,
-    &CGROUP_SYSCALL_PROCESS,
-    &CGROUP_SYSCALL_QUERY,
-    &CGROUP_SYSCALL_IPC,
-    &CGROUP_SYSCALL_TIMER,
-    &CGROUP_SYSCALL_EVENT,
-    &CGROUP_SYSCALL_SYNC,
-    &CGROUP_SYSCALL_TRANSFER,
-    &CGROUP_SYSCALL_EXEC,
-    &CGROUP_SYSCALL_CLONE,
-    &CGROUP_SYSCALL_METADATA,
-]];
+static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[
+    &[
+        &CGROUP_SYSCALL_OTHER,
+        &CGROUP_SYSCALL_READ,
+        &CGROUP_SYSCALL_WRITE,
+        &CGROUP_SYSCALL_POLL,
+        &CGROUP_SYSCALL_LOCK,
+        &CGROUP_SYSCALL_TIME,
+        &CGROUP_SYSCALL_SLEEP,
+        &CGROUP_SYSCALL_SOCKET,
+        &CGROUP_SYSCALL_YIELD,
+        &CGROUP_SYSCALL_FILESYSTEM,
+        &CGROUP_SYSCALL_MEMORY,
+        &CGROUP_SYSCALL_PROCESS,
+        &CGROUP_SYSCALL_QUERY,
+        &CGROUP_SYSCALL_IPC,
+        &CGROUP_SYSCALL_TIMER,
+        &CGROUP_SYSCALL_EVENT,
+        &CGROUP_SYSCALL_SYNC,
+        &CGROUP_SYSCALL_TRANSFER,
+        &CGROUP_SYSCALL_EXEC,
+        &CGROUP_SYSCALL_CLONE,
+        &CGROUP_SYSCALL_METADATA,
+    ],
+    &[
+        &CGROUP_SYSCALL_ERRORS_OTHER,
+        &CGROUP_SYSCALL_ERRORS_WOULD_BLOCK,
+        &CGROUP_SYSCALL_ERRORS_INTERRUPTED,
+        &CGROUP_SYSCALL_ERRORS_RESOURCE,
+        &CGROUP_SYSCALL_ERRORS_PERMISSION,
+        &CGROUP_SYSCALL_ERRORS_NOT_FOUND,
+        &CGROUP_SYSCALL_ERRORS_CONNECTION,
+    ],
+];
 
 fn handle_cgroup_info(data: &[u8]) -> i32 {
     process_cgroup_info::<bpf::types::cgroup_info>(data, &CGROUP_IDENTITY)
@@ -72,11 +88,20 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
-    let counts = config.part(NAME, "counts");
-    let latency = config.part(NAME, "latency");
-    if !counts && !latency {
+    let Some(parts) = Parts::new(
+        config.part(NAME, "counts"),
+        config.part(NAME, "latency"),
+        config.part(NAME, "errors"),
+        config.cgroup_attribution_or(NAME, true),
+    ) else {
         return Ok(None);
-    }
+    };
+    let Parts {
+        counts,
+        latency,
+        errors,
+        cgroup_attribution,
+    } = parts;
 
     // A part that is off backs none of its metrics, so its groups have no
     // members; bound them, or every snapshot would carry them empty (the
@@ -87,20 +112,15 @@ fn init(config: Arc<Config>) -> SamplerResult {
     if !latency {
         LATENCIES_ACQ.set_member_bound(0);
     }
+    if !errors {
+        ERRORS_ACQ.set_member_bound(0);
+    }
 
     let counters = COUNTERS.to_vec();
 
-    let cgroup_attribution = counts && config.cgroup_attribution_or(NAME, true);
-
-    // One of each tp_btf/raw_tp twin, and no exit program without latency.
-    let mut disabled: Vec<&'static str> = if kernel_has_btf() {
-        vec!["sys_enter_raw", "sys_exit_raw"]
-    } else {
-        vec!["sys_enter_btf", "sys_exit_btf"]
-    };
-    if !latency {
-        disabled.extend(["sys_exit_btf", "sys_exit_raw"]);
-    }
+    // One of each tp_btf/raw_tp twin, and no program on a hook no part needs.
+    let disabled = parts.disabled_programs(kernel_has_btf());
+    let left_out = parts.maps_left_out();
 
     let mut builder = BpfBuilder::new(
         &config,
@@ -116,8 +136,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
     .map("syscall_lut", syscall_lut())
     .disabled_programs(&disabled)
     // The switches are read-only data the verifier folds at load (see
-    // `counts`, `latency` and `cgroup_attribution` in mod.bpf.c); a part's
-    // maps and series exist only when it is on.
+    // `counts`, `latency`, `errors` and `cgroup_attribution` in mod.bpf.c);
+    // a part's maps and series exist only when it is on.
     .pre_load(move |open| {
         let rodata = open
             .maps
@@ -126,73 +146,19 @@ fn init(config: Arc<Config>) -> SamplerResult {
             .expect("the program declares read-only data");
         rodata.counts = counts as u8;
         rodata.latency = latency as u8;
+        rodata.errors = errors as u8;
         rodata.cgroup_attribution = cgroup_attribution as u8;
 
         // A part that is off has its maps left out of the object, as the
         // separate sampler's would have been (`start` alone is 32 MiB of
         // kernel memory). libbpf poisons the references to a map it does not
         // create, and those references sit in code the verifier removes.
-        let maps = &mut open.maps;
-        let mut skip: Vec<&mut libbpf_rs::OpenMapMut<'_>> = Vec::new();
-        if !latency {
-            skip.extend([
-                &mut maps.start,
-                &mut maps.other_latency,
-                &mut maps.read_latency,
-                &mut maps.write_latency,
-                &mut maps.poll_latency,
-                &mut maps.lock_latency,
-                &mut maps.time_latency,
-                &mut maps.sleep_latency,
-                &mut maps.socket_latency,
-                &mut maps.yield_latency,
-                &mut maps.filesystem_latency,
-                &mut maps.memory_latency,
-                &mut maps.process_latency,
-                &mut maps.query_latency,
-                &mut maps.ipc_latency,
-                &mut maps.timer_latency,
-                &mut maps.event_latency,
-                &mut maps.sync_latency,
-                &mut maps.transfer_latency,
-                &mut maps.exec_latency,
-                &mut maps.clone_latency,
-                &mut maps.metadata_latency,
-            ]);
-        }
-        if !counts {
-            skip.push(&mut maps.counters);
-        }
-        if !cgroup_attribution {
-            skip.extend([
-                &mut maps.cgroup_info,
-                &mut maps.cgroup_serial_numbers,
-                &mut maps.cgroup_syscall_other,
-                &mut maps.cgroup_syscall_read,
-                &mut maps.cgroup_syscall_write,
-                &mut maps.cgroup_syscall_poll,
-                &mut maps.cgroup_syscall_lock,
-                &mut maps.cgroup_syscall_time,
-                &mut maps.cgroup_syscall_sleep,
-                &mut maps.cgroup_syscall_socket,
-                &mut maps.cgroup_syscall_yield,
-                &mut maps.cgroup_syscall_filesystem,
-                &mut maps.cgroup_syscall_memory,
-                &mut maps.cgroup_syscall_process,
-                &mut maps.cgroup_syscall_query,
-                &mut maps.cgroup_syscall_ipc,
-                &mut maps.cgroup_syscall_timer,
-                &mut maps.cgroup_syscall_event,
-                &mut maps.cgroup_syscall_sync,
-                &mut maps.cgroup_syscall_transfer,
-                &mut maps.cgroup_syscall_exec,
-                &mut maps.cgroup_syscall_clone,
-                &mut maps.cgroup_syscall_metadata,
-            ]);
-        }
-        for map in skip {
-            if let Err(e) = map.set_autocreate(false) {
-                debug!("{NAME}: could not leave a map out of the object: {e}");
+        for mut map in open.open_object_mut().maps_mut() {
+            let name = map.name().to_string_lossy().to_string();
+            if left_out.iter().any(|m| *m == name) {
+                if let Err(e) = map.set_autocreate(false) {
+                    debug!("{NAME}: could not leave map {name} out of the object: {e}");
+                }
             }
         }
     });
@@ -213,10 +179,23 @@ fn init(config: Arc<Config>) -> SamplerResult {
         }
     }
 
-    if cgroup_attribution {
+    if errors {
+        builder = builder.counters("syscall_errors", ERRORS.to_vec(), &ERRORS_ACQ);
+    }
+
+    if counts && cgroup_attribution {
         for (map, counter) in CGROUP_COUNTERS {
             builder = builder.cgroup_counters(map, counter, &CGROUP_COUNTERS_ACQ, &CGROUP_IDENTITY);
         }
+    }
+
+    if errors && cgroup_attribution {
+        for (map, counter) in CGROUP_ERRORS {
+            builder = builder.cgroup_counters(map, counter, &CGROUP_ERRORS_ACQ, &CGROUP_IDENTITY);
+        }
+    }
+
+    if cgroup_attribution {
         builder = builder.ringbuf_handler("cgroup_info", handle_cgroup_info);
     }
 
@@ -257,7 +236,15 @@ impl SkelExt for ModSkel<'_> {
             "cgroup_syscall_exec" => &self.maps.cgroup_syscall_exec,
             "cgroup_syscall_clone" => &self.maps.cgroup_syscall_clone,
             "cgroup_syscall_metadata" => &self.maps.cgroup_syscall_metadata,
+            "cgroup_syscall_errors_other" => &self.maps.cgroup_syscall_errors_other,
+            "cgroup_syscall_errors_would_block" => &self.maps.cgroup_syscall_errors_would_block,
+            "cgroup_syscall_errors_interrupted" => &self.maps.cgroup_syscall_errors_interrupted,
+            "cgroup_syscall_errors_resource" => &self.maps.cgroup_syscall_errors_resource,
+            "cgroup_syscall_errors_permission" => &self.maps.cgroup_syscall_errors_permission,
+            "cgroup_syscall_errors_not_found" => &self.maps.cgroup_syscall_errors_not_found,
+            "cgroup_syscall_errors_connection" => &self.maps.cgroup_syscall_errors_connection,
             "counters" => &self.maps.counters,
+            "syscall_errors" => &self.maps.syscall_errors,
             "syscall_lut" => &self.maps.syscall_lut,
             "other_latency" => &self.maps.other_latency,
             "read_latency" => &self.maps.read_latency,

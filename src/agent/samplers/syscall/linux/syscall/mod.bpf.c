@@ -10,7 +10,8 @@
 
 // One program per syscall hook for the `syscall` sampler: `sys_enter` counts
 // the syscall (and attributes it to a cgroup) and stamps its start, and
-// `sys_exit` turns the stamp into a latency. Each part is switched by
+// `sys_exit` turns the stamp into a latency and counts a failed call by its
+// error class. Each part is switched by
 // read-only data written before load, so a part that is off is not in the
 // loaded program. Before this the counts and the latencies were two samplers
 // with a program each on `sys_enter`, and each program on a hook pays its own
@@ -23,8 +24,14 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include "errors.h"
 
 #define COUNTER_GROUP_WIDTH 24
+// The op classes: the counters in use in a bank of `counters`.
+#define OP_CLASSES 21
+// A bank of `syscall_errors`: OP_CLASSES runs of SYSCALL_ERROR_CLASSES
+// counters (147), rounded up to whole cachelines (152).
+#define ERRORS_GROUP_WIDTH 152
 #define HISTOGRAM_BUCKETS HISTOGRAM_BUCKETS_POW_3
 #define HISTOGRAM_POWER 3
 #define MAX_CPUS 1024
@@ -39,9 +46,11 @@
 const volatile __u8 cgroup_attribution = 0;
 
 // The sampler's parts, the config options `counts` and `latency` (both on by
-// default). With `latency` off the `sys_exit` programs are not loaded either.
+// default) and `errors` (off by default). With `latency` and `errors` both off
+// the `sys_exit` programs are not loaded.
 const volatile __u8 counts = 0;
 const volatile __u8 latency = 0;
+const volatile __u8 errors = 0;
 
 // dummy instance for skeleton to generate definition
 struct cgroup_info _cgroup_info = {};
@@ -85,6 +94,21 @@ struct {
     __type(value, u64);
     __uint(max_entries, MAX_SYSCALL_ID);
 } syscall_lut SEC(".maps");
+
+/*
+ * errors: failed calls by op and error class, one bank per CPU. Counter
+ * `op * SYSCALL_ERROR_CLASSES + class` of CPU `cpu`'s bank is at
+ * `cpu * ERRORS_GROUP_WIDTH` plus that; userspace sums the banks (the
+ * `Counters` layout in bpf/counters.rs).
+ */
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CPUS* ERRORS_GROUP_WIDTH);
+} syscall_errors SEC(".maps");
 
 /*
  * latency: the start stamp per thread, at pid_slot(tid), and one histogram
@@ -440,6 +464,108 @@ struct {
     __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
 } cgroup_syscall_metadata SEC(".maps");
 
+/*
+ * per-cgroup failed calls, by error class only (summed over the ops): the
+ * `op` times class breakdown per cgroup would be 147 maps of 512 KiB
+ */
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_other SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_would_block SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_interrupted SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_resource SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_permission SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_not_found SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(map_flags, BPF_F_MMAPABLE);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, MAX_CGROUPS * CGROUP_SHARDS);
+} cgroup_syscall_errors_connection SEC(".maps");
+
+// A new cgroup reuses the slot of one that is gone: zero the slot in every
+// per-cgroup map of the parts that are on. Both programs check for a new
+// cgroup, sys_exit only on a failed call when `errors` is on: a task moved to
+// another cgroup while it was in a call can reach sys_exit in the new cgroup
+// first.
+static __always_inline void zero_cgroup_slot(u32 cgroup_id) {
+    if (counts) {
+        cgroup_zero(&cgroup_syscall_other, cgroup_id);
+        cgroup_zero(&cgroup_syscall_read, cgroup_id);
+        cgroup_zero(&cgroup_syscall_write, cgroup_id);
+        cgroup_zero(&cgroup_syscall_poll, cgroup_id);
+        cgroup_zero(&cgroup_syscall_lock, cgroup_id);
+        cgroup_zero(&cgroup_syscall_time, cgroup_id);
+        cgroup_zero(&cgroup_syscall_sleep, cgroup_id);
+        cgroup_zero(&cgroup_syscall_socket, cgroup_id);
+        cgroup_zero(&cgroup_syscall_yield, cgroup_id);
+        cgroup_zero(&cgroup_syscall_filesystem, cgroup_id);
+        cgroup_zero(&cgroup_syscall_memory, cgroup_id);
+        cgroup_zero(&cgroup_syscall_process, cgroup_id);
+        cgroup_zero(&cgroup_syscall_query, cgroup_id);
+        cgroup_zero(&cgroup_syscall_ipc, cgroup_id);
+        cgroup_zero(&cgroup_syscall_timer, cgroup_id);
+        cgroup_zero(&cgroup_syscall_event, cgroup_id);
+        cgroup_zero(&cgroup_syscall_sync, cgroup_id);
+        cgroup_zero(&cgroup_syscall_transfer, cgroup_id);
+        cgroup_zero(&cgroup_syscall_exec, cgroup_id);
+        cgroup_zero(&cgroup_syscall_clone, cgroup_id);
+        cgroup_zero(&cgroup_syscall_metadata, cgroup_id);
+    }
+
+    if (errors) {
+        cgroup_zero(&cgroup_syscall_errors_other, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_would_block, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_interrupted, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_resource, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_permission, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_not_found, cgroup_id);
+        cgroup_zero(&cgroup_syscall_errors_connection, cgroup_id);
+    }
+}
+
 // `btf` is a compile-time constant from each program below: the tp_btf
 // program reads the task group through a BTF task pointer, the raw_tp one
 // through bpf_probe_read_kernel() (see current_task_group() in cgroup.h).
@@ -480,28 +606,7 @@ static __always_inline void count_syscall(long id, bool btf) {
                                              &cgroup_info);
 
             if (ret == 0) {
-                // New cgroup detected, zero all counters
-                cgroup_zero(&cgroup_syscall_other, cgroup_id);
-                cgroup_zero(&cgroup_syscall_read, cgroup_id);
-                cgroup_zero(&cgroup_syscall_write, cgroup_id);
-                cgroup_zero(&cgroup_syscall_poll, cgroup_id);
-                cgroup_zero(&cgroup_syscall_lock, cgroup_id);
-                cgroup_zero(&cgroup_syscall_time, cgroup_id);
-                cgroup_zero(&cgroup_syscall_sleep, cgroup_id);
-                cgroup_zero(&cgroup_syscall_socket, cgroup_id);
-                cgroup_zero(&cgroup_syscall_yield, cgroup_id);
-                cgroup_zero(&cgroup_syscall_filesystem, cgroup_id);
-                cgroup_zero(&cgroup_syscall_memory, cgroup_id);
-                cgroup_zero(&cgroup_syscall_process, cgroup_id);
-                cgroup_zero(&cgroup_syscall_query, cgroup_id);
-                cgroup_zero(&cgroup_syscall_ipc, cgroup_id);
-                cgroup_zero(&cgroup_syscall_timer, cgroup_id);
-                cgroup_zero(&cgroup_syscall_event, cgroup_id);
-                cgroup_zero(&cgroup_syscall_sync, cgroup_id);
-                cgroup_zero(&cgroup_syscall_transfer, cgroup_id);
-                cgroup_zero(&cgroup_syscall_exec, cgroup_id);
-                cgroup_zero(&cgroup_syscall_clone, cgroup_id);
-                cgroup_zero(&cgroup_syscall_metadata, cgroup_id);
+                zero_cgroup_slot(cgroup_id);
             }
 
             switch (group) {
@@ -611,28 +716,90 @@ static __always_inline long exit_syscall_nr(struct pt_regs* regs, bool btf) {
 // `vfork` (syscall_lut()).
 #define CLONE_GROUP 19
 
-// `ret` is the call's return value, sys_exit's second argument.
-static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool btf) {
-    if (!latency) {
-        return 0;
+// The op class of a syscall: its group in `syscall_lut`, 0 (other) for one
+// the table leaves out.
+static __always_inline u32 syscall_op(u32 syscall_id) {
+    u32 group = 0;
+
+    if (syscall_id < MAX_SYSCALL_ID) {
+        u32* counter_offset = bpf_map_lookup_elem(&syscall_lut, &syscall_id);
+
+        if (counter_offset && *counter_offset && *counter_offset < OP_CLASSES) {
+            group = (u32)*counter_offset;
+        }
     }
 
+    return group;
+}
+
+// Count a failed call of class `class` (syscall_error_class(), not
+// SYSCALL_NOT_AN_ERROR) by op, and with `cgroup_attribution` by class in the
+// calling task's cgroup. The op is looked up again rather than shared with the
+// latency path, which keeps that path as it was; the second lookup is paid
+// only by a failed call with both parts on.
+static __always_inline void count_syscall_error(u32 syscall_id, int class, bool btf) {
+    if (class < 0 || class >= SYSCALL_ERROR_CLASSES) {
+        return;
+    }
+
+    u32 op = syscall_op(syscall_id);
+    u32 idx = ERRORS_GROUP_WIDTH * bpf_get_smp_processor_id() + op * SYSCALL_ERROR_CLASSES +
+              (u32)class;
+    array_incr(&syscall_errors, idx);
+
+    if (!cgroup_attribution) {
+        return;
+    }
+
+    u32 cgroup_id = 0;
+    u64 serial_nr = 0;
+    struct task_group* tg = current_task_group(btf, &cgroup_id, &serial_nr);
+    if (!tg || cgroup_id >= MAX_CGROUPS) {
+        return;
+    }
+
+    if (handle_new_cgroup_read(&tg->css, cgroup_id, serial_nr, &cgroup_serial_numbers,
+                               &cgroup_info) == 0) {
+        zero_cgroup_slot(cgroup_id);
+    }
+
+    switch (class) {
+    case SYSCALL_ERROR_WOULD_BLOCK:
+        cgroup_incr(&cgroup_syscall_errors_would_block, cgroup_id);
+        break;
+    case SYSCALL_ERROR_INTERRUPTED:
+        cgroup_incr(&cgroup_syscall_errors_interrupted, cgroup_id);
+        break;
+    case SYSCALL_ERROR_RESOURCE:
+        cgroup_incr(&cgroup_syscall_errors_resource, cgroup_id);
+        break;
+    case SYSCALL_ERROR_PERMISSION:
+        cgroup_incr(&cgroup_syscall_errors_permission, cgroup_id);
+        break;
+    case SYSCALL_ERROR_NOT_FOUND:
+        cgroup_incr(&cgroup_syscall_errors_not_found, cgroup_id);
+        break;
+    case SYSCALL_ERROR_CONNECTION:
+        cgroup_incr(&cgroup_syscall_errors_connection, cgroup_id);
+        break;
+    default:
+        cgroup_incr(&cgroup_syscall_errors_other, cgroup_id);
+        break;
+    }
+}
+
+// The latency of the call that is returning, from the stamp sys_enter took.
+// `ret` is the call's return value.
+static __always_inline void record_latency(u32 syscall_id, long ret) {
     u64 id = bpf_get_current_pid_tgid();
     u64 *start_ts, lat = 0;
     u32 slot = pid_slot(id), group = 0;
-
-    long nr = exit_syscall_nr(regs, btf);
-    if (nr < 0) {
-        return 0;
-    }
-
-    u32 syscall_id = nr;
 
     start_ts = bpf_map_lookup_elem(&start, &slot);
 
     // possible we missed the start
     if (!start_ts || *start_ts == 0) {
-        return 0;
+        return;
     }
 
     lat = bpf_ktime_get_ns() - *start_ts;
@@ -660,7 +827,7 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
     // x86_64 traces this return: arm64's ret_from_fork returns to user mode
     // without the syscall exit work that fires sys_exit.
     if (group == CLONE_GROUP && ret == 0) {
-        return 0;
+        return;
     }
 
     switch (group) {
@@ -727,6 +894,42 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
     default:
         histogram_incr(&other_latency, HISTOGRAM_POWER, lat);
         break;
+    }
+}
+
+// `ret` is the call's return value, sys_exit's second argument. The latency
+// is taken first, so that it does not include counting an error. With
+// `errors` on and `latency` off, a call that did not fail costs the number
+// read and one comparison.
+static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool btf) {
+    if (!latency && !errors) {
+        return 0;
+    }
+
+    int class = SYSCALL_NOT_AN_ERROR;
+    if (errors) {
+        class = syscall_error_class(ret);
+        if (!latency && class == SYSCALL_NOT_AN_ERROR) {
+            return 0;
+        }
+    }
+
+    // A tracer skips a call by setting its number to -1; such a call is left
+    // out of both parts. (A call a seccomp filter fails keeps its number and
+    // is counted with the filter's errno.)
+    long nr = exit_syscall_nr(regs, btf);
+    if (nr < 0) {
+        return 0;
+    }
+
+    u32 syscall_id = nr;
+
+    if (latency) {
+        record_latency(syscall_id, ret);
+    }
+
+    if (errors && class != SYSCALL_NOT_AN_ERROR) {
+        count_syscall_error(syscall_id, class, btf);
     }
 
     return 0;
