@@ -1,4 +1,5 @@
 mod cgroup;
+mod edac;
 mod meminfo;
 mod pagecache;
 mod slabinfo;
