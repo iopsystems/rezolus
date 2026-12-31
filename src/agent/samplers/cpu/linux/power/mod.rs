@@ -77,10 +77,11 @@
 //! when another member of the same metric (another package or core) is still
 //! read, the group's window advances over the flat series. A CPU whose scope
 //! was offline at startup is never opened. On a per-package PMU whose
-//! package had a die wholly offline at startup, the counter stays closed when
-//! a CPU of that die comes back first and is the reader, until a CPU of its
-//! startup die is the reader again. `energy-psys` follows the package
-//! of the first startup cpumask entry, the one that holds CPU0.
+//! package had a die wholly offline at startup, or whose topology could not be
+//! fully read then, the counter stays closed when a CPU of another die comes
+//! back first and is the reader, until a CPU of its startup die is the reader
+//! again. `energy-psys` follows the package of the first startup cpumask entry,
+//! the one that holds CPU0.
 //!
 //! # Why perf only
 //!

@@ -536,8 +536,9 @@ part as much as by vendor. Only what the hardware actually implements is
 reported, so the metric set differs between machines.
 
 Each PMU's `cpumask` states its counters' scope: a package-scope PMU names one
-CPU per package, a core-scope PMU one CPU per physical core with SMT siblings
-excluded. Core-scope metrics are indexed by that CPU id, so the id identifies a
+CPU per package (or per die, where the kernel counts per die), a core-scope PMU
+one CPU per physical core with SMT siblings excluded. Core-scope metrics are
+indexed by the CPU id it named when the agent started, so the id identifies a
 core — on hybrid parts this distinguishes P-cores from E-cores, which idle in
 different states. Package-scope metrics are indexed by the package's ordinal
 position in the mask instead, since the mask's CPU ids are sparse (`0,64` on a
@@ -562,12 +563,12 @@ off, the hardware simply is not there.
 |--------|-------------|----------|
 | `cpu_package_energy` | Cumulative package energy, including cores, uncore, and integrated graphics | id: package ordinal; unit: `microjoules` |
 | `cpu_cores_energy` | Cumulative energy for all cores in the package (Intel PP0) | id: package ordinal; unit: `microjoules` |
-| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU reading that core; unit: `microjoules` |
+| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU that read that core when the agent started; unit: `microjoules` |
 | `cpu_igpu_energy` | Cumulative integrated graphics energy | id: package ordinal; unit: `microjoules` |
 | `cpu_dram_energy` | Cumulative energy for the DRAM attached to the package | id: package ordinal; unit: `microjoules` |
 | `cpu_platform_energy` | Cumulative whole-platform energy (PSys) | id: always `0`; unit: `microjoules` |
-| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU reading that core; unit: `cycles` |
-| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU reading that core; unit: `cycles` |
+| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU that read that core when the agent started; unit: `cycles` |
+| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU that read that core when the agent started; unit: `cycles` |
 | `package_c1_residency` .. `package_c10_residency` | Cumulative TSC cycles a package spent in that idle state | id: package ordinal; unit: `cycles` |
 
 Only the domains and C-state levels the hardware implements appear; the rest are
