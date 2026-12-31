@@ -76,6 +76,21 @@ pub enum Finish {
 /// finalizing seals, so a finalized stream is one segment. A source's clock
 /// anchor is its first row's time. No source carries a `producer_epoch`.
 pub fn write_dendro(path: &Path, sources: &[Source], seal_rows: Option<usize>, finish: Finish) {
+    write_dendro_offsets(path, sources, seal_rows, finish, &|_, _| 0);
+}
+
+/// [`write_dendro`], staging row `r` of source `s` with the wall-clock offset
+/// `wall_offset(s, r)` (the wall clock at the row minus its timestamp, in
+/// nanoseconds) where [`write_dendro`] stages 0: a recording whose clock was
+/// stepped after its producer started. A finalized source's last offset is
+/// its last row's.
+pub fn write_dendro_offsets(
+    path: &Path,
+    sources: &[Source],
+    seal_rows: Option<usize>,
+    finish: Finish,
+    wall_offset: &dyn Fn(usize, usize) -> i64,
+) {
     let config = WriterConfig {
         seal: dendro::seal::SealPolicy {
             max_bytes: usize::MAX,
@@ -100,9 +115,10 @@ pub fn write_dendro(path: &Path, sources: &[Source], seal_rows: Option<usize>, f
         let staged = recorders
             .iter_mut()
             .zip(sources)
-            .filter_map(|(r, s)| {
+            .enumerate()
+            .filter_map(|(si, (r, s))| {
                 let (snapshot, ts) = s.rows.get(i)?;
-                Some(r.stage(snapshot, *ts, 0).unwrap())
+                Some(r.stage(snapshot, *ts, wall_offset(si, i)).unwrap())
             })
             .collect();
         writer.commit(staged).unwrap();
@@ -112,11 +128,16 @@ pub fn write_dendro(path: &Path, sources: &[Source], seal_rows: Option<usize>, f
             }
         }
     }
-    for (mut r, s) in recorders.into_iter().zip(sources) {
+    for (si, (mut r, s)) in recorders.into_iter().zip(sources).enumerate() {
         match finish {
             Finish::Finalized => {
                 let last = s.rows.last().map_or(ANCHOR, |(_, ts)| *ts);
-                r.finalize((last, 0)).unwrap();
+                let offset = s
+                    .rows
+                    .len()
+                    .checked_sub(1)
+                    .map_or(0, |i| wall_offset(si, i));
+                r.finalize((last, offset)).unwrap();
             }
             Finish::Live => r.sync().unwrap(),
         }
@@ -289,6 +310,27 @@ pub fn one_run(path: &Path, recordings: &[Recording<'_>]) {
         })
         .collect();
     write_dendro(path, &sources, None, Finish::Finalized);
+}
+
+/// [`one_run`], with each recording's row at tick `t` staged with the
+/// wall-clock offset `offset(t)`, in nanoseconds, and each stream sealed every
+/// `seal_rows` rows: a run whose clock observations a test chooses.
+pub fn one_run_offsets(
+    path: &Path,
+    recordings: &[(Recording<'_>, &dyn Fn(u64) -> i64)],
+    seal_rows: Option<usize>,
+) {
+    let sources: Vec<Source> = recordings
+        .iter()
+        .map(|(r, _)| Source {
+            labels: map(r.labels),
+            metadata: map(r.metadata),
+            rows: (0..TICKS).map(|t| one_run_row(r, t)).collect(),
+        })
+        .collect();
+    write_dendro_offsets(path, &sources, seal_rows, Finish::Finalized, &|s, t| {
+        (recordings[s].1)(t as u64)
+    });
 }
 
 /// A finalized dendro archive at `path` holding `recordings`, a source each,

@@ -1,6 +1,7 @@
 pub mod config_files;
 pub mod description_merge;
 mod logging;
+pub mod remove_dir;
 mod soc;
 pub use logging::{configure_logging, verbosity_to_level, Level, LogConfig, LogDrain};
 pub use soc::is_tegra_soc;
