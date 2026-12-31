@@ -32,6 +32,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The `gpu_nvidia` sampler records the video engines, which are separate
+  hardware from the SMs (#1194): `gpu_encoder_utilization`,
+  `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
+  (percent of NVML's sampling period), that period as
+  `gpu_video_utilization_sampling_period{engine}`, and `gpu_encoder_sessions`,
+  `gpu_encoder_fps_average` and `gpu_encoder_latency_average`. A query a GPU
+  does not support leaves its metrics absent rather than 0, and the startup
+  line names it; the averages are absent while there is no encoder session.
+  A GPU whose H.264 and HEVC encoder capacity queries both answer
+  `NOT_SUPPORTED` at startup is taken to have no encoder: its encoder
+  metrics stay absent and the startup line names it. Otherwise a GPU without
+  an engine that still answers 0 cannot be told from an idle one. A GPU that
+  cannot be opened on a refresh has these metrics absent for that sample.
+  Each refresh makes five more NVML calls per GPU (three without an
+  encoder). The viewer's GPU section has a Video Engines group.
 - `memory_edac`, a Linux sampler that counts memory errors per memory
   controller from the kernel's `ras:mc_event` tracepoint:
   `memory_errors_corrected` (corrected) and `memory_errors_uncorrected`

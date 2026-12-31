@@ -534,6 +534,114 @@
       ]
     },
     {
+      "when": {
+        "any": [
+          {
+            "present": "gpu_encoder_utilization"
+          },
+          {
+            "present": "gpu_decoder_utilization"
+          },
+          {
+            "present": "gpu_jpg_utilization"
+          },
+          {
+            "present": "gpu_ofa_utilization"
+          },
+          {
+            "present": "gpu_encoder_sessions"
+          }
+        ]
+      },
+      "then": [
+        {
+          "name": "Video Engines",
+          "id": "video",
+          "subgroups": [
+            {
+              "name": "Engine Utilization",
+              "description": "Percent of NVML's sampling period each video engine was busy. These engines are separate from the SMs, so a GPU busy encoding or decoding can show little GPU utilization. A GPU without an engine may still report 0% for it.",
+              "plots": [
+                {
+                  "kind": "gauge",
+                  "title": "Encoder %",
+                  "id": "video-encoder-pct",
+                  "unit": "percentage",
+                  "query": "sum by (id, vendor) (gpu_encoder_utilization) / 100",
+                  "percentage_range": true
+                },
+                {
+                  "kind": "gauge",
+                  "title": "Decoder %",
+                  "id": "video-decoder-pct",
+                  "unit": "percentage",
+                  "query": "sum by (id, vendor) (gpu_decoder_utilization) / 100",
+                  "percentage_range": true
+                },
+                {
+                  "kind": "gauge",
+                  "title": "JPEG %",
+                  "id": "video-jpg-pct",
+                  "unit": "percentage",
+                  "query": "sum by (id, vendor) (gpu_jpg_utilization) / 100",
+                  "percentage_range": true
+                },
+                {
+                  "kind": "gauge",
+                  "title": "Optical Flow %",
+                  "id": "video-ofa-pct",
+                  "unit": "percentage",
+                  "query": "sum by (id, vendor) (gpu_ofa_utilization) / 100",
+                  "percentage_range": true
+                }
+              ]
+            },
+            {
+              "name": "Encoder Sessions",
+              "description": "Active encoder sessions, their average frame rate, and the average encode latency NVML reports. The averages are absent while the session count is 0.",
+              "plots": [
+                {
+                  "kind": "gauge",
+                  "title": "Sessions",
+                  "id": "video-encoder-sessions",
+                  "unit": "count",
+                  "query": "sum by (id, vendor) (gpu_encoder_sessions)"
+                },
+                {
+                  "kind": "gauge",
+                  "title": "Average FPS",
+                  "id": "video-encoder-fps",
+                  "unit": "count",
+                  "query": "sum by (id, vendor) (gpu_encoder_fps_average)",
+                  "axis_label": "frames/s"
+                },
+                {
+                  "kind": "gauge",
+                  "title": "Average Latency",
+                  "id": "video-encoder-latency",
+                  "unit": "time",
+                  "query": "sum by (id, vendor) (gpu_encoder_latency_average)"
+                }
+              ]
+            },
+            {
+              "name": "NVML Sampling Period",
+              "description": "The period NVML computed each engine's utilization over. A period shorter than the sampling interval leaves part of each interval unseen; a longer one repeats a reading.",
+              "plots": [
+                {
+                  "kind": "gauge",
+                  "title": "Sampling Period",
+                  "id": "video-sampling-period",
+                  "unit": "time",
+                  "query": "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period)"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "AMD GPU Performance Counters",
       "id": "amd-pmu",
       "subgroups": [
