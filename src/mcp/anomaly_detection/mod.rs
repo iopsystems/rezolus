@@ -3313,9 +3313,9 @@ mod tests {
         // The floor is the neighbourhood's 20th percentile: a burst of
         // neighbours as high as the sample does not raise it, up to 32 of
         // the 40 here, the sample included.
-        for burst in [3, 32] {
+        for burst in [3usize, 32] {
             let mut raw = vec![1000.0; 100];
-            raw[50 - burst / 2..50 + (burst + 1) / 2].fill(10_000.0);
+            raw[50 - burst / 2..50 + burst.div_ceil(2)].fill(10_000.0);
             assert!(stands_out(&raw, (&[], &ladder), 50, None), "{burst}");
         }
         let mut raw = vec![1000.0; 100];
@@ -3327,7 +3327,11 @@ mod tests {
             let mut raw = vec![1000.0; 100];
             raw[..burst].fill(10_000.0);
             let ladder: Vec<f64> = raw.iter().map(|&v| (v > 1000.0) as u8 as f64).collect();
-            assert_eq!(stands_out(&raw, (&[], &ladder), 0, None), expected, "{burst}");
+            assert_eq!(
+                stands_out(&raw, (&[], &ladder), 0, None),
+                expected,
+                "{burst}"
+            );
         }
         // Downward, a tenth of the level is not enough.
         let mut raw = vec![10_000.0; 100];
@@ -3346,8 +3350,8 @@ mod tests {
     /// outliers are those the `streamed` one lists, judged by bucket widths
     /// alone, which every sample of such a burst passes; and it lists
     /// nothing outside them.
-    fn assert_bursts_listed(name: &str, bursts: &[std::ops::Range<usize>]) {
-        let in_burst = |i: &usize| bursts.iter().any(|burst| burst.contains(i));
+    fn assert_bursts_listed(name: &str, bursts: &[(usize, usize)]) {
+        let in_burst = |i: &usize| bursts.iter().any(|&(start, end)| (start..end).contains(i));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(format!("{name}.dendro"));
         let readers = scraped_recording(&path, &["scraped_count", "scraped_sum"], |i| {
@@ -3378,17 +3382,17 @@ mod tests {
     #[test]
     fn a_burst_one_reached_bound_up_at_the_start_is_reported() {
         // The median's first point is the second tick's.
-        assert_bursts_listed("start", &[1..11]);
+        assert_bursts_listed("start", &[(1, 11)]);
     }
 
     #[test]
     fn a_burst_one_reached_bound_up_in_the_middle_is_reported() {
-        assert_bursts_listed("middle", &[140..155]);
+        assert_bursts_listed("middle", &[(140, 155)]);
     }
 
     #[test]
     fn two_close_bursts_one_reached_bound_up_are_reported() {
-        assert_bursts_listed("two", &[100..106, 110..116]);
+        assert_bursts_listed("two", &[(100, 106), (110, 116)]);
     }
 
     #[test]
