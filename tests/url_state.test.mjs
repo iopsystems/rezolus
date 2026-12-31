@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     VIEW_KEYS,
+    CLEAR_PATCH,
     parseViewState,
     applyViewState,
     parseAnchor,
@@ -167,4 +168,10 @@ test('browser wrappers are inert without a window', () => {
     assert.deepEqual(readViewState(), parseViewState(''));
     assert.doesNotThrow(() => writeViewState({ node: 'x' }));
     assert.doesNotThrow(() => clearViewState());
+});
+
+test('the expanded chart panels\' keys are owned, and a full clear removes them', () => {
+    const search = '?capture=x&fidelity=1&contributors=1';
+    assert.deepEqual(ownedKeysIn(search), ['fidelity', 'contributors']);
+    assert.equal(applyViewState(search, CLEAR_PATCH), '?capture=x');
 });
