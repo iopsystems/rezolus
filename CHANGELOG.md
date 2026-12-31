@@ -46,6 +46,32 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   in its rate, so the plots do not show them. `[defaults] cgroup_attribution =
   true` also turns this on, so a configuration that sets it gains these series
   on upgrade. (#1532)
+- The viewer's expanded chart has a Fidelity panel, closed by default
+  (`fidelity=1` in the link opens it). It says whether the chart shows its
+  samples faithfully, and if not why, in words: a sampler read less often
+  than points are drawn ("Read every 1m, drawn every 1.8s"), too few samples
+  in view to draw a line, a hole in the samples the chart can show, a series
+  that starts after the view does or stops before it ends ("No sample of
+  queue_depth before 14:24:23", or for a counter or a histogram, whose first
+  sample is estimated, "The samples of ttft start at about 14:24:21"), or
+  irregular sampling; or that it cannot be told,
+  for a gauge histogram, a regex on the metric name or a view with no sample
+  near it. Below that, what one point is, how often points are drawn, how
+  many samples each covers, and per metric the query reads, its points in
+  view, median, shortest and longest interval, jitter and gaps with their
+  times. Intervals are measured from the samples' own timestamps. It
+  describes what the chart draws: the section's query (a histogram chart's
+  quantiles), the query the view ran itself, raw with SHOW SAMPLES, or the
+  heatmap; and the part of the chart a zoom shows. A histogram's quantiles
+  and heatmap, drawn once per histogram row whatever the step, are judged
+  at the rows' interval, and a strided heatmap at its stride. The expanded
+  chart's time axis now spans the range its query was run over, not just
+  the data, so a stretch with no sample is blank at its place. Closed, the
+  panel sends nothing; open, one request, and one more each time a rerun,
+  the heatmap switch or a settled zoom changes what is measured. The
+  figures are also
+  `/api/v1/fidelity`, which takes a range query's parameters; both viewers
+  answer it alike. (#1768)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent
@@ -510,6 +536,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A per-entity gauge heatmap drawn from cached data after a zoom or a
+  resize uses the width its columns were fetched at.** The 6.0 prereleases
+  used the width that the present window would give. (#1768)
+- **The Rezolus section's BPF Per-Sampler Execution Time, Clock Maximum
+  Error and Clock Estimated Error show the right time.** Their queries
+  divided a value in nanoseconds by 1e9 and the chart then read it as
+  nanoseconds, so each showed a time 1e9 too small: a 16 s maximum error
+  read 16 ns. Releases from 5.3.0 through 5.33.2 and the 6.0 prereleases have
+  this for BPF Per-Sampler Execution Time; the two clock plots are in no
+  tagged release. A recording from an agent that predates this change and sends
+  its section template (6.0.0-alpha.62 on) keeps the old queries, and shows
+  the values 1e9 too small unless viewed with `rezolus view
+  --registry-templates`.
 - **A disabled PMU sampler no longer takes hardware counters, and is no longer
   listed as `pmu-starved` in `rezolus status`.** The agent shared out the
   core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
@@ -685,9 +724,49 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   in its place. Its printed `Value` is still the smoothed one. Another spike
   in the same window, even one as high, can go unlisted. On series without
   the bucket floor, the samples beside a spike can still be listed instead
-  of it. Quantiles of histograms scraped from Prometheus can still be
-  over-reported. The sweep prints counts by kind. `extract-features` records
-  are schema 9. (#1743)
+  of it. On a quantile of a histogram scraped from Prometheus (recognized by
+  the `_count` and `_sum` counters recorded beside it) whose query returns
+  one series, the recorder's bucket is about 1% wide around each `le`
+  bound, so the floor counts bounds instead: a sample must be at least 2
+  bounds from its neighbours, or rise to at least 10 times their 20th
+  percentile and above a median: the lower of the whole series' median and
+  the median of the sample's stretch between trend changes. So a quantile
+  that hops between two adjacent bounds less than 10 times apart is not
+  listed, nor does a sample at or below that median beside a dip pass by
+  its size. Beside a dip several reached bounds deep, samples at the level
+  can still pass the 2-bound test and be listed: 7 of them after a dip of
+  12 samples to 10 bounds below the level. Beside a dip to a tenth of the
+  level or less, a hop above the median can still be listed. Each trend
+  change is moved to the step it marks before the stretch's median is
+  taken. A dip close to an end of the series, where a trend change is
+  placed at only one of its edges, can still have samples at the level
+  listed beside it: a dip of 12 samples that ends 8 samples before the end
+  lists 6 of those 8. A burst that ends shortly before a load to the same
+  level can be left out: a burst of 12 samples that ends 8 samples before
+  the load gets one trend change, at its start, and none of it is listed.
+  The 20th percentile is the level outside a burst of up to 16 samples at
+  an end of the series or beside a trend change, and up to 32 with at least
+  8 samples between it and either; in a longer burst the 20th percentile
+  rises with the burst. A sample is not above the median when half or more
+  of the samples, both in the series and in its stretch, are at its value or
+  higher; it is then listed only by the 2-bound test, however short each
+  burst is. The 2-bound test compares with the neighbours' trimmed mean,
+  which a long burst raises: a burst of less than 10 times the level that
+  fills much of the 20 samples either side can be listed only in part, or
+  not at all. Only the bounds that the histogram's observations reached
+  somewhere in the recording count: a jump is not counted as crossing a
+  bound that no observation reached. A fall to the next reached bound below
+  is not listed however far it falls, nor is a rise to the next reached
+  bound above to less than 10 times the level, nor a rise one bound up from
+  a level of 0 (an `le="0"` bound). When the selector matches several
+  histograms, such as two services exposing one name with different bounds,
+  the quantile is of their summed buckets, and the bounds counted are those
+  that either reached. The output says when a quantile was judged in bounds.
+  A quantile inside a larger expression (`histogram_quantile(0.5, X) *
+  1000`), and one of a scraped histogram recorded without both counters,
+  keep the floor of 3 bucket widths, so their hops between bounds are still
+  listed. The sweep prints counts by kind. `extract-features` records are
+  schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
