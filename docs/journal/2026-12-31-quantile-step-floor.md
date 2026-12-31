@@ -124,12 +124,13 @@ at every sigma:
 | 7 | 0.9 | 192 | 199 | 200 | 200 | 200 |
 
 Bucket hops in independent noise rarely make steps (6 of 2400 series).
-Correlated noise does, and as often or more without buckets: the reports
-come from the trend test's response to correlated noise, not from the
-buckets. Real quantiles are correlated: the median lag-1
-correlation in the longest stretch without a TrendChange (of at least 40
-samples) is 0.65 over the 33 quantiles not on a ladder that have such a
-stretch on cachecannon, and 0.49 over the 37 on c16.
+Correlated noise does, and without buckets as often or more (in all but
+one cell, 105 with buckets and 102 without): the reports come from the trend
+test's response to correlated noise, not from the buckets. Real quantiles
+are correlated: the median lag-1 correlation in the longest stretch without
+a TrendChange (of at least 40 samples) is 0.65 over the 33 quantiles not on
+a ladder that have such a stretch on cachecannon, and 0.49 over the 37 on
+c16.
 
 The same test counts the TrendChanges a 3-width floor on the change in
 the 20-sample upper medians would keep. In every correlated cell at powers 2
