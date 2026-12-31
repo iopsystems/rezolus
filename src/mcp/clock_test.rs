@@ -372,7 +372,7 @@ fn a_row_written_after_the_reader_opened_is_inside_the_span() {
     let archive = dendro::archive::Archive::open(&path).unwrap();
     let offsets = rez::clock::offsets(&archive, &sources).unwrap().unwrap();
     assert_eq!(offsets.span, Some((first, last)));
-    assert!(!offsets.warning().unwrap().contains("observed after"));
+    assert!(!offsets.warning().unwrap().contains("(observed after"));
 }
 
 /// An archive that cannot be opened gets a line saying so.

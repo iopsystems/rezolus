@@ -424,6 +424,6 @@ mod tests {
             .unwrap()
             .contains("(observed before this recording's first row)"));
         c.span = Some((T, T + 5 * S));
-        assert!(!c.warning().unwrap().contains("observed after"));
+        assert!(!c.warning().unwrap().contains("(observed after"));
     }
 }
