@@ -1107,6 +1107,22 @@ struct Samples<'a> {
 
 /// How many times its resolution (a histogram quantile's bucket width) a
 /// sample must deviate from its neighbourhood to be a point outlier.
+///
+/// TrendChanges and LevelShifts have no such floor, neither in bucket widths
+/// nor in a ladder's rungs: a step of one bucket that lasts is usually
+/// reported when the quantile's noise is well below a bucket. A lone sample
+/// one bucket off can be a value near a bucket edge falling either side of
+/// it. A step compares robust lines through
+/// `cusum::TREND_MIN_SEGMENT_POINTS` samples on each side (beside the split,
+/// or for the gap test half that many samples away from it), which leave a
+/// lone sample out; a change in which bucket holds the majority of those
+/// samples can still move a line by a bucket. In the journal's synthetic
+/// series, a floor of QUANTIZATION_MIN_STEPS widths hides every reported
+/// sustained step of one or two buckets, and at grouping power 2 a bucket is
+/// 12.5% to 25% of the quantile. When the quantile's noise spans several
+/// buckets (at grouping power 7 a bucket is under 1%), the step is judged
+/// against that noise, as on a series with no buckets. See
+/// docs/journal/2026-12-31-quantile-step-floor.md.
 const QUANTIZATION_MIN_STEPS: f64 = 3.0;
 
 /// How many rungs of its ladder (`Samples::ladder`) a sample must deviate
@@ -4153,5 +4169,171 @@ mod tests {
         );
         // A rate's band is its acquisition window, not a value resolution.
         assert!(value_resolution("irate(lat_count[1m])", &bands).is_empty());
+    }
+
+    /// A histogram quantile of grouping power `power` (2^power buckets per
+    /// power of two), as `histogram_quantile` reports it: each value the
+    /// upper edge of the bucket the true value fell in, with that bucket's
+    /// band width as its resolution. The true value is a level at a phase of
+    /// its bucket set by `seed`, with Gaussian noise of `sigma` times the
+    /// level and lag-1 correlation `rho` (AR(1); independent at 0), and from
+    /// sample 150 for `len` samples it is `steps` bucket widths (of the
+    /// level's bucket) lower.
+    fn quantized_step(
+        power: i32,
+        noise: (f64, f64),
+        step: (f64, usize),
+        seed: u64,
+    ) -> (Vec<f64>, Vec<Option<f64>>) {
+        let bucket = |value: f64| {
+            let width = 2_f64.powf(value.log2().floor() - power as f64);
+            (((value / width).floor() + 1.0) * width - 1.0, width - 1.0)
+        };
+        unquantized_step(power, noise, step, seed)
+            .into_iter()
+            .map(|value| {
+                let (end, w) = bucket(value);
+                (end, Some(w))
+            })
+            .unzip()
+    }
+
+    /// The true values behind `quantized_step`, before they are put in buckets.
+    fn unquantized_step(
+        power: i32,
+        (sigma, rho): (f64, f64),
+        (steps, len): (f64, usize),
+        seed: u64,
+    ) -> Vec<f64> {
+        let mut noise = seeded_noise(0x116 + seed * 7919);
+        let level = 110_000.0 * (1.0 + 0.1 * noise[299].abs().fract());
+        let width = 2_f64.powf(level.log2().floor() - power as f64);
+        for i in 1..noise.len() {
+            noise[i] = rho * noise[i - 1] + (1.0 - rho * rho).sqrt() * noise[i];
+        }
+        (0..300)
+            .map(|i| {
+                let step = if (150..150 + len).contains(&i) {
+                    steps * width
+                } else {
+                    0.0
+                };
+                level * (1.0 + sigma * noise[i]) - step
+            })
+            .collect()
+    }
+
+    /// Whether `result` has an anomaly of kind `kind` within 10 samples of
+    /// the edges of `quantized_step`'s step.
+    fn at_step_edge(result: &AnomalyDetectionResult, len: usize, kind: AnomalyType) -> bool {
+        result.anomalies.iter().any(|a| {
+            std::mem::discriminant(&a.anomaly_type) == std::mem::discriminant(&kind)
+                && (a.index.abs_diff(150) <= 10 || a.index.abs_diff(150 + len) <= 10)
+        })
+    }
+
+    /// A sustained step of one bucket is a TrendChange at grouping powers 2,
+    /// 3 and 7 when the quantile's own noise is well below a bucket: the
+    /// bucket floor of a point outlier (QUANTIZATION_MIN_STEPS) does not
+    /// apply to it. One bucket is 12.5% to 25% of the quantile at power 2, 6.25% to
+    /// 12.5% at power 3, and 0.4% to 0.8% at power 7.
+    #[test]
+    fn a_sustained_one_bucket_step_on_a_histogram_quantile_is_a_trend_change() {
+        for power in [2, 3, 7] {
+            for (seed, len) in [(0, 150), (1, 150), (2, 30), (3, 30)] {
+                let (values, resolution) = quantized_step(power, (0.0, 0.0), (1.0, len), seed);
+                let result = analyze_with_resolution(values, resolution);
+                assert!(
+                    at_step_edge(&result, len, AnomalyType::TrendChange),
+                    "power {power}, seed {seed}, {len} samples: {:?}",
+                    result.anomalies
+                );
+            }
+        }
+    }
+
+    /// Measurement, not a check (`--ignored --nocapture`): for each grouping
+    /// power, noise and step of `quantized_step`, how many of 20 seeds have a
+    /// TrendChange and a LevelShift at the step's edges, and how many of
+    /// those TrendChanges a floor of 3 bucket widths on the change in the
+    /// median would remove.
+    #[test]
+    #[ignore]
+    fn measure_sustained_quantile_steps() {
+        for power in [2, 3, 7] {
+            for sigma in [0.0, 0.01, 0.03] {
+                for len in [150, 30] {
+                    let mut line = format!("power {power} sigma {sigma} {len} samples:");
+                    for steps in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0] {
+                        let (mut trend, mut shift, mut floored) = (0, 0, 0);
+                        for seed in 0..20 {
+                            let (values, resolution) =
+                                quantized_step(power, (sigma, 0.0), (steps, len), seed);
+                            let width = resolution[100].unwrap() + 1.0;
+                            let change = (upper_median(&values[100..150])
+                                - upper_median(&values[150..150 + len.min(50)]))
+                            .abs();
+                            let result = analyze_with_resolution(values, resolution);
+                            let has_trend = at_step_edge(&result, len, AnomalyType::TrendChange);
+                            trend += has_trend as u32;
+                            shift += at_step_edge(&result, len, AnomalyType::LevelShift) as u32;
+                            floored += (has_trend && change < 3.0 * width) as u32;
+                        }
+                        line += &format!(" {steps}w TC {trend} LS {shift} floored {floored};");
+                    }
+                    println!("{line}");
+                }
+            }
+        }
+    }
+
+    /// Measurement, not a check (`--ignored --nocapture`): TrendChanges and
+    /// LevelShifts anywhere on 200 seeds of `quantized_step` with no step,
+    /// with independent noise and with noise of lag-1 correlation 0.5 and 0.9;
+    /// how many of the TrendChanges a floor of 3 bucket widths on the change
+    /// in the 20-sample upper medians would keep; and the series with any
+    /// TrendChange or LevelShift when the same noise is not put in buckets.
+    #[test]
+    #[ignore]
+    fn measure_unchanged_quantile() {
+        let changes = |result: &AnomalyDetectionResult| {
+            let t = trend_indices(result).len();
+            let l = result
+                .anomalies
+                .iter()
+                .filter(|a| matches!(a.anomaly_type, AnomalyType::LevelShift))
+                .count();
+            (t, l)
+        };
+        for rho in [0.0, 0.5, 0.9] {
+            for power in [2, 3, 7] {
+                for sigma in [0.003, 0.01, 0.03, 0.1] {
+                    let (mut trend, mut shift, mut series, mut kept, mut raw) = (0, 0, 0, 0, 0);
+                    for seed in 0..200 {
+                        let (values, resolution) =
+                            quantized_step(power, (sigma, rho), (0.0, 0), seed);
+                        let result = analyze_with_resolution(values.clone(), resolution.clone());
+                        let (t, l) = changes(&result);
+                        for i in trend_indices(&result) {
+                            let width = resolution[i].unwrap() + 1.0;
+                            let before = upper_median(&values[i.saturating_sub(20)..i]);
+                            let after = upper_median(&values[i..(i + 20).min(values.len())]);
+                            kept += ((before - after).abs() >= 3.0 * width) as u32;
+                        }
+                        trend += t;
+                        shift += l;
+                        series += (t + l > 0) as u32;
+                        let plain = unquantized_step(power, (sigma, rho), (0.0, 0), seed);
+                        let (t, l) = changes(&analyze_with_resolution(plain, vec![None; 300]));
+                        raw += (t + l > 0) as u32;
+                    }
+                    println!(
+                        "rho {rho} power {power} sigma {sigma}: \
+                         TC {trend} (kept by a 3-width floor {kept}) LS {shift} \
+                         in {series} of 200 series; unquantized {raw} of 200"
+                    );
+                }
+            }
+        }
     }
 }

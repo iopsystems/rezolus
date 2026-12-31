@@ -9,8 +9,9 @@ use std::sync::Arc;
 mod blocking;
 mod blockio;
 mod clock;
-mod cpu;
-#[cfg(target_os = "linux")]
+pub(crate) mod cpu;
+// Linux only, and compiled in tests everywhere so they run on macOS too.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod deferred;
 mod drivehealth;
 mod ext4;

@@ -764,6 +764,39 @@ fn amd_apu() -> Catalog {
     out
 }
 
+/// The video-engine metrics `gpu_nvidia` records on one NVIDIA GPU.
+const NVIDIA_VIDEO: [&str; 8] = [
+    "gpu_encoder_utilization",
+    "gpu_decoder_utilization",
+    "gpu_jpg_utilization",
+    "gpu_ofa_utilization",
+    "gpu_encoder_sessions",
+    "gpu_encoder_fps_average",
+    "gpu_encoder_latency_average",
+    "gpu_video_utilization_sampling_period",
+];
+
+/// One NVIDIA GPU recording every video-engine metric.
+fn nvidia_video() -> Catalog {
+    let gpu = || labels(&[("id", "0"), ("vendor", "nvidia")]);
+    let mut out = Catalog::default();
+    out.gauges.insert("gpu_utilization".into(), vec![gpu()]);
+    for name in NVIDIA_VIDEO {
+        if name == "gpu_video_utilization_sampling_period" {
+            out.gauges.insert(
+                name.into(),
+                ["encoder", "decoder", "jpg", "ofa"]
+                    .iter()
+                    .map(|engine| labels(&[("id", "0"), ("vendor", "nvidia"), ("engine", engine)]))
+                    .collect(),
+            );
+        } else {
+            out.gauges.insert(name.into(), vec![gpu()]);
+        }
+    }
+    out
+}
+
 /// An EFA host read by `network_efa`: two devices with one port each, every
 /// port and device counter the sampler publishes.
 fn efa() -> Catalog {
@@ -903,6 +936,7 @@ fn named_catalogs() -> Vec<(&'static str, Catalog)> {
         ("gpus-with-unparsed-id", gpus_with_unparsed_id()),
         ("intel-all-engines", intel_all_engines()),
         ("amd-apu", amd_apu()),
+        ("nvidia-video", nvidia_video()),
         ("efa", efa()),
         ("non-canonical-ids", non_canonical_ids()),
         ("macos", macos()),
@@ -985,6 +1019,52 @@ fn the_gpu_section_plots_what_gpu_amd_sysfs_adds_on_an_apu_only() {
 
     let other = render_generator(&intel_all_engines(), "/gpu", &ctx);
     assert!(!other.contains("gpu_rail_power"));
+}
+
+/// The checklist in `docs/principles.md` requires a test that the queries
+/// name each metric a sampler adds.
+#[test]
+fn the_gpu_section_plots_the_nvidia_video_engines_only_where_recorded() {
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let video = render_generator(&nvidia_video(), "/gpu", &ctx);
+    for name in NVIDIA_VIDEO {
+        assert!(video.contains(name), "{name} is not plotted");
+    }
+    assert!(group_names(&video).contains(&"Video Engines".to_string()));
+
+    let other = render_generator(&gpus(), "/gpu", &ctx);
+    assert!(!group_names(&other).contains(&"Video Engines".to_string()));
+}
+
+/// The Video Engines group shows when any one of its gating metrics is
+/// recorded, in the template as in the generator.
+#[test]
+fn the_video_engines_group_shows_with_any_one_engine_metric() {
+    let t = template();
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let gate = [
+        "gpu_encoder_utilization",
+        "gpu_decoder_utilization",
+        "gpu_jpg_utilization",
+        "gpu_ofa_utilization",
+        "gpu_encoder_sessions",
+    ];
+    for keep in gate {
+        let data = NVIDIA_VIDEO
+            .iter()
+            .filter(|m| **m != keep)
+            .fold(nvidia_video(), |c, m| c.without(m));
+        let generated = render_generator(&data, "/gpu", &ctx);
+        assert!(
+            group_names(&generated).contains(&"Video Engines".to_string()),
+            "no Video Engines group with only {keep}"
+        );
+        assert_eq!(
+            generated,
+            render_template(&t, &data, "/gpu", &ctx),
+            "{keep}"
+        );
+    }
 }
 
 #[test]
