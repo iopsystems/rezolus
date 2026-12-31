@@ -1569,6 +1569,26 @@ fn ladder_medians(raw: &[f64], changes: &[usize]) -> Vec<f64> {
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
+    // A TrendChange can lie several samples from the step it marks. Move
+    // each cut to the step: past the samples after it that are nearer the
+    // level before it, then back over the samples before it that are
+    // nearer the level after it, each level the median of the stretch as
+    // first cut.
+    let levels: Vec<f64> = (0..cuts.len())
+        .map(|k| upper_median(&raw[cuts[k]..cuts.get(k + 1).copied().unwrap_or(raw.len())]))
+        .collect();
+    for k in 1..cuts.len() {
+        let (before, after) = (levels[k - 1], levels[k]);
+        let end = cuts.get(k + 1).copied().unwrap_or(raw.len());
+        let is_before = |v: f64| (v - before).abs() < (v - after).abs();
+        let is_after = |v: f64| (v - after).abs() < (v - before).abs();
+        while cuts[k] + 1 < end && is_before(raw[cuts[k]]) {
+            cuts[k] += 1;
+        }
+        while cuts[k] > cuts[k - 1] + 1 && is_after(raw[cuts[k] - 1]) {
+            cuts[k] -= 1;
+        }
+    }
     let mut medians = Vec::with_capacity(raw.len());
     for (k, &start) in cuts.iter().enumerate() {
         let end = cuts.get(k + 1).copied().unwrap_or(raw.len());
@@ -3490,6 +3510,28 @@ mod tests {
     }
 
     #[test]
+    fn samples_at_the_level_beside_a_longer_dip_are_not_point_outliers() {
+        // A dip of 12 or 16 samples gets TrendChanges a few samples from its
+        // edges, and the stretch between them holds the dip and some samples
+        // at the level. Each cut is moved to the dip's edge before the
+        // stretch's median is taken, so that median is the dip's and those
+        // samples are not above the lower of the two medians.
+        for dip in [140..152, 140..156] {
+            let listed = listed_on_two_levels("long-dip", |i| !dip.contains(&i));
+            assert!(listed.iter().all(|i| dip.contains(i)), "{dip:?}: {listed:?}");
+        }
+    }
+
+    #[test]
+    fn a_load_after_a_short_idle_start_lists_no_load_sample() {
+        // Idle at 500 for the first 14 ticks, then a load at 10_000. The
+        // TrendChange at the load lies inside it; moved to the step, it
+        // leaves the load's first samples in the load's stretch.
+        let listed = listed_on_two_levels("short-idle", |i| i >= 14);
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+
+    #[test]
     fn a_repeating_dip_lists_no_sample_at_the_level() {
         // Three samples at the level, then one at a twentieth of it.
         let listed = listed_on_two_levels("repeating", |i| i % 4 != 3);
@@ -3558,16 +3600,18 @@ mod tests {
         assert!(medians[120..].iter().all(|&m| m == 10_000.0));
         // With no TrendChange it is the whole series' median throughout.
         assert!(ladder_medians(&raw, &[]).iter().all(|&m| m == 10_000.0));
-        let medians = ladder_medians(&raw, &[200]);
-        assert!(medians[..200].iter().all(|&m| m == 500.0));
-        assert!(medians[200..].iter().all(|&m| m == 10_000.0));
+        // A change away from the step is moved to it first.
+        for change in [110, 130, 200] {
+            let medians = ladder_medians(&raw, &[change]);
+            assert!(medians[..120].iter().all(|&m| m == 500.0), "{change}");
+            assert!(medians[120..].iter().all(|&m| m == 10_000.0), "{change}");
+        }
         // A stretch whose median is above the whole series' takes the
         // whole series'.
-        let mut raw = vec![10_000.0; 180];
-        raw.extend(vec![500.0; 120]);
-        let medians = ladder_medians(&raw, &[180]);
-        assert!(medians[..180].iter().all(|&m| m == 10_000.0));
-        assert!(medians[180..].iter().all(|&m| m == 500.0));
+        let mut raw = vec![10_000.0; 120];
+        raw.extend(vec![500.0; 180]);
+        let medians = ladder_medians(&raw, &[120]);
+        assert!(medians.iter().all(|&m| m == 500.0));
     }
 
     /// A median at 32, with 16 reached below it, and bursts where every
