@@ -429,7 +429,7 @@ test('the chart\'s axis spans the range its query was run over', async () => {
     assert.deepEqual(chartSpec(h).time_range, [0, 60]);
 });
 
-test('a per-entity heatmap, whose axis is of categories, is measured over its columns', async () => {
+test('a per-entity heatmap\'s time axis is pinned to the queried range, and a zoom is of that range', async () => {
     reset();
     const v = mount('?fidelity=1', {
         opts: { id: 'busy', title: 'Busy', type: 'line', style: 'heatmap' },
@@ -437,16 +437,38 @@ test('a per-entity heatmap, whose axis is of categories, is measured over its co
         data: [[0, 0, 1]],
     });
     await flush();
-    const spec = chartSpec(v);
-    assert.equal(spec.time_range, undefined);
+    assert.deepStrictEqual(chartSpec(v).time_range, [0, 60]);
     v.draw();
     await flush();
     assert.equal(asked.length, 1);
-    assert.deepEqual([asked[0].start, asked[0].end, asked[0].drawnStart, asked[0].drawnEnd], [10, 50, 0, 60]);
-    // A zoom in percent is of the columns' span.
+    assert.deepEqual([asked[0].start, asked[0].end, asked[0].drawnStart, asked[0].drawnEnd], [0, 60, null, null]);
+    // A zoom in percent is of the pinned axis, the queried range.
     v.state.singleChartsState.setZoom({ start: 50, end: 100 }, { source: 'local' });
     await settle();
     v.draw();
     await flush();
-    assert.deepEqual([asked[1].start, asked[1].end], [30, 50]);
+    assert.deepEqual([asked[1].start, asked[1].end, asked[1].drawnStart, asked[1].drawnEnd], [30, 60, 0, 60]);
+});
+
+test('a resize after the chart was fetched changes nothing in the panel and sends nothing', async () => {
+    reset();
+    setDisplayMode(true);
+    // What the section's fetch recorded on the plot (data.js plot.fetched).
+    const fetched = { start: 0, end: 60, step: 1, points: 300, drawnStart: 0, drawnEnd: 60 };
+    try {
+        globalThis.window.innerWidth = 2400;
+        const v = mount('?fidelity=1', { fetched });
+        await flush();
+        v.draw();
+        await flush();
+        assert.equal(asked.length, 1);
+        assert.equal(asked[0].points, 300);
+        globalThis.window.innerWidth = 700;
+        for (let i = 0; i < 3; i++) v.draw();
+        await flush();
+        assert.equal(asked.length, 1);
+    } finally {
+        delete globalThis.window.innerWidth;
+        reset();
+    }
 });

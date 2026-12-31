@@ -66,25 +66,126 @@ test('a chart drawn by a plain range query is measured with its parameters', asy
     assert.deepStrictEqual(calls.fidelity, [{ ...sent, points: null }]);
 });
 
-test('a chart drawn by a display query is measured with its budget', async () => {
-    reset();
-    setDisplayMode(true);
-    const { api, calls } = recorder();
+// A display response as crates/dashboard/src/display_wire.rs encodes it:
+// [u32 LE headerLen][JSON header][pad to 8B][six f64 LE columns per series].
+// Not decimated, so the page's tile cache serves any window inside it.
+const displayBody = (series) => {
+    const header = new TextEncoder().encode(JSON.stringify({
+        resultType: 'matrix',
+        budget: 100,
+        series: series.map(({ metric, t }) => ({ metric, n: t.length })),
+    }));
+    const start = Math.ceil((4 + header.length) / 8) * 8;
+    const n = series.reduce((acc, x) => acc + 6 * x.t.length, 0);
+    const buf = new ArrayBuffer(start + n * 8);
+    new DataView(buf).setUint32(0, header.length, true);
+    new Uint8Array(buf, 4).set(header);
+    const out = new Float64Array(buf, start);
+    let i = 0;
+    for (const { t } of series) {
+        for (let c = 0; c < 6; c++) for (const v of t) out[i++] = c === 0 ? v : 1;
+    }
+    return buf;
+};
+
+// The width the page measures a chart's budget from: with no chart cell,
+// half the window (data.js `pixelBudget`), so a budget of a quarter of
+// that, between 75 and 300.
+const setWindowWidth = (px) => { globalThis.window = { innerWidth: px }; };
+const BUDGET_AT = (px) => Math.round(Math.max(300, Math.min(1200, px / 2)) / 4);
+
+// Display responses recorded and answered with `body`; restore() puts the
+// transport back.
+const displayStub = (calls, body = () => displayBody([{ metric: {}, t: [1000, 1300] }])) => {
     const original = ViewerApi.queryRangeDisplay;
     ViewerApi.queryRangeDisplay = async (query, start, end, step, opts) => {
         calls.display.push({ query, start, end, step, points: opts.points, scope: opts.scope });
-        return { json: { status: 'error', error: 'not here' } };
+        const buf = body(query);
+        return buf ? { buffer: buf } : { json: { status: 'error', error: 'not here' } };
     };
+    return () => { ViewerApi.queryRangeDisplay = original; };
+};
+
+const percentilePlot = () => ({
+    promql_query: 'histogram_quantiles([0.5, 0.99], latency)',
+    opts: { id: 'p1', type: 'histogram', subtype: 'percentiles', title: 'Latency' },
+});
+
+for (const [name, mkPlot] of [['line', linePlot], ['quantile', percentilePlot]]) {
+    test(`a ${name} chart drawn by a display query is measured with the budget it was fetched with`, async () => {
+        reset();
+        setDisplayMode(true);
+        const { api, calls } = recorder();
+        const restore = displayStub(calls);
+        try {
+            setWindowWidth(1400);
+            const plot = mkPlot();
+            await api.processDashboardData(section([plot]), null, '/cpu');
+            assert.strictEqual(calls.display.length, 1);
+            const sent = calls.display[0];
+            assert.strictEqual(sent.points, BUDGET_AT(1400));
+            // The window is resized before the panel asks: the chart was
+            // drawn with the first budget, and is measured with it.
+            setWindowWidth(800);
+            const queries = api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' });
+            const params = api.chartQueryParams(plot, queries, meta);
+            assert.deepStrictEqual(params, {
+                ...sent, scope: plot.scope ?? null, rateMode: 'grid', drawnStart: 1000, drawnEnd: 1600,
+            });
+            assert.notStrictEqual(BUDGET_AT(800), sent.points);
+        } finally {
+            restore();
+            delete globalThis.window;
+            reset();
+        }
+    });
+}
+
+test('a display fetch that fell back to the plain matrix is measured as one', async () => {
+    reset();
+    setDisplayMode(true);
+    const { api, calls } = recorder();
+    const restore = displayStub(calls, () => null);
     try {
         const plot = linePlot();
         await api.processDashboardData(section([plot]), null, '/cpu');
         assert.strictEqual(calls.display.length, 1);
-        const sent = calls.display[0];
+        assert.strictEqual(calls.range.length, 1);
         const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), meta);
-        assert.deepStrictEqual(params, { ...sent, rateMode: 'grid' });
-        assert.ok(params.points > 0);
+        assert.deepStrictEqual(params, { ...calls.range[0], points: null });
     } finally {
-        ViewerApi.queryRangeDisplay = original;
+        restore();
+        reset();
+    }
+});
+
+test('a chart drawn from a cached tile is measured with the tile\'s budget and range', async () => {
+    reset();
+    setDisplayMode(true);
+    const { api, calls } = recorder();
+    const restore = displayStub(calls);
+    try {
+        setWindowWidth(1400);
+        await api.processDashboardData(section([linePlot()]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 1);
+        const first = calls.display[0];
+        // A narrower window and another layout: served from the tile.
+        setWindowWidth(800);
+        setRangeOverride({ start: 1100, end: 1200 });
+        const plot = linePlot();
+        await api.processDashboardData(section([plot]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 1, 'served from the tile');
+        const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), meta);
+        assert.deepStrictEqual(params, {
+            query: first.query, start: 1100, end: 1200, step: first.step, points: first.points,
+            drawnStart: 1000, drawnEnd: 1600, rateMode: 'grid', scope: ['u1'],
+        });
+        // A zoom of it keeps the tile's range as the drawn one.
+        const zoomed = zoomedParams(params, { startValue: 1_150_000, endValue: 1_200_000 });
+        assert.deepStrictEqual([zoomed.start, zoomed.drawnStart, zoomed.drawnEnd], [1150, 1000, 1600]);
+    } finally {
+        restore();
+        delete globalThis.window;
         reset();
     }
 });
@@ -96,6 +197,7 @@ test('a per-entity rate heatmap is measured at the step it was fetched with', as
     const long = { minTime: 1000, maxTime: 101000, interval: 1 };
     const { api, calls } = recorder(long);
     try {
+        setWindowWidth(1400);
         const plot = {
             promql_query: 'sum by (id) (irate(cpu_usage[5m]))',
             opts: { id: 'c2', type: 'line', title: 'CPU per core' },
@@ -104,9 +206,41 @@ test('a per-entity rate heatmap is measured at the step it was fetched with', as
         assert.strictEqual(calls.range.length, 1);
         const sent = calls.range[0];
         assert.ok(sent.step > 1, `${sent.step}`);
+        // Measured at the step the columns were fetched at, after a resize
+        // that would give another.
+        setWindowWidth(700);
         const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), long);
         assert.deepStrictEqual(params, { ...sent, points: null });
     } finally {
+        delete globalThis.window;
+        reset();
+    }
+});
+
+test('a per-entity gauge heatmap is measured with the budget it was fetched with', async () => {
+    reset();
+    setDisplayMode(true);
+    const { api, calls } = recorder();
+    const restore = displayStub(calls, () => displayBody([
+        { metric: { id: '0' }, t: [1000, 1300] }, { metric: { id: '1' }, t: [1000, 1300] },
+    ]));
+    try {
+        setWindowWidth(1400);
+        const plot = {
+            promql_query: 'sum by (id) (cpu_frequency)',
+            opts: { id: 'c3', type: 'gauge', title: 'Frequency per core' },
+        };
+        await api.processDashboardData(section([plot]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 1);
+        const sent = calls.display[0];
+        setWindowWidth(700);
+        const params = api.chartQueryParams(plot, api.buildEffectiveQueries(plot, { sectionRoute: '/cpu' }), meta);
+        assert.deepStrictEqual(params, {
+            ...sent, scope: null, rateMode: 'grid', drawnStart: 1000, drawnEnd: 1600,
+        });
+    } finally {
+        restore();
+        delete globalThis.window;
         reset();
     }
 });
@@ -392,4 +526,36 @@ test('fidelity=1 in the link opens the panel', () => {
     assert.strictEqual(parseViewState('?from=x').fidelity, false);
     assert.strictEqual(applyViewState('?time=raw', { fidelity: true }), '?time=raw&fidelity=1');
     assert.strictEqual(applyViewState('?fidelity=1', { fidelity: null }), '');
+});
+
+test('a per-entity gauge heatmap served from a cached tile keeps the tile\'s column width', async () => {
+    reset();
+    setDisplayMode(true);
+    const { api, calls } = recorder();
+    const restore = displayStub(calls, () => displayBody([
+        { metric: { id: '0' }, t: [1000, 1101, 1199, 1300] },
+        { metric: { id: '1' }, t: [1000, 1101, 1199, 1300] },
+    ]));
+    const gauge = () => ({
+        promql_query: 'sum by (id) (cpu_frequency)',
+        opts: { id: 'c3', type: 'gauge', title: 'Frequency per core' },
+    });
+    try {
+        // Fetched over 600 s with 300 buckets: 2 s columns.
+        setWindowWidth(2400);
+        await api.processDashboardData(section([gauge()]), null, '/cpu');
+        assert.strictEqual(calls.display[0].points, 300);
+        // A 100 s window at another budget would have 1 s columns; the
+        // tile's are 2 s wide.
+        setWindowWidth(1000);
+        setRangeOverride({ start: 1100, end: 1200 });
+        const plot = gauge();
+        await api.processDashboardData(section([plot]), null, '/cpu');
+        assert.strictEqual(calls.display.length, 1, 'served from the tile');
+        assert.deepStrictEqual(plot.time_data, [1100, 1198]);
+    } finally {
+        restore();
+        delete globalThis.window;
+        reset();
+    }
 });

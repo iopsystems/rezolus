@@ -1,4 +1,4 @@
-import { ChartsState, specTimeAxis } from '../charts/chart.js';
+import { ChartsState } from '../charts/chart.js';
 import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
@@ -8,7 +8,7 @@ import {
     FidelityPanel, FidelityRequests, zoomedParams, ZOOM_SETTLE_MS,
 } from './fidelity_panel.js';
 import { runCgroupVariants } from './cgroup_selection.js';
-import { isHistogramPlot, buildHistogramHeatmapSpec, resolvedStyle } from '../charts/metric_types.js';
+import { isHistogramPlot, buildHistogramHeatmapSpec } from '../charts/metric_types.js';
 import { collectGroupPlots } from './group_utils.js';
 import { readViewState, writeViewState } from '../ui/url_state.js';
 import { scopeText, parseScopeText } from './scope_text.js';
@@ -654,19 +654,12 @@ export const SingleChartView = {
         }
         // The chart's axis spans the range its data was queried over, not
         // the data's own extent, so a stretch with no sample shows as blank
-        // at its place, where the panel names it. A per-entity heatmap's
-        // axis is of categories, which `time_range` does not pin: it spans
-        // the columns drawn, and the panel describes those.
+        // at its place, where the panel names it. A heatmap's x axis is of
+        // time too (only its y axis is of categories), pinned the same way.
         const drawn = drawnParams();
-        let axis = null;
-        if (drawn && resolvedStyle(chartSpec) === 'heatmap') {
-            const times = specTimeAxis(chartSpec);
-            if (times && times.length >= 2) axis = [times[0], times[times.length - 1]];
-        } else if (drawn) {
-            chartSpec = { ...chartSpec, time_range: [drawn.start, drawn.end] };
-        }
+        if (drawn) chartSpec = { ...chartSpec, time_range: [drawn.start, drawn.end] };
         // Over the part of the axis the settled zoom shows.
-        const fidelityParams = () => (drawn ? zoomedParams(drawn, st.zoom, axis) : drawn);
+        const fidelityParams = () => (drawn ? zoomedParams(drawn, st.zoom) : drawn);
 
         return m('div.single-chart-view', [
             m('div.section-header-row', [

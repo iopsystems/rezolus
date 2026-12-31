@@ -52,40 +52,35 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const countsRows = (kind) => kind !== 'counter' && kind !== 'histogram';
 
 // The parameters of a chart's query (`params`) over the part of it the
-// chart shows: `axis`, `[start, end]` in seconds, when the chart's axis
-// spans less than the queried range (a per-entity heatmap's columns; the
-// expanded chart pins every other axis to `params`' range), narrowed by
-// `zoom` as ChartsState holds it (`startValue`/`endValue` in ms, or
-// `start`/`end` percentages of the axis). The range the data was fetched
-// over is kept as `drawnStart`/`drawnEnd`, since the chart is not fetched
-// again on a zoom and its points keep their bucket width. `params` itself
-// when that is the whole range.
-export const zoomedParams = (params, zoom, axis = null) => {
+// chart shows, narrowed by `zoom` as ChartsState holds it
+// (`startValue`/`endValue` in ms, or `start`/`end` percentages of the
+// axis, which the expanded chart pins to `params`' range). The range the
+// buckets were sized over is kept as `drawnStart`/`drawnEnd` (`params`'
+// own when it has them, a cached tile's wider range; else its range),
+// since the chart is not fetched again on a zoom and its points keep their
+// bucket width. `params` itself when that is the whole range.
+export const zoomedParams = (params, zoom) => {
     if (!params) return params;
-    let from = params.start;
-    let to = params.end;
-    if (Array.isArray(axis) && Number.isFinite(axis[0]) && Number.isFinite(axis[1]) && axis[1] > axis[0]) {
-        from = Math.max(axis[0], params.start);
-        to = Math.min(axis[1], params.end);
-        if (!(to > from)) {
-            from = params.start;
-            to = params.end;
-        }
-    }
-    let start = from;
-    let end = to;
+    let start = params.start;
+    let end = params.end;
     if (zoom && Number.isFinite(zoom.startValue) && Number.isFinite(zoom.endValue)) {
         start = zoom.startValue / 1000;
         end = zoom.endValue / 1000;
     } else if (zoom && Number.isFinite(zoom.start) && Number.isFinite(zoom.end)) {
-        const span = to - from;
-        start = from + (zoom.start / 100) * span;
-        end = from + (zoom.end / 100) * span;
+        const span = params.end - params.start;
+        start = params.start + (zoom.start / 100) * span;
+        end = params.start + (zoom.end / 100) * span;
     }
     start = Math.max(start, params.start);
     end = Math.min(end, params.end);
     if (!(end > start) || (start <= params.start && end >= params.end)) return params;
-    return { ...params, start, end, drawnStart: params.start, drawnEnd: params.end };
+    return {
+        ...params,
+        start,
+        end,
+        drawnStart: params.drawnStart ?? params.start,
+        drawnEnd: params.drawnEnd ?? params.end,
+    };
 };
 
 // One degraded reason (`Fidelity.degraded[i]`) in plain words.
