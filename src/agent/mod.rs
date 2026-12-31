@@ -184,11 +184,18 @@ pub fn run(config: PathBuf) {
         .build()
         .expect("failed to launch async runtime");
 
+    if let Some(warning) =
+        crate::agent::pmu::unknown_priority_warning(config.general().pmu_priority())
+    {
+        warn!("{warning}");
+    }
+
     // Decide the PMU allocation BEFORE anything opens an event, because a
     // pinned event that loses the race is not refused — it opens, never gets
     // scheduled, and reads nothing. Ranking here rather than inside the
     // samplers is also what makes one budget cover both ways they open events:
-    // `cpu_perf` goes through the BPF builder, the other four call
+    // `cpu_perf` goes through the BPF builder, the other five (`cpu_branch`,
+    // `cpu_dtlb`, `cpu_l3`, `cpu_frequency`, `cpu_power`) call
     // `perf_event::Builder` directly, and a refused sampler simply never runs
     // its `init`, so it cannot open anything either way.
     let available = crate::agent::pmu::probe_available();
@@ -346,6 +353,23 @@ fn log_sampler_health_summary() {
                      on the rest",
                     s.name
                 );
+                // The programs are a separate reason, so they get their own
+                // line, as they would for a sampler running everywhere.
+                let probes: Vec<String> = s
+                    .programs
+                    .iter()
+                    .filter(|p| p.verdict == ProbeVerdict::Broken)
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            p.label.as_deref().unwrap_or(&p.name),
+                            p.error.as_deref().unwrap_or("not attached")
+                        )
+                    })
+                    .collect();
+                if !probes.is_empty() {
+                    warn!("sampler {}: degraded — {}", s.name, probes.join(", "));
+                }
             }
             (SamplerState::PmuStarved { wants, free }, _) => {
                 unsupported += 1;
