@@ -207,6 +207,10 @@ export const defaultRangeFor = (meta) => {
 // step. Histograms still take a stride parameter (see
 // buildHistogramQuery / histogram_heatmap); gauges are sampled at step points.
 
+// The baseline's metric catalog (`/api/v1/metrics`): every metric it has, with
+// its series count. Both backends answer it from metadata, without a query.
+export const baselineCatalog = () => ViewerApi.getMetrics(null, 'baseline');
+
 const defaultGetMetadata = () => ViewerApi.getMetadata();
 const defaultQueryRange = (query, start, end, step, captureId = 'baseline', signal = undefined, rateMode = 'grid', scope = null) =>
     ViewerApi.queryRange(query, start, end, step, captureId, signal, rateMode, scope);
@@ -1686,6 +1690,12 @@ const createDataApi = ({
         },
     );
 
+    // A range query of the baseline over [start, end] at `step`, on the step
+    // grid, with `scope`: with start = end, `query` evaluated at that one
+    // instant.
+    const queryBaseline = (query, start, end, step, signal = undefined, scope = null) =>
+        queryRange(query, start, end, step, 'baseline', signal, 'grid', scope);
+
     return {
         executePromQLRangeQuery,
         currentMetadata,
@@ -1693,6 +1703,7 @@ const createDataApi = ({
         heatmapQueryParams,
         rangeQueryParams,
         fetchFidelity,
+        queryBaseline,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1714,6 +1725,7 @@ const {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
+    queryBaseline,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1741,6 +1753,7 @@ export {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
+    queryBaseline,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
