@@ -1549,6 +1549,8 @@ const initDashboard = (config = {}) => {
                                     applyResultToPlot,
                                     sectionRoute: `/${sectionKey}`,
                                     activeCgroupPattern: activeCgroupPattern ?? selectedCgroupSelection(`/${sectionKey}`),
+                                    comparing: !!compareMode,
+                                    instance: activeSection?.instance || null,
                                 }),
                             ]),
                         ]);
@@ -1631,8 +1633,10 @@ const initDashboard = (config = {}) => {
         },
         '/:section': {
             onmatch(params, requestedPath) {
-                // `time=raw` is a single chart's mode; a section is on the grid.
-                writeViewState({ time: null });
+                // `time=raw`, `fidelity=1` and `contributors=1` are a single
+                // chart's; a section is on the grid and has no Fidelity or Top
+                // cgroups panel.
+                writeViewState({ time: null, fidelity: null, contributors: null });
                 if (m.route.get() === requestedPath) {
                     return new Promise(function () {});
                 }

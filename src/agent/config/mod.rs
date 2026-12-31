@@ -329,7 +329,8 @@ impl Config {
     /// the sampler applies its own built-in default. Consumed by samplers that
     /// read cost-bearing sources off the sample cycle (`drivehealth`,
     /// `filesystem`, `memory_cgroup`, GPU PMUs, `gpu_amd_sysfs`, `hw_sensors`,
-    /// and `cpu_bandwidth`'s cpuset walk).
+    /// and `cpu_bandwidth`'s cpuset walk). `clock_sync` and `memory_edac` also
+    /// use it, for reads made on the sample cycle.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn sampler_interval(&self, name: &str) -> Option<std::time::Duration> {
         self.samplers
@@ -342,12 +343,12 @@ impl Config {
 
     /// Whether `name` attributes its events to the calling thread's cgroup
     /// (per-sampler override, falling back to the `defaults` section, then
-    /// off). The request-path samplers read it this way (`ext4_ops`,
-    /// `xfs_log`, `memory_pagecache`): with it off, the `cgroup_*` series are
-    /// absent and the path is not in the loaded program. The samplers whose
-    /// per-cgroup series predate the option (`cpu_usage`, `cpu_perf`,
-    /// `cpu_tlb_flush`, `scheduler`, `syscall`)
-    /// default it on; see `cgroup_attribution_or`.
+    /// off). The request-path samplers (`ext4_ops`, `xfs_log`,
+    /// `memory_pagecache`) and `memory_writeback` read it this way: with it
+    /// off, the `cgroup_*` series are absent and the path is not in the
+    /// loaded program. The samplers whose per-cgroup series predate the
+    /// option (`cpu_usage`, `cpu_perf`, `cpu_tlb_flush`, `scheduler`,
+    /// `syscall`) default it on; see `cgroup_attribution_or`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn cgroup_attribution(&self, name: &str) -> bool {
         self.cgroup_attribution_or(name, false)

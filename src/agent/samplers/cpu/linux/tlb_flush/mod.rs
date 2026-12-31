@@ -15,7 +15,7 @@
 //!
 //! - **ARM64**: Uses a kprobe on `tlb_finish_mmu` which is called after TLB
 //!   batch operations. This provides basic TLB flush counting without reason
-//!   breakdown (all flushes are counted as "unknown" reason).
+//!   breakdown (every batched flush is counted as "unknown").
 
 const NAME: &str = "cpu_tlb_flush";
 
@@ -105,6 +105,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         BpfProgStats {
             run_time: &BPF_RUN_TIME,
             run_count: &BPF_RUN_COUNT,
+            recursion_misses: &BPF_RECURSION_MISSES,
+            programs: &BPF_PROGRAMS_ACQ,
         },
         ModSkelBuilder::default,
     )

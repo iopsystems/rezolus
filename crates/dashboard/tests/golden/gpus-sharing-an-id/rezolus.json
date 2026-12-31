@@ -148,7 +148,86 @@
                   "value_label": null
                 }
               },
-              "promql_query": "(sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))) / 1000000000"
+              "promql_query": "sum by (sampler) (irate(rezolus_bpf_run_time[5m])) / sum by (sampler) (irate(rezolus_bpf_run_count[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "BPF Recursion Misses",
+                "id": "bpf-recursion-misses",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Runs of each BPF program that the kernel skipped because a recursion guard was already held on that CPU: for a tp_btf, raw_tp, fentry or fexit program, by a run of the same program; for a kprobe or tracepoint program, by any kprobe, tracepoint or perf event program or a bpf() map operation. The events of those runs are missing from the sampler's metrics. From Linux 7.0 a tp_btf or raw_tp program at a preemptible hook can skip runs while a run of it is preempted (sys_enter and sys_exit from 7.2), and fentry/fexit programs on any preemptible kernel. Absent on kernels older than 5.12, and for kprobe and tracepoint programs on kernels older than 6.7."
+              },
+              "promql_query": "sum by (sampler, program) (irate(rezolus_bpf_recursion_misses[5m]))"
+            }
+          ]
+        },
+        {
+          "name": "Clock",
+          "description": "Whether the kernel considers the system clock synchronized, and the error bounds it holds. A clock step after the agent started does not correct this recording's timestamps.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Synchronized",
+                "id": "clock-synchronized",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "1 when the kernel says the clock is synchronized (adjtimex did not return TIME_ERROR and STA_UNSYNC is clear). chrony leaves STA_UNSYNC set unless rtcsync is configured, so a 0 with a small Maximum Error can be a synchronized clock."
+              },
+              "promql_query": "min(clock_synchronized)",
+              "width": "full"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Maximum Error",
+                "id": "clock-maximum-error",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "The kernel's maximum error: the time daemon's bound plus 500 us for each second since it last wrote one. 16 s is the kernel's ceiling and means the error is unknown, as on a host with no time daemon."
+              },
+              "promql_query": "max(clock_maximum_error)"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clock Estimated Error",
+                "id": "clock-estimated-error",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "The time daemon's own estimate of the clock's error. 16 s means there is no estimate: no daemon has written one since boot or the last clock step, or the daemon reports that it is not synchronized. systemd-timesyncd always writes 0, which is not an estimate."
+              },
+              "promql_query": "max(clock_estimated_error)"
             }
           ]
         }

@@ -83,6 +83,59 @@
             {
               "data": [],
               "opts": {
+                "title": "Execs",
+                "id": "aggregate-process-exec",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_process_exec{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Process Exits",
+                "id": "aggregate-process-exit",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Processes that ended in the cgroup, counted once per process when its last thread exits."
+              },
+              "promql_query": "sum(irate(cgroup_process_exit{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Process Exits Not Zero",
+                "id": "aggregate-process-exit-failed",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Processes that ended with a nonzero exit status or were killed by a signal. The Scheduler page breaks the host's exits down by cause."
+              },
+              "promql_query": "sum(irate(cgroup_process_exit{cause!=\"exit_zero\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "CPU Throttled Time",
                 "id": "aggregate-cpu-throttled-time",
                 "type": "delta_counter",
@@ -444,6 +497,23 @@
             {
               "data": [],
               "opts": {
+                "title": "Syscall Metadata",
+                "id": "aggregate-syscall-metadata",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall{op=\"metadata\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "Syscall Sync",
                 "id": "aggregate-syscall-sync",
                 "type": "delta_counter",
@@ -457,6 +527,23 @@
                 }
               },
               "promql_query": "sum(irate(cgroup_syscall{op=\"sync\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Transfer",
+                "id": "aggregate-syscall-transfer",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall{op=\"transfer\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
             {
               "data": [],
@@ -491,6 +578,40 @@
                 }
               },
               "promql_query": "sum(irate(cgroup_syscall{op=\"process\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Exec",
+                "id": "aggregate-syscall-exec",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall{op=\"exec\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Clone",
+                "id": "aggregate-syscall-clone",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall{op=\"clone\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
             {
               "data": [],
@@ -1205,6 +1326,62 @@
             {
               "data": [],
               "opts": {
+                "title": "Execs",
+                "id": "individual-process-exec",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_process_exec{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Process Exits",
+                "id": "individual-process-exit",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Processes that ended in the cgroup, counted once per process when its last thread exits.",
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_process_exit{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Process Exits Not Zero",
+                "id": "individual-process-exit-failed",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Processes that ended with a nonzero exit status or were killed by a signal. The Scheduler page breaks the host's exits down by cause.",
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_process_exit{cause!=\"exit_zero\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "CPU Throttled Time",
                 "id": "individual-cpu-throttled-time",
                 "type": "delta_counter",
@@ -1647,6 +1824,24 @@
             {
               "data": [],
               "opts": {
+                "title": "Syscall Metadata",
+                "id": "individual-syscall-metadata",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"metadata\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "Syscall Sync",
                 "id": "individual-syscall-sync",
                 "type": "delta_counter",
@@ -1661,6 +1856,24 @@
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"sync\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Transfer",
+                "id": "individual-syscall-transfer",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"transfer\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
             {
               "data": [],
@@ -1697,6 +1910,42 @@
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"process\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Exec",
+                "id": "individual-syscall-exec",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"exec\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Clone",
+                "id": "individual-syscall-clone",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"clone\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
             {
               "data": [],

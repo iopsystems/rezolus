@@ -1,4 +1,4 @@
-// Time each NVML call of a rezolus gpu_nvidia refresh (origin/main, nvml-wrapper
+// Time each NVML call of a rezolus gpu_nvidia refresh (commit bf23af07, nvml-wrapper
 // 0.12.1) separately, in the sampler's order, and the whole sweep with one
 // timer. Build on the host:  gcc -O2 -Wall -o nvml_calls nvml_calls.c -ldl
 //
@@ -11,7 +11,7 @@
 //   just before the sweep, outside its timer. A line "RC" per part gives each
 //   call's return code in that part's first round, and "ERR" counts nonzero
 //   return codes per call at the end of the part.
-// Only the first GPU (index 0) is timed: the task is about one L4.
+// Only GPU 0 is timed.
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -542,7 +542,7 @@ mod tests {
     /// means engine behavior changed — re-review the new capture before
     /// re-pasting; don't just make the test pass.
     const GOLDEN: &str = r#"{
-  "schema_version": 7,
+  "schema_version": 10,
   "context": {
     "source": "rezolus",
     "duration_s": 120.0,
@@ -554,6 +554,7 @@ mod tests {
       ],
       "subsystems_absent": [
         "blockio",
+        "clock_sync",
         "cpu_bandwidth",
         "cpu_branch",
         "cpu_cores",
@@ -577,6 +578,7 @@ mod tests {
         "gpu_nvidia",
         "hw_sensors",
         "memory_cgroup",
+        "memory_edac",
         "memory_meminfo",
         "memory_pagecache",
         "memory_slabinfo",
@@ -662,44 +664,12 @@ mod tests {
       },
       "anomalies": [
         {
-          "timestamp": 47.0,
-          "index": 45,
-          "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
-          "magnitude": 0.882026377777086
-        },
-        {
-          "timestamp": 51.0,
-          "index": 49,
-          "anomaly_type": "TrendChange",
-          "severity": "Low",
-          "confidence": 0.7,
-          "magnitude": 0.882026377777086
-        },
-        {
           "timestamp": 61.0,
           "index": 59,
           "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
+          "severity": "Critical",
+          "confidence": 0.9,
           "magnitude": 0.05188390457512271
-        },
-        {
-          "timestamp": 77.0,
-          "index": 75,
-          "anomaly_type": "TrendChange",
-          "severity": "High",
-          "confidence": 0.95,
-          "magnitude": 0.6744907594765952
-        },
-        {
-          "timestamp": 82.0,
-          "index": 80,
-          "anomaly_type": "TrendChange",
-          "severity": "Low",
-          "confidence": 0.7,
-          "magnitude": 0.6744907594765952
         }
       ],
       "regime_shifts": [

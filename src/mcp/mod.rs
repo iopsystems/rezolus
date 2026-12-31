@@ -11,10 +11,12 @@ pub(crate) use crate::parquet_tools::select::{
 };
 
 pub mod anomaly_detection;
+pub(crate) mod clock;
 pub mod correlation;
 mod describe_metrics;
 mod install;
 mod link;
+pub(crate) mod sampler_health;
 mod server;
 mod window;
 
@@ -58,6 +60,13 @@ pub(crate) struct Opened {
     /// to each joined recording, by that recording's agent version. Only
     /// recordings with at least one finding are listed.
     pub errata: Vec<RecordingErrata>,
+    /// The sampler health of the recording, or of each joined recording,
+    /// from its `sampler_status` metadata; a recording without one is not
+    /// listed.
+    pub health: Vec<sampler_health::RecordingHealth>,
+    /// The recording, or each joined recording, with the archive sources it
+    /// is read from, for `describe-recording`'s clock section.
+    pub clock: Vec<clock::RecordingSources>,
 }
 
 /// The errata ([`dashboard::errata`]) that apply to one recording.
@@ -331,6 +340,10 @@ pub(crate) fn open_source_with_pool_labeled(
         let errata = errata_of(&labels, &reader, rezolus_native)
             .into_iter()
             .collect();
+        let health = sampler_health::health_of(0, &labels, &reader)
+            .into_iter()
+            .collect();
+        let clock = vec![clock::sources_of(String::new(), &reader)];
         return Ok(Opened {
             labels,
             reader: std::sync::Arc::new(reader),
@@ -339,6 +352,8 @@ pub(crate) fn open_source_with_pool_labeled(
             combined: Vec::new(),
             combined_positions: Vec::new(),
             errata,
+            health,
+            clock,
         });
     }
 
@@ -358,6 +373,24 @@ pub(crate) fn open_source_with_pool_labeled(
             .iter()
             .filter_map(|(l, r)| errata_of(l, r, is_rezolus_recording(r)))
             .collect();
+        // The recordings read together, matched by position: two can carry
+        // identical labels.
+        let health = candidate_idx
+            .iter()
+            .filter_map(|&i| {
+                let (l, r) = &recordings[i];
+                let mut health = sampler_health::health_of(i, l, r)?;
+                health.name = sampler_health::recording_name(l, i, &candidates);
+                Some(health)
+            })
+            .collect();
+        let clock = candidate_idx
+            .iter()
+            .map(|&i| {
+                let (l, r) = &recordings[i];
+                clock::sources_of(sampler_health::recording_name(l, i, &candidates), r)
+            })
+            .collect();
         let (reader, _) = crate::rez_reader::RezReader::combine(recordings, filename);
         return Ok(Opened {
             labels: std::collections::BTreeMap::new(),
@@ -367,6 +400,8 @@ pub(crate) fn open_source_with_pool_labeled(
             combined: candidates,
             combined_positions: candidate_idx,
             errata,
+            health,
+            clock,
         });
     }
 
@@ -494,6 +529,10 @@ pub(crate) fn open_source_with_pool_labeled(
     let errata = errata_of(&labels, &reader, rezolus_native)
         .into_iter()
         .collect();
+    let health = sampler_health::health_of(chosen, &labels, &reader)
+        .into_iter()
+        .collect();
+    let clock = vec![clock::sources_of(String::new(), &reader)];
     Ok(Opened {
         labels,
         reader: std::sync::Arc::new(reader),
@@ -502,6 +541,8 @@ pub(crate) fn open_source_with_pool_labeled(
         combined: Vec::new(),
         combined_positions: Vec::new(),
         errata,
+        health,
+        clock,
     })
 }
 
@@ -599,6 +640,15 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
         .map(|line| format!("\nAccelerator Driver: {line}"))
         .unwrap_or_default();
 
+    // A recording made before storage was recorded (or on macOS, where there
+    // is no sysfs to read it from) has none: the block is left out.
+    let storage = data
+        .metadata_get(crate::parquet_metadata::KEY_SYSTEMINFO)
+        .as_deref()
+        .and_then(storage_block)
+        .map(|block| format!("\n{block}"))
+        .unwrap_or_default();
+
     format!(
         "Recording Information\n\
          =====================\n\
@@ -607,7 +657,7 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
          Source: {}\n\
          Recording Duration: {} ({:.1} seconds)\n\
          Start Time: {} (epoch: {:.0})\n\
-         End Time: {} (epoch: {:.0}){}",
+         End Time: {} (epoch: {:.0}){}{}",
         file_path,
         version,
         ::dashboard::identity::display_source(data),
@@ -617,8 +667,109 @@ pub fn format_recording_info(file_path: &str, data: &dyn MetricsSource) -> Strin
         start_time,
         end_datetime,
         end_time,
-        accelerator
+        accelerator,
+        storage
     )
+}
+
+/// The block devices a recording's `systeminfo` lists, one line per device
+/// and an indented line per partition: what `nvme list` shows except namespace
+/// usage, and the disks, partitions and mounts `lsblk` shows.
+///
+/// `None` when `systeminfo` has no `storage` (written before it was
+/// recorded, on macOS, or by an agent whose storage read took longer than a
+/// second) or is unparseable. A field the agent could not
+/// read is left out of its line rather than printed blank.
+fn storage_block(systeminfo_json: &str) -> Option<String> {
+    let info: systeminfo::SystemSummary = serde_json::from_str(systeminfo_json).ok()?;
+    if info.storage.is_empty() {
+        return None;
+    }
+
+    let mounts = |mounts: &[systeminfo::MountSummary], omitted: Option<u64>| -> Option<String> {
+        if mounts.is_empty() && omitted.is_none() {
+            return None;
+        }
+        let mut list: Vec<String> = mounts
+            .iter()
+            .map(|m| match &m.fstype {
+                Some(fs) => format!("{} ({fs})", m.mountpoint),
+                None => m.mountpoint.clone(),
+            })
+            .collect();
+        if let Some(n) = omitted {
+            list.push(format!("and {n} more not recorded"));
+        }
+        Some(format!("mounted {}", list.join(", ")))
+    };
+
+    let mut out = String::from("Storage:");
+    for d in &info.storage {
+        let lba = match (d.logical_block_size, d.physical_block_size) {
+            (Some(l), Some(p)) if l != p => Some(format!("LBA {l} B (physical {p} B)")),
+            (Some(l), _) => Some(format!("LBA {l} B")),
+            (None, Some(p)) => Some(format!("physical block {p} B")),
+            (None, None) => None,
+        };
+        let fields: Vec<String> = [
+            d.vendor.clone(),
+            d.model.clone(),
+            d.size_bytes.map(decimal_bytes),
+            d.nsid.map(|n| format!("nsid {n}")),
+            lba,
+            d.metadata_bytes.map(|m| format!("metadata {m} B")),
+            d.firmware.as_ref().map(|f| format!("firmware {f}")),
+            d.serial.as_ref().map(|s| format!("serial {s}")),
+            d.controller.as_ref().map(|c| format!("controller {c}")),
+            d.transport.clone(),
+            d.generic.as_ref().map(|g| format!("generic {g}")),
+            d.rotational
+                .map(|r| if r { "rotational" } else { "non-rotational" }.to_string()),
+            d.scheduler.as_ref().map(|s| format!("scheduler {s}")),
+            d.nr_requests.map(|n| format!("nr_requests {n}")),
+            d.max_sectors_kb.map(|k| format!("max_sectors_kb {k}")),
+            d.dm_name.as_ref().map(|n| format!("dm {n}")),
+            (!d.slaves.is_empty()).then(|| format!("on {}", d.slaves.join(" "))),
+            mounts(&d.mounts, d.mounts_omitted),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        out.push_str(&format!("\n  {}", d.name));
+        if !fields.is_empty() {
+            out.push_str(&format!(": {}", fields.join(", ")));
+        }
+        for p in &d.partitions {
+            let fields: Vec<String> = [
+                p.size_bytes.map(decimal_bytes),
+                mounts(&p.mounts, p.mounts_omitted),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            out.push_str(&format!("\n    {}", p.name));
+            if !fields.is_empty() {
+                out.push_str(&format!(": {}", fields.join(", ")));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// A capacity in decimal units, as drive vendors and `nvme list` state it.
+fn decimal_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
 }
 
 /// The accelerator driver(s) a recording was taken against, read out of its
@@ -699,7 +850,8 @@ pub fn run(config: Config) {
             end,
             step,
             above,
-        } => run_query(file, query, &recording, start, end, step, above),
+            display,
+        } => run_query(file, query, &recording, start, end, step, above, display),
         Mode::ExtractFeatures { file } => run_extract_features(file, &recording),
         Mode::Install(opts) => std::process::exit(install::run(&opts)),
     }
@@ -769,7 +921,9 @@ pub(crate) fn describe_recording_output(
     selector: &RecordingSelector,
     syntax: SelectorSyntax,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    // ONE open, and every branch below is decided from what it returned.
+    // ONE open of the recordings, and every branch below is decided from what
+    // it returned. (The clock section opens the catalog again to read its
+    // offsets; it decides no branch.)
     //
     // This used to open the archive twice — `detect_rez_format` +
     // `open_recordings` to decide whether to list, both discarded, then
@@ -798,7 +952,13 @@ pub(crate) fn describe_recording_output(
             Some(&opened.combined_positions),
             syntax,
             Some("Run any tool with one of the selectors above to read that recording alone."),
-        ) + &format_errata(&opened.errata, true)),
+        ) + &format_errata(&opened.errata, true)
+            + &sampler_health::format_health(
+                &opened.health,
+                Some(&opened.combined),
+                &opened.combined_positions,
+            )
+            + &clock::format_clock(file, &opened.clock, true)),
         Ok(opened) => {
             // Every arm is empty: report the ARCHIVE. `format_recording_info`
             // would otherwise print arm 0's metadata as though the file held
@@ -825,7 +985,9 @@ pub(crate) fn describe_recording_output(
             }
             Ok(
                 format_recording_info(file.to_str().unwrap_or("<unknown>"), opened.reader.as_ref())
-                    + &format_errata(&opened.errata, false),
+                    + &format_errata(&opened.errata, false)
+                    + &sampler_health::format_health(&opened.health, None, &[])
+                    + &clock::format_clock(file, &opened.clock, false),
             )
         }
         // With no selector, a multi-recording archive is LISTED rather than
@@ -921,6 +1083,7 @@ fn run_describe_metrics(file: PathBuf, selector: &RecordingSelector) {
     let output = describe_metrics::format_metrics_description(
         opened.reader.as_ref(),
         &opened.errata,
+        &opened.health,
         !opened.combined.is_empty(),
     );
     println!("{output}");
@@ -952,6 +1115,79 @@ fn run_detect_anomalies(file: PathBuf, query: Option<String>, selector: &Recordi
     }
 
     run_exhaustive_detection(reader);
+}
+
+struct MetricAnomalySummary {
+    metric: String,
+    metric_type: String,
+    total: usize,
+    high: usize,
+    medium: usize,
+    low: usize,
+    max_severity: f64,
+}
+
+impl MetricAnomalySummary {
+    fn new(metric: String, metric_type: String, anomalies: &[anomaly_detection::Anomaly]) -> Self {
+        use anomaly_detection::AnomalySeverity;
+        let count =
+            |f: fn(&AnomalySeverity) -> bool| anomalies.iter().filter(|a| f(&a.severity)).count();
+        Self {
+            metric,
+            metric_type,
+            total: anomalies.len(),
+            high: count(|s| matches!(s, AnomalySeverity::High | AnomalySeverity::Critical)),
+            medium: count(|s| matches!(s, AnomalySeverity::Medium)),
+            low: count(|s| matches!(s, AnomalySeverity::Low)),
+            // Not `anomalies[0]`: this does not depend on their order.
+            max_severity: anomalies
+                .iter()
+                .map(|a| a.severity_score)
+                .fold(0.0, f64::max),
+        }
+    }
+}
+
+/// Anomalies of an exhaustive sweep, counted by kind.
+#[derive(Debug, Default, PartialEq)]
+struct KindCounts {
+    point_outlier: usize,
+    combined: usize,
+    level_shift: usize,
+    trend_change: usize,
+}
+
+impl KindCounts {
+    fn add(&mut self, anomalies: &[anomaly_detection::Anomaly]) {
+        use anomaly_detection::AnomalyType;
+        for anomaly in anomalies {
+            *match anomaly.anomaly_type {
+                AnomalyType::PointOutlier => &mut self.point_outlier,
+                AnomalyType::Combined => &mut self.combined,
+                AnomalyType::LevelShift => &mut self.level_shift,
+                AnomalyType::TrendChange => &mut self.trend_change,
+            } += 1;
+        }
+    }
+}
+
+impl std::fmt::Display for KindCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PointOutlier {}, Combined {}, LevelShift {}, TrendChange {}",
+            self.point_outlier, self.combined, self.level_shift, self.trend_change
+        )
+    }
+}
+
+fn sort_metric_anomalies(metrics: &mut [MetricAnomalySummary]) {
+    // Rank metrics by their most severe anomaly, matching the detailed output.
+    metrics.sort_by(|a, b| {
+        b.max_severity
+            .total_cmp(&a.max_severity)
+            .then_with(|| a.metric.cmp(&b.metric))
+    });
 }
 
 fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
@@ -1045,7 +1281,9 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     );
 
     let mut total_anomalies = 0;
+    let mut by_kind = KindCounts::default();
     let mut metrics_with_anomalies = Vec::new();
+    let mut judged_in_bounds = 0;
 
     for (metric_name, metric_type, custom_query) in &metrics_to_analyze {
         let query = if let Some(q) = custom_query {
@@ -1063,39 +1301,16 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
 
         match anomaly_detection::detect_anomalies(reader.as_ref(), &query) {
             Ok(result) => {
+                if result.le_bounds_reached.is_some() {
+                    judged_in_bounds += 1;
+                }
                 if !result.anomalies.is_empty() {
-                    let high_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| {
-                            matches!(
-                                a.severity,
-                                anomaly_detection::AnomalySeverity::High
-                                    | anomaly_detection::AnomalySeverity::Critical
-                            )
-                        })
-                        .count();
-                    let medium_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| {
-                            matches!(a.severity, anomaly_detection::AnomalySeverity::Medium)
-                        })
-                        .count();
-                    let low_severity = result
-                        .anomalies
-                        .iter()
-                        .filter(|a| matches!(a.severity, anomaly_detection::AnomalySeverity::Low))
-                        .count();
-
                     total_anomalies += result.anomalies.len();
-                    metrics_with_anomalies.push((
+                    by_kind.add(&result.anomalies);
+                    metrics_with_anomalies.push(MetricAnomalySummary::new(
                         metric_name.clone(),
                         metric_type.to_string(),
-                        result.anomalies.len(),
-                        high_severity,
-                        medium_severity,
-                        low_severity,
+                        &result.anomalies,
                     ));
                 }
             }
@@ -1112,16 +1327,32 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         metrics_to_analyze.len(),
         metrics_with_anomalies.len()
     );
-    println!("Total anomalies detected: {}\n", total_anomalies);
+    println!("Total anomalies detected: {}", total_anomalies);
+    println!("By kind: {}", by_kind);
+    if judged_in_bounds > 0 {
+        println!(
+            "{judged_in_bounds} quantiles of histograms scraped from Prometheus: {}",
+            anomaly_detection::le_bounds_rule()
+        );
+    }
+    println!();
 
     if !metrics_with_anomalies.is_empty() {
         println!("Metrics with Anomalies:");
         println!("----------------------");
 
-        // Sort by total anomalies (descending)
-        metrics_with_anomalies.sort_by_key(|k| std::cmp::Reverse(k.2));
+        sort_metric_anomalies(&mut metrics_with_anomalies);
 
-        for (metric, metric_type, total, high, medium, low) in metrics_with_anomalies {
+        for MetricAnomalySummary {
+            metric,
+            metric_type,
+            total,
+            high,
+            medium,
+            low,
+            max_severity,
+        } in metrics_with_anomalies
+        {
             let type_label = match metric_type.as_ref() {
                 "counter" => "COUNTER",
                 "gauge" => "GAUGE",
@@ -1133,8 +1364,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
             };
 
             println!(
-                "• {} ({}) - {} anomalies (HIGH: {}, MEDIUM: {}, LOW: {})",
-                metric, type_label, total, high, medium, low
+                "• {} ({}) - {} anomalies, max score {:.1} (HIGH: {}, MEDIUM: {}, LOW: {})",
+                metric, type_label, total, max_severity, high, medium, low
             );
         }
 
@@ -1144,6 +1375,8 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     }
 }
 
+// Window arguments remain explicit, as in dashboard::display_wire::display_query.
+#[allow(clippy::too_many_arguments)]
 fn run_query(
     file: PathBuf,
     query: String,
@@ -1152,6 +1385,7 @@ fn run_query(
     end: Option<f64>,
     step: Option<f64>,
     above: Option<f64>,
+    display: metriken_query::DisplayOptions,
 ) {
     let reader = match open_source_selected(&file, selector) {
         Ok(r) => r,
@@ -1176,6 +1410,23 @@ fn run_query(
                 window.start, window.end, window.step
             );
             println!("{}", format_query_result(&result, above));
+            // Keep the CLI's full-resolution statistics (and --above) intact.
+            // Long series additionally expose the same bounded JSON as MCP.
+            if above.is_none() && dashboard::display_json::needs_decimation(&result, display.budget)
+            {
+                println!(
+                    "{}",
+                    dashboard::display_json::encode_query_json(
+                        reader.as_ref(),
+                        &result,
+                        window.read_start,
+                        window.covered_end,
+                        window.step,
+                        &display,
+                    )
+                    .expect("query results serialize as JSON")
+                );
+            }
         }
         Err(e) => {
             eprintln!("Query failed: {e}");
@@ -1419,6 +1670,7 @@ pub enum Mode {
         end: Option<f64>,
         step: Option<f64>,
         above: Option<f64>,
+        display: metriken_query::DisplayOptions,
     },
     /// Extract structured features from a recording as JSON
     ExtractFeatures {
@@ -1541,6 +1793,11 @@ impl TryFrom<ArgMatches> for Config {
                     .map(|s| window::step_of_str(s))
                     .transpose()?;
                 let above = sub_args.get_one::<f64>("above").copied();
+                let display = metriken_query::DisplayOptions {
+                    budget: *sub_args.get_one::<usize>("points").unwrap(),
+                    band: *sub_args.get_one::<[f64; 2]>("band").unwrap(),
+                    ..Default::default()
+                };
                 Mode::Query {
                     file,
                     query,
@@ -1548,6 +1805,7 @@ impl TryFrom<ArgMatches> for Config {
                     end,
                     step,
                     above,
+                    display,
                 }
             }
             Some(("extract-features", sub_args)) => {
@@ -1850,6 +2108,19 @@ pub fn command() -> Command {
                      \"Active: K of N points above VALUE\" comes first. A series with no\n\
                      such point (none above VALUE, or every point NaN) prints no statistics\n\
                      lines.\n\n\
+                     When any series has more points than --points (default 200), the\n\
+                     statistics are followed by one line of JSON holding the whole result,\n\
+                     as the MCP query tool returns it: each series over --points as at most\n\
+                     that many buckets {t, min, lo, median, hi, max}, with decimated: true,\n\
+                     bucket_width in seconds and raw_points, and each other series with all\n\
+                     its values. Each bucket is bucket_width long and starts at a multiple\n\
+                     of bucket_width from the Unix epoch. t is that start (a bucket of one\n\
+                     point has that point's time). A point less than 1e-4 bucket widths\n\
+                     before a boundary is counted in the bucket after it. Non-finite points\n\
+                     are left out of the buckets and counted in nonfinite_points. When no\n\
+                     series has more points than --points, only the statistics are printed.\n\
+                     --band LO,HI sets the quantiles lo and hi (default 0.25,0.75, the IQR).\n\
+                     The statistics use every point; with --above no JSON is printed.\n\n\
                      EXAMPLES:\n    \
                      # Total cycles per second across all CPUs\n    \
                      rezolus mcp query out.dendro 'sum(irate(cpu_cycles[1m]))'\n\n    \
@@ -1893,6 +2164,29 @@ pub fn command() -> Command {
                         .long("step")
                         .value_name("DURATION")
                         .help("Time between evaluations: seconds or humantime such as 10s (default: 1s, coarser past a million seconds)"),
+                )
+                .arg(
+                    clap::Arg::new("points")
+                        .long("points")
+                        .value_name("N")
+                        .default_value("200")
+                        .hide_default_value(true)
+                        .value_parser(|s: &str| {
+                            s.parse::<usize>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or("--points must be a positive integer")
+                        })
+                        .help("Most points a series may have before it is bucketed (default: 200); when a series has more, the result is also printed as JSON with that series in at most N buckets"),
+                )
+                .arg(
+                    clap::Arg::new("band")
+                        .long("band")
+                        .value_name("LO,HI")
+                        .default_value("0.25,0.75")
+                        .hide_default_value(true)
+                        .value_parser(window::band_of_str)
+                        .help("Quantiles lo and hi of each bucket, 0 <= LO <= HI <= 1 (default: 0.25,0.75, the IQR)"),
                 )
                 .arg(
                     clap::Arg::new("above")
@@ -1997,7 +2291,12 @@ pub fn command() -> Command {
 }
 
 #[cfg(test)]
+mod clock_test;
+#[cfg(test)]
 mod errata_test;
+
+#[cfg(test)]
+mod sampler_health_test;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -2005,6 +2304,95 @@ pub(crate) mod tests {
     use metriken::Window;
     use metriken_exposition::{Counter, Snapshot};
     use std::collections::{BTreeMap, HashMap};
+
+    #[test]
+    fn exhaustive_anomalies_sort_by_severity_before_counts() {
+        let mut metrics: Vec<_> = [
+            ("many_small", 200, 1.0),
+            ("z_step", 1, 5.0),
+            ("a_step", 2, 5.0),
+        ]
+        .into_iter()
+        .map(|(name, total, max_severity)| MetricAnomalySummary {
+            metric: name.to_string(),
+            metric_type: "gauge".to_string(),
+            total,
+            high: total,
+            medium: 0,
+            low: 0,
+            max_severity,
+        })
+        .collect();
+        sort_metric_anomalies(&mut metrics);
+        assert!(metrics
+            .windows(2)
+            .all(|m| m[0].max_severity >= m[1].max_severity));
+        assert_eq!(
+            metrics
+                .iter()
+                .map(|m| m.metric.as_str())
+                .collect::<Vec<_>>(),
+            ["a_step", "z_step", "many_small"]
+        );
+    }
+
+    #[test]
+    fn kind_counts_count_each_kind() {
+        use anomaly_detection::{Anomaly, AnomalySeverity, AnomalyType};
+        let anomalies: Vec<Anomaly> = [
+            AnomalyType::PointOutlier,
+            AnomalyType::Combined,
+            AnomalyType::PointOutlier,
+            AnomalyType::TrendChange,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, anomaly_type)| Anomaly {
+            timestamp: index as f64,
+            value: 0.0,
+            index,
+            anomaly_type,
+            severity: AnomalySeverity::Low,
+            severity_score: 1.0,
+            confidence: 0.9,
+        })
+        .collect();
+        let mut counts = KindCounts::default();
+        counts.add(&anomalies);
+        counts.add(&anomalies[..1]);
+        assert_eq!(
+            counts.to_string(),
+            "PointOutlier 3, Combined 1, LevelShift 0, TrendChange 1"
+        );
+    }
+
+    #[test]
+    fn metric_summary_takes_the_max_score_in_any_order() {
+        use anomaly_detection::{Anomaly, AnomalySeverity, AnomalyType};
+        let anomalies: Vec<Anomaly> = [
+            (1.0, AnomalySeverity::Low),
+            (12.0, AnomalySeverity::Critical),
+            (4.0, AnomalySeverity::Medium),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (severity_score, severity))| Anomaly {
+            timestamp: index as f64,
+            value: 0.0,
+            index,
+            anomaly_type: AnomalyType::PointOutlier,
+            severity,
+            severity_score,
+            confidence: 0.9,
+        })
+        .collect();
+        let summary = MetricAnomalySummary::new("m".into(), "gauge".into(), &anomalies);
+        assert_eq!(summary.max_severity, 12.0);
+        assert_eq!(
+            (summary.total, summary.high, summary.medium, summary.low),
+            (3, 1, 1, 1)
+        );
+    }
 
     #[test]
     fn format_query_result_shows_rate_bounds() {
@@ -3090,6 +3478,72 @@ pub(crate) mod tests {
             accelerator_driver_line(json).as_deref(),
             Some("nvidia 570.86.15; amd 6.8.5")
         );
+    }
+
+    /// `describe_recording` lists the recorded block devices, with what
+    /// `nvme list` shows except namespace usage, and leaves out a field the
+    /// agent could not read.
+    #[test]
+    fn storage_is_listed_from_systeminfo() {
+        let store = metriken_query::MemoryStore::builder()
+            .source("rezolus")
+            .sampling_interval_ms(1000)
+            .build();
+        store.set_metadata(
+            crate::parquet_metadata::KEY_SYSTEMINFO,
+            r#"{"os":"linux","storage":[
+                {"name":"nvme0n1","controller":"nvme0","generic":"ng0n1","transport":"pcie",
+                 "model":"Example NVMe SSD","serial":"EXAMPLE0001","firmware":"1.0.0","nsid":1,
+                 "size_bytes":4000787030016,"logical_block_size":4096,"physical_block_size":4096,
+                 "rotational":false,"scheduler":"none",
+                 "partitions":[{"name":"nvme0n1p1","number":1,"size_bytes":536870912,
+                                "mounts":[{"mountpoint":"/boot/efi","fstype":"vfat"}]}]},
+                {"name":"dm-0","dm_name":"vg0-data","slaves":["nvme0n1p2","nvme1n1p2"],
+                 "mounts":[{"mountpoint":"/","fstype":"xfs"}],"mounts_omitted":40},
+                {"name":"vdb","size_bytes":1073741824}
+            ]}"#,
+        );
+        let out = format_recording_info("run.dendro", &store);
+        assert!(out.contains("\nStorage:\n"), "{out}");
+        assert!(
+            out.contains(
+                "  nvme0n1: Example NVMe SSD, 4.00 TB, nsid 1, LBA 4096 B, firmware 1.0.0, \
+                 serial EXAMPLE0001, controller nvme0, pcie, generic ng0n1, non-rotational, \
+                 scheduler none\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("    nvme0n1p1: 536.87 MB, mounted /boot/efi (vfat)"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "  dm-0: dm vg0-data, on nvme0n1p2 nvme1n1p2, \
+                 mounted / (xfs), and 40 more not recorded\n"
+            ),
+            "{out}"
+        );
+        assert!(out.ends_with("  vdb: 1.07 GB"), "{out}");
+    }
+
+    /// A recording made before storage was recorded still describes, with
+    /// no storage block.
+    #[test]
+    fn a_recording_without_storage_has_no_storage_block() {
+        let store = metriken_query::MemoryStore::builder()
+            .source("rezolus")
+            .sampling_interval_ms(1000)
+            .build();
+        store.set_metadata(
+            crate::parquet_metadata::KEY_SYSTEMINFO,
+            r#"{"os":"linux","kernel":"6.8.0","cpus":4}"#,
+        );
+        let out = format_recording_info("old.dendro", &store);
+        assert!(out.contains("Recording Information"), "{out}");
+        assert!(!out.contains("Storage"), "{out}");
+        assert_eq!(storage_block(r#"{"storage":[]}"#), None);
+        assert_eq!(storage_block("not json"), None);
     }
 
     #[test]

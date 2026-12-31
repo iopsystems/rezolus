@@ -5,10 +5,11 @@ not made here.
 
 ## Question
 
-An earlier measurement put a `gpu_nvidia` refresh at about 47.6 ms p50
-for one NVIDIA L4 (the agent's `gpu_nvidia sampling latency` debug line).
-Which NVML calls make up that time? Should the slow ones move off the async
-worker, be read less often, or both?
+[NVIDIA video engine metrics on one L4](2026-12-31-nvidia-video-engines-l4.md)
+put a `gpu_nvidia` refresh at 46 to 49 ms for one NVIDIA L4 (the agent's
+`gpu_nvidia sampling latency` debug line) and left open which calls take
+that time. Which NVML calls make up the refresh? Should the slow ones move
+off the async worker, be read less often, or both?
 
 ## Prediction as filed
 
@@ -16,14 +17,14 @@ The two `nvmlDeviceGetPcieThroughput` calls (receive and transmit), which
 nvml.h documents as sampling over 20 ms, take about 20 ms each and together
 at least 80 % of the sweep. Refuted if they take less than half of it.
 
-Confirmed: 22.0 + 22.1 ms, 84-85 % of the sweep.
+Confirmed: 22.0 + 22.1 ms, 83-85 % of the sweep.
 
 ## Method
 
 - One EC2 g6.xlarge (one NVIDIA L4, driver 550.163.01). One run. No rezolus
   build: a C probe,
   [`nvml_calls.c`](2026-12-31-nvml-call-cost/nvml_calls.c), loads
-  libnvidia-ml and makes the calls of `refresh_nvml`
+  libnvidia-ml and makes the 19 calls of `refresh_nvml`
   (`src/agent/samplers/gpu/linux/nvidia/mod.rs` and `video.rs` at bf23af07)
   in the sampler's order. Each call has its own timer, and one more timer
   covers the whole sweep. The symbols are the ones nvml-wrapper 0.12.1 calls
@@ -56,46 +57,88 @@ sweeps), the load part in P0 (300 of 300).
 | `nvmlDeviceGetTemperature` | 0.31 ms | 0.32 ms | 0.29 ms |
 | the 10 other calls (together) | ≈ 0.05 ms | ≈ 0.06 ms | ≈ 0.07 ms |
 | whole sweep, one timer | 52.58 / 52.82 ms | 53.02 ms | 51.79 ms |
+| whole sweep, p90 | 54.38 / 54.68 ms | 54.53 ms | 53.47 ms |
 | PCIe receive + transmit, share of sweep | 84.2 / 83.6 % | 83.3 % | 85.4 % |
 
 - The per-call timers account for the whole sweep: per round, sweep minus
-  the sum of its calls is 0.8 µs p50.
+  the sum of its calls is 0.8 µs p50 idle and 1.3 µs under load.
 - No drift: the sweep p50 of each tenth of each part stays within
   49.4-54.1 ms; the PCIe receive p50 within 21.5-23.0 ms.
-- Noise floor: the two idle 100 ms parts differ by 0.24 ms in sweep p50.
-  Spacing (1 s against 100 ms) moves the sweep p50 by 0.20-0.44 ms, within
-  the 0.89 ms spread of 60-sweep blocks of the 100 ms parts: no measured
-  effect.
-- Under load the sweep is 0.8-1.0 ms shorter, all of it in the video
-  utilisation and link generation calls; the PCIe sum is unchanged. The load
-  part also differs in pstate (P0) and process, so this is not attributable
-  to load alone.
+- Noise floor: the two idle 100 ms parts differ by 0.24 ms in sweep p50,
+  and the p50s of their 60-sweep blocks span 52.20-53.09 ms. Spacing (1 s
+  against 100 ms) moves the sweep p50 by 0.20-0.44 ms, inside that span: no
+  measured effect.
+- Under load: the sweep p50s of 60-sweep blocks span 51.28-52.57 ms,
+  overlapping the idle blocks, so no difference in the whole sweep is shown.
+  The time outside the two PCIe calls does separate: p50 8.51 and 8.41 ms
+  idle (blocks 7.89-8.74 ms), 7.30 ms under load (blocks 7.08-7.47 ms),
+  mostly in the video utilisation and link generation calls. That is one
+  run per condition, and the load part also differs in pstate (P0) and
+  process, so it is not attributable to load alone.
+- Without the five video-engine calls (encoder, decoder, JPEG and OFA
+  utilisation, and encoder stats), the idle sweep p50 is 48.7-49.0 ms; with
+  them, 52.6-52.8 ms in the 100 ms parts.
 
 ## Inferred
 
-- The 22 ms per PCIe call is the driver's 20 ms sampling window, not CPU
-  work: it is the same at every spacing and in both pstates. CPU time
-  inside the call was not measured.
-- The probe agrees with the agent: without the five video-engine calls the
-  earlier agent build lacked (3.8 ms here), the probe's sweep is about
-  48.7 ms, against the agent's 47.6 ms p50.
-- `NvidiaSampler::refresh` makes these calls synchronously inside an
-  `async fn`, so a tokio worker is held for ≈ 52 ms per GPU per refresh,
-  and the acquisition group `gpu_nvidia_devices` spans the whole sweep. On
-  an 8-GPU host that is ≈ 0.4 s per refresh if the cost scales per GPU,
-  which one GPU cannot show.
+- **Agreement with the agent.** The settled-idle agent figures in the
+  earlier entry's run (13 s or more after start, median of four session
+  p50s) are 48.65 ms without the video calls and 52.69 ms with them; the
+  probe gives 48.7-49.0 and 52.6-52.8 ms. The 47.6 ms p50 that the earlier
+  entry quotes pools refreshes from before and after the GPU dropped from
+  P0 to P8, and so sits lower. The probe and the agent agree once the state
+  is matched, and the earlier entry's open question is answered: the two
+  PCIe calls are the slow ones.
+- **The PCIe call's time.** 22 ms per call matches the 20 ms sampling
+  interval nvml.h documents, plus about 2 ms, at either spacing and in
+  either pstate. Whether the calling thread sleeps or spins during it was
+  not measured.
+- **What the block does to the agent** (read from the code at bf23af07).
+  `NvidiaSampler::refresh` makes these calls synchronously inside an
+  `async fn`. The agent's runtime has one worker thread
+  (`src/agent/mod.rs`, `.worker_threads(1)`), and a sampling pass polls
+  every sampler in one task (`join_all` in
+  `src/agent/exposition/http/snapshot.rs`). So for about 52 ms per GPU per
+  pass no other sampler, HTTP request or stream on that runtime makes
+  progress. On an 8-GPU host that would be about 0.4 s per pass if the cost
+  scales per GPU, which one GPU cannot show.
+- **The acquisition window.** The acquisition group `gpu_nvidia_devices`
+  spans the whole sweep, so every `gpu_nvidia` metric carries a window of
+  about 52 ms per GPU.
 
 ## Decision
 
-Move the sweep off the async worker and keep the PCIe throughput reads at
-the refresh cadence. Reading them less often does not shorten a refresh
-that reads them and leaves a 20 ms sample standing for several intervals.
-Whether the PCIe calls of several GPUs (or receive and transmit) can run
-concurrently is worth measuring on a multi-GPU host. Filed as a separate
-change; not made here.
+Read the sweep as principle 17 asks of an expensive read: on
+`BlockingWorker` (`src/agent/samplers/blocking.rs`) with its own
+configurable minimum interval. `refresh` admits a sweep when one is due,
+returns at once without waiting for it, and publishes the last completed
+sweep. A value is then up to about one interval (or one consumer period,
+if that is longer) plus one sweep old, and its acquisition window, stamped
+by the blocking task around the NVML calls, says when it was read. This is
+a documented departure from principle 10, as for `drivehealth`.
+
+Two alternatives fall short:
+
+- Awaiting the blocking read inside `refresh` frees the runtime thread, but
+  every sampling pass still takes at least the sweep.
+- Reading PCIe throughput less often, alone, still holds the thread for
+  44 ms per GPU on each pass that reads it.
+
+Whether the driver overlaps the sampling windows of several GPUs, or of
+receive and transmit, would need a host with several GPUs. With full
+overlap a sweep would take about 22 ms + 8.4 ms × GPUs, since the other
+calls take about 8.4 ms per GPU. Splitting PCIe throughput into an
+acquisition group of its own narrows the other metrics' windows only if
+PCIe is read in a separate pass over the devices, and principle 18 names
+this sweep as one group, so that change would have to argue the exception
+and update the principle.
+
+Not made here.
 
 ## Not shown
 
-Multi-GPU scaling; other models and drivers (GPM, unsupported on the L4,
-adds calls on A100/H100); CPU against wall time inside the PCIe call; a
-compute or DMA-saturating load (the load run reached 12 % GPU utilisation).
+Multi-GPU scaling, and whether the PCIe calls of several GPUs or of
+receive and transmit overlap; other models and drivers (GPM, unsupported
+on the L4, adds calls on A100/H100); CPU against wall time inside the PCIe
+call; a compute or DMA-saturating load (the load run reached 12 % GPU
+utilisation).

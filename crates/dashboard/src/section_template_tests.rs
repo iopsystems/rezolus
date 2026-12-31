@@ -764,6 +764,39 @@ fn amd_apu() -> Catalog {
     out
 }
 
+/// The video-engine metrics `gpu_nvidia` records on one NVIDIA GPU.
+const NVIDIA_VIDEO: [&str; 8] = [
+    "gpu_encoder_utilization",
+    "gpu_decoder_utilization",
+    "gpu_jpg_utilization",
+    "gpu_ofa_utilization",
+    "gpu_encoder_sessions",
+    "gpu_encoder_fps_average",
+    "gpu_encoder_latency_average",
+    "gpu_video_utilization_sampling_period",
+];
+
+/// One NVIDIA GPU recording every video-engine metric.
+fn nvidia_video() -> Catalog {
+    let gpu = || labels(&[("id", "0"), ("vendor", "nvidia")]);
+    let mut out = Catalog::default();
+    out.gauges.insert("gpu_utilization".into(), vec![gpu()]);
+    for name in NVIDIA_VIDEO {
+        if name == "gpu_video_utilization_sampling_period" {
+            out.gauges.insert(
+                name.into(),
+                ["encoder", "decoder", "jpg", "ofa"]
+                    .iter()
+                    .map(|engine| labels(&[("id", "0"), ("vendor", "nvidia"), ("engine", engine)]))
+                    .collect(),
+            );
+        } else {
+            out.gauges.insert(name.into(), vec![gpu()]);
+        }
+    }
+    out
+}
+
 /// An EFA host read by `network_efa`: two devices with one port each, every
 /// port and device counter the sampler publishes.
 fn efa() -> Catalog {
@@ -903,6 +936,7 @@ fn named_catalogs() -> Vec<(&'static str, Catalog)> {
         ("gpus-with-unparsed-id", gpus_with_unparsed_id()),
         ("intel-all-engines", intel_all_engines()),
         ("amd-apu", amd_apu()),
+        ("nvidia-video", nvidia_video()),
         ("efa", efa()),
         ("non-canonical-ids", non_canonical_ids()),
         ("macos", macos()),
@@ -985,6 +1019,52 @@ fn the_gpu_section_plots_what_gpu_amd_sysfs_adds_on_an_apu_only() {
 
     let other = render_generator(&intel_all_engines(), "/gpu", &ctx);
     assert!(!other.contains("gpu_rail_power"));
+}
+
+/// The checklist in `docs/principles.md` requires a test that the queries
+/// name each metric a sampler adds.
+#[test]
+fn the_gpu_section_plots_the_nvidia_video_engines_only_where_recorded() {
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let video = render_generator(&nvidia_video(), "/gpu", &ctx);
+    for name in NVIDIA_VIDEO {
+        assert!(video.contains(name), "{name} is not plotted");
+    }
+    assert!(group_names(&video).contains(&"Video Engines".to_string()));
+
+    let other = render_generator(&gpus(), "/gpu", &ctx);
+    assert!(!group_names(&other).contains(&"Video Engines".to_string()));
+}
+
+/// The Video Engines group shows when any one of its gating metrics is
+/// recorded, in the template as in the generator.
+#[test]
+fn the_video_engines_group_shows_with_any_one_engine_metric() {
+    let t = template();
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let gate = [
+        "gpu_encoder_utilization",
+        "gpu_decoder_utilization",
+        "gpu_jpg_utilization",
+        "gpu_ofa_utilization",
+        "gpu_encoder_sessions",
+    ];
+    for keep in gate {
+        let data = NVIDIA_VIDEO
+            .iter()
+            .filter(|m| **m != keep)
+            .fold(nvidia_video(), |c, m| c.without(m));
+        let generated = render_generator(&data, "/gpu", &ctx);
+        assert!(
+            group_names(&generated).contains(&"Video Engines".to_string()),
+            "no Video Engines group with only {keep}"
+        );
+        assert_eq!(
+            generated,
+            render_template(&t, &data, "/gpu", &ctx),
+            "{keep}"
+        );
+    }
 }
 
 #[test]
@@ -1377,4 +1457,156 @@ fn the_isolation_plots_need_an_isolated_cpu() {
             assert_eq!(json.contains(SUBGROUP), shown, "{renderer} with {name}");
         }
     }
+}
+
+/// The checklist in `docs/principles.md` requires a test that the queries
+/// name each metric a sampler adds: `cpu_bandwidth`'s host-wide throttle
+/// duration histogram gets a latency chart in CPU Throttling on the
+/// Exceptions page, and a recording without it gets none.
+#[test]
+fn the_exceptions_section_plots_the_throttle_duration_histogram() {
+    let t = template();
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let bench = Catalog::from_json(include_str!("../tests/fixtures/catalogs/bench.json"));
+    let with = bench.clone().histogram("cpu_throttle_duration", &[&[]]);
+    let json = render_generator(&with, "/exceptions", &ctx);
+    assert_eq!(json, render_template(&t, &with, "/exceptions", &ctx));
+    assert!(
+        json.contains(r#""promql_query": "cpu_throttle_duration""#),
+        "cpu_throttle_duration is not plotted: {json}"
+    );
+
+    let without = render_generator(&bench, "/exceptions", &ctx);
+    assert!(!without.contains("cpu_throttle_duration"), "{without}");
+}
+
+/// Whether `query` scales by a nanosecond-to-second factor: divides by 1e9
+/// (`/ 1000000000`, `/ 1e9`, `/ (1e9)`) or has `* 1e-9` after a value.
+fn scales_by_a_billionth(query: &str) -> bool {
+    let chars: Vec<char> = query.chars().collect();
+    (0..chars.len()).any(|i| {
+        let scale = match chars[i] {
+            '/' => 1e9,
+            '*' => 1e-9,
+            _ => return false,
+        };
+        let literal: String = chars[i + 1..]
+            .iter()
+            .skip_while(|c| c.is_whitespace() || **c == '(')
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+            .filter(|c| **c != '_')
+            .collect();
+        literal
+            .parse::<f64>()
+            .is_ok_and(|v| (v - scale).abs() <= scale * 1e-9)
+    })
+}
+
+/// Every query of a plot drawn with `unit_system: time` in a rendered view.
+fn time_queries(view: &serde_json::Value, out: &mut Vec<String>) {
+    match view {
+        serde_json::Value::Object(map) => {
+            if map
+                .get("opts")
+                .and_then(|o| o.get("format"))
+                .and_then(|f| f.get("unit_system"))
+                .is_some_and(|u| u == "time")
+                || map.get("unit_system").is_some_and(|u| u == "time")
+            {
+                for key in ["promql_query", "promql_query_total", "query"] {
+                    if let Some(q) = map.get(key).and_then(|q| q.as_str()) {
+                        out.push(q.to_string());
+                    }
+                }
+            }
+            map.values().for_each(|v| time_queries(v, out));
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| time_queries(v, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn scales_by_a_billionth_spots_each_spelling() {
+    for q in [
+        "max(clock_maximum_error) / 1000000000",
+        "max(clock_maximum_error)/1e9",
+        "x / (1e9)",
+        "x / 1_000_000_000",
+        "x / 1E+9",
+        "x * 1e-9",
+        "x * 0.000000001",
+    ] {
+        assert!(scales_by_a_billionth(q), "{q}");
+    }
+    for q in [
+        "max(clock_maximum_error)",
+        "sum(irate(a[5m])) / sum(irate(b[5m]))",
+        "x / 1e6",
+        "x / 10000000000",
+        "x * 1e9",
+    ] {
+        assert!(!scales_by_a_billionth(q), "{q}");
+    }
+}
+
+/// `Unit::Time` is nanoseconds (metriken-charts' `time` unit system has base
+/// `ns`), and every Rezolus time metric is recorded in nanoseconds, so a time
+/// plot that divides by 1e9 shows seconds as nanoseconds: 16 s reads 16 ns.
+/// Checked on what the generators and the section template render, on the
+/// section template itself (some of its plots need a label that no named
+/// catalog has), and on the service templates' KPIs, whose `_seconds`
+/// histograms the chart rescales from their stored unit instead.
+#[test]
+fn no_time_plot_converts_nanoseconds_to_seconds() {
+    let t = template();
+    let mut queries = Vec::new();
+    for (_, ctx) in contexts() {
+        for route in routes(&t) {
+            for (_, data) in named_catalogs() {
+                for json in [
+                    render_generator(&data, &route, &ctx),
+                    render_template(&t, &data, &route, &ctx),
+                ] {
+                    time_queries(&serde_json::from_str(&json).unwrap(), &mut queries);
+                }
+            }
+        }
+    }
+    assert!(
+        queries.iter().any(|q| q == "scheduler_runqueue_latency"),
+        "the walk found no time plot"
+    );
+    time_queries(
+        &serde_json::from_str(&crate::rezolus_template::json()).unwrap(),
+        &mut queries,
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.contains("tcp_connect_latency{outcome=")),
+        "the walk missed the section template's own plots"
+    );
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("templates");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            time_queries(&serde_json::from_str(&text).unwrap(), &mut queries);
+        }
+    }
+    assert!(
+        queries
+            .iter()
+            .any(|q| q == "vllm_e2e_request_latency_seconds"),
+        "the walk found no service template's time KPI"
+    );
+    let wrong: BTreeSet<&String> = queries
+        .iter()
+        .filter(|q| scales_by_a_billionth(q))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "time plots whose query converts nanoseconds to seconds: {wrong:#?}"
+    );
 }

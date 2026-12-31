@@ -139,6 +139,24 @@ cannot run goes to `BpfBuilder::unavailable_programs`, which reports it in the
 sampler's status as unsupported; `disabled_programs` is for a program whose
 twin does its work or that config turned off.
 
+*Preemption limit.* `tp_btf`, `raw_tp` and `fentry`/`fexit` programs hold a
+per-program, per-CPU recursion guard for each run, and the kernel skips any
+run of the same program that finds it held on its CPU, adding one to the
+program's `recursion_misses`. While the holder can be preempted, every event
+at that hook on that CPU is lost until the holder runs again. On Linux 7.0
+and later, a `tp_btf` or `raw_tp` program at a hook called from preemptible
+code can skip events this way, and `sys_enter` and `sys_exit` can from 7.2;
+`fentry`/`fexit` programs can on any preemptible kernel (`preempt=full`,
+`lazy` or RT), before 7.0 too. x86_64 and arm64 7.0 kernels are always
+preemptible. Hooks called with a spinlock held, interrupts off or bottom
+halves off (`sched_switch`, `sched_wakeup`, `tlb_flush`,
+`netif_receive_skb`) are not exposed on non-RT kernels. `kprobe` and classic
+`tracepoint` programs are skipped instead while any program of those kinds,
+or a `bpf()` map operation, holds the CPU's shared guard. The agent publishes
+the skips per program as `rezolus_bpf_recursion_misses` (see
+`docs/metrics.md`, "BPF program statistics"); a sampler whose hot hook shows
+misses there undercounts.
+
 **How to apply.**
 - New samplers default to the highest-preference attach the target supports.
 - Latency-style samplers prefer `fexit` to collapse the entry/exit pair into
@@ -283,7 +301,8 @@ process counter
 - Choose `PackedCounters` for per-task keyed counters and
   `CgroupCounters` (`cgroup_add()`/`cgroup_incr()` in `bpf/cgroup.h`) for
   per-cgroup ones. Per-cgroup gauges set by `array_set_if_larger` and
-  rarely written counts keep one `PackedCounters` copy (`cpu_bandwidth`).
+  rarely written counts keep one `PackedCounters` copy (`cpu_bandwidth`;
+  `cpu_usage`'s `cgroup_exec` and `cgroup_exit_*`).
 - Group widths (`COUNTER_GROUP_WIDTH` etc.) are sized to a whole number of
   cachelines (each cacheline is 8 × `u64` = 64 bytes); typical values are
   8 or 16.
@@ -651,8 +670,12 @@ enforces, and that reviewers must protect:
   distinguished by a label within one metric family (syscall classes,
   block-op types, per-CPU banks, drives) share their sweep's single group;
   different metric families keep their own groups even when read
-  back-to-back. `cpu_usage` is three counter families = three groups;
-  `syscall_latency` is sixteen class-instances of one family = one group.
+  back-to-back. `cpu_usage` reads four per-CPU counter maps = four groups;
+  two of them hold two families each (`cpu_usage` with
+  `cpu_usage_exited_tasks`, `process_exec` with `process_exit`) because each
+  pair is one map, read in one sweep, so it is one read section;
+  `syscall_latency` is one family with an instance per syscall class = one
+  group.
 - **Device-visit sweeps** (`gpu_amd_smi`, `gpu_nvidia`): a loop that visits
   each device once and issues several independently-fallible calls per
   visit is ONE group, even though those calls span metric families — the

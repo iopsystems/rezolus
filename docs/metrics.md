@@ -9,16 +9,17 @@ This guide walks you through all the available metrics, organized by category.
 
 The `cgroup_*` series of the BPF samplers come from a path in each sampler's
 hook that reads the task's cgroup, checks whether the cgroup is new, and adds
-to a per-cgroup counter. That path runs on every event the hook sees, so it
-is a share of the sampler's cost, and the config option `cgroup_attribution`
-removes it. With `cgroup_attribution = false` in a sampler's section (or in
-`[defaults]`, which reaches every sampler that has the option), the path is
-folded out of the loaded program, the `cgroup_*` series are absent, and the
-host-level series are unchanged.
+to a per-cgroup counter. That path is a share of the sampler's cost: in most
+of these samplers it runs on every event the hook sees, and in
+`memory_writeback` only when a writer is made to sleep. The config option
+`cgroup_attribution` removes it. With `cgroup_attribution = false` in a
+sampler's section (or in `[defaults]`, which reaches every sampler that has
+the option), the path is folded out of the loaded program, the `cgroup_*`
+series are absent, and the host-level series are unchanged.
 
 | Sampler | `cgroup_attribution` default | Series it controls |
 |---|---|---|
-| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks` |
+| `cpu_usage` | on | `cgroup_cpu_usage`, `cgroup_cpu_usage_exited_tasks`, `cgroup_process_exec`, `cgroup_process_exit` |
 | `cpu_perf` | on | `cgroup_cpu_cycles`, `cgroup_cpu_instructions` (off also drops the `sched_switch` program) |
 | `cpu_tlb_flush` | on | `cgroup_cpu_tlb_flush` |
 | `scheduler` | on | `cgroup_scheduler_runqueue_wait`, `cgroup_scheduler_offcpu`, `cgroup_scheduler_uninterruptible_wait`, `cgroup_scheduler_context_switch`, `cgroup_cpu_migrations` |
@@ -26,8 +27,10 @@ host-level series are unchanged.
 | `ext4_ops` | off | `cgroup_ext4_ops`, `cgroup_ext4_op_time` |
 | `xfs_log` | off | `cgroup_xfs_log_waits`, `cgroup_xfs_log_wait_time` |
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
+| `memory_writeback` | off | `cgroup_writeback_throttle_events`, `cgroup_writeback_throttled_time` |
 
-`cpu_bandwidth` has no option: all of its series are per cgroup.
+`cpu_bandwidth` has no option: all of its series but
+`cpu_throttle_duration` are per cgroup.
 
 What the path costs, per run of each hook, measured with
 `kernel.bpf_stats_enabled` under `perf bench sched pipe`, `perf bench syscall
@@ -84,11 +87,73 @@ per-process counterparts, for `cpu_usage` only, off by default
 (`process_attribution` follows `task_attribution` unless set): see
 [cpu_usage](#cpu_usage).
 
+### Kubernetes pods and containers
+
+On a Kubernetes node every pod has a cgroup and every container a cgroup
+below it, and the per-cgroup series above (and `cgroup_cpuset_cpus` and the
+`memory_cgroup` series) also carry the pod's and the container's names. The
+cgroup path gives the ids, in both of the kubelet's layouts: the systemd
+cgroup driver's
+(`/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod<uid>.slice/cri-containerd-<id>.scope`,
+with `crio-` for CRI-O and `docker-` for cri-dockerd), and the cgroupfs
+driver's (`/kubepods/burstable/pod<uid>/<id>`), including crun's `container`
+child of a CRI-O scope. The names come from the
+kubelet's log directories, which it keeps for every runtime:
+`/var/log/containers/<pod>_<namespace>_<container>-<container id>.log` and
+`/var/log/pods/<namespace>_<pod>_<pod uid>/`. No runtime socket and no
+API credentials are needed.
+
+| label | on | value |
+|---|---|---|
+| `qos` | pod and container cgroups | `guaranteed`, `burstable` or `besteffort`, from the cgroup's place in the tree |
+| `pod_uid` | pod and container cgroups | the pod's UID as the API spells it (`-` separated; a static pod's is 32 hex digits, and its mirror pod in the API has another) |
+| `container_id` | container cgroups | the runtime's 64-digit container id |
+| `namespace`, `pod` | pod and container cgroups, once the pod's log directory exists | the pod's namespace and name |
+| `container` | container cgroups, once the container's log link exists | the container's name |
+
+The BPF samplers see the last three components of a cgroup's path, each cut
+to 63 bytes, which leaves 48 of a containerd id's 64 digits. Until a
+container's log link exists its `container_id` is the part of the id the
+path holds; once it does, it is the full id from the link.
+
+The kubelet links a container's log after the container's cgroup exists, so
+a new container is labelled with its ids first and with its names within
+about a second, when the link appears. The labels change then, and the
+cgroup's series before and after are two series (two `__uid__`s; two label
+sets for `memory_cgroup`, which has no `__uid__`), the first a second or so
+long. A pod's sandbox (pause) container has a cgroup and no
+log: its series carry the pod's names and its `container_id`, and no
+`container`. A cgroup's names are never taken back: when the kubelet
+removes a deleted pod's logs, its series keep the names they had. A pod deleted and created again under the same name has a new
+UID and new container ids, so its series are new series; select by `pod` and
+`container` to follow a workload across recreations. The per-task and per-process
+series of `cpu_usage` keep their `cgroup` label as it is.
+
+The log directories are read only when a cgroup's names are missing, and
+only when a directory's mtime has moved (or moved within a second of the
+last read); the mtimes are checked at most once a second. On a k3s node (c7i.xlarge, Debian 13) running seven pods, a read took 44 to 1229 us (p50 72 us, 13 reads in
+three minutes, all around pods being created and deleted); in between, with a
+sandbox pending, each BPF refresh makes one lock attempt and the mtime check
+makes two `stat` calls a second. A kubelet whose `podLogsDir` (Kubernetes 1.29+) points
+elsewhere, or a runtime that does not use the kubelet's log layout, leaves
+the names out and the ids in. Naming those containers would need the CRI API
+over the runtime's socket, which Rezolus does not read.
+
+Running as a DaemonSet, the agent needs the host's cgroup tree and log
+directories at the same paths, read-only: hostPath mounts of
+`/sys/fs/cgroup`, `/var/log/pods` and `/var/log/containers`. The links in
+`/var/log/containers` point into `/var/log/pods`, but only their names are
+read, so the targets need not resolve. Run with `hostPID: true` and the
+capabilities the BPF samplers need, as on the host.
+
 ## Table of Contents
 
 - [Per-cgroup and per-task series](#per-cgroup-and-per-task-series)
+  - [Kubernetes pods and containers](#kubernetes-pods-and-containers)
 - [Block I/O](#block-io)
   - [blockio](#blockio)
+- [Clock](#clock)
+  - [clock_sync](#clock_sync)
 - [CPU](#cpu)
   - [cpu_bandwidth](#cpu_bandwidth)
   - [cpu_cores](#cpu_cores)
@@ -116,6 +181,7 @@ per-process counterparts, for `cpu_usage` only, off by default
   - [gpu_apple](#gpu_apple)
 - [Memory](#memory)
   - [memory_cgroup](#memory_cgroup)
+  - [memory_edac](#memory_edac)
   - [memory_meminfo](#memory_meminfo)
   - [memory_pagecache](#memory_pagecache)
   - [memory_slabinfo](#memory_slabinfo)
@@ -133,6 +199,7 @@ per-process counterparts, for `cpu_usage` only, off by default
 - [Syscall](#syscall)
   - [syscall](#syscall-1)
 - [TCP](#tcp)
+  - [Network namespace scope](#network-namespace-scope)
   - [tcp_connect_latency](#tcp_connect_latency)
   - [tcp_mib](#tcp_mib)
   - [tcp_packet_latency](#tcp_packet_latency)
@@ -141,6 +208,7 @@ per-process counterparts, for `cpu_usage` only, off by default
   - [tcp_traffic](#tcp_traffic)
 - [Rezolus](#rezolus)
   - [rezolus_rusage](#rezolus_rusage)
+  - [BPF program statistics](#bpf-program-statistics)
 
 ## Block I/O
 
@@ -173,6 +241,7 @@ storage system tuning, application optimization, and capacity planning.
 | `blockio_size` | Distribution of blockio operation sizes | `op={read,write,flush,discard}` |
 | `blockio_operations` | The number of completed operations for block devices | `op={read,write,flush,discard}` |
 | `blockio_bytes` | The number of bytes transferred for block devices | `op={read,write,flush,discard}` |
+| `blockio_errors` | Terminal block IO failures, by the request's `blk_status_t`: `io` is `BLK_STS_IOERR` or `BLK_STS_MEDIUM`; `timeout` `BLK_STS_TIMEOUT`; `nospc` `BLK_STS_NOSPC`; `target` `BLK_STS_TARGET` or a reservation conflict (`BLK_STS_NEXUS`, named `BLK_STS_RESV_CONFLICT` from Linux 6.5); `protection` `BLK_STS_PROTECTION`; `unsupported` `BLK_STS_NOTSUPP`; `other` every other status, including `BLK_STS_INVAL`. From Linux 5.8 to 5.15 the tracepoint reports the status's errno (`-EIO`, `-EBADE`, ...), which lands in the same class, except `BLK_STS_ZONE_RESOURCE`, a status drivers return at dispatch | `op={read,write,flush,discard}`, `error={io,timeout,nospc,target,protection,unsupported,other}` |
 
 On macOS there is no request trace. The sampler reads each
 `IOBlockStorageDriver`'s cumulative statistics from the I/O registry (the
@@ -188,6 +257,87 @@ the macOS sampler off; `latency` has no effect.
 | `blockio_retries` | Retries the storage driver performed | `op={read,write}` |
 | `blockio_service_time` | Nanoseconds the driver reports spending on IO ("Total Time") | `op={read,write}` |
 | `blockio_driver_errors` | Errors the driver reports, unclassified; `IOBlockStorageDriver.h` does not say whether a request that succeeded on retry is counted | `op={read,write}` |
+
+## Clock
+
+### clock_sync
+
+Linux only. Whether the kernel considers the system clock synchronized, and
+the error bounds it holds, from one read-only `adjtimex` call (`modes = 0`)
+every `interval` (10 s by default; the gauges keep the last reading in
+between, dated by the group's acquisition window). The call needs no
+privilege. Where a seccomp filter or sandbox refuses it at startup (`EPERM`,
+`EACCES`, `ENOSYS`) the sampler reports itself unsupported and records
+nothing; a later failure keeps the last reading and marks the sampler
+degraded (`adjtimex_failed`) until a call succeeds.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `clock_synchronized` | 1 when `adjtimex` did not return `TIME_ERROR` and `STA_UNSYNC` is clear, else 0 | |
+| `clock_maximum_error` | The kernel's maximum error (`maxerror`) | `unit=nanoseconds` |
+| `clock_estimated_error` | The time daemon's estimated error (`esterror`) | `unit=nanoseconds` |
+
+The kernel returns `TIME_ERROR` whenever `STA_UNSYNC` or `STA_CLOCKERR` is set,
+or a requested PPS discipline has failed (`is_error_status` in
+`kernel/time/ntp.c`). Between the second boundary at which a leap second is
+due and the timer tick that applies it, the kernel can replace that result
+with `TIME_OOP` or `TIME_WAIT`, so `STA_UNSYNC` is checked as well.
+
+`maxerror` and `esterror` are microseconds in the kernel, whatever `STA_NANO`
+says, and are recorded in nanoseconds. Both are 16 s (`NTP_PHASE_LIMIT`) at
+boot. The kernel sets both back to 16 s, and sets `STA_UNSYNC`, whenever the
+clock is stepped (`settimeofday`, `clock_settime`, `ADJ_SETOFFSET`), the
+clocksource changes, or a resume from suspend takes the sleep time from the
+RTC (`timekeeping_inject_sleeptime64` in `kernel/time/timekeeping.c`). They
+stay there until the time daemon writes new values. The kernel adds 500 µs to
+`maxerror` every second; when it passes 16 s the kernel holds it there and
+sets `STA_UNSYNC`. Apart from those resets, `esterror` is what the daemon last
+wrote.
+
+What these do not cover:
+
+- The error in a recording's timestamps. The agent reads the system clock
+  once, when it starts, and stamps every row with that reading plus elapsed
+  monotonic time. If the clock is stepped after the agent starts, these
+  gauges describe the corrected clock while the recording's timestamps keep
+  the original error until the agent restarts. Each row also records the
+  system clock's reading beside its timestamp, and `rezolus recording
+  metadata` prints the latest difference between them on its `clock` line
+  (`latest offset`), where such a step shows. A recording still being
+  written shows no offset there until its first segment is sealed.
+  `rezolus mcp describe-recording` reads the unsealed rows' offsets too, and
+  prints a Clock section when any reaches 100 ms.
+- The kernel knows only what the time daemon tells it. `maxerror` is what the
+  daemon last wrote plus 500 µs for each second since, so it is no better than
+  the daemon's estimate. systemd-timesyncd writes 0 to both fields at each
+  update, so with it `clock_maximum_error` shows only the time since the last
+  update, and a `clock_estimated_error` of 0 is not an estimate.
+- 16 s, the ceiling, means "unknown", not "within 16 s". On a host where no
+  daemon has written since boot or since the last clock step, the clock can
+  be off by any amount and `maxerror` still reads 16 s. A daemon that reports
+  itself unsynchronized also writes 16 s to both fields (chrony does, in
+  `REF_SetUnsynchronised`), so 16 s in `esterror` means the daemon has no
+  estimate.
+- A daemon that has stopped. `clock_synchronized` stays 1 until `maxerror`
+  passes 16 s, up to 8.9 hours after the daemon's last update. Before that,
+  the only sign is a `clock_maximum_error` that keeps rising by 500 µs per
+  second without dropping back, which shows that the daemon has not updated
+  the clock, not why. A running daemon also lets it rise between updates, and
+  for longer when it cannot reach a server or ignores a reply.
+  systemd-timesyncd polls at most every 2048 s by default (about 1 s of
+  growth) and does not write the fields for a reply it rejects as a spike.
+- chrony on Linux leaves `STA_UNSYNC` set unless `rtcsync` is configured
+  (clearing it would let the kernel copy the time to the RTC), while it still
+  writes a small `maxerror`. On such a host `clock_synchronized` reads 0 and
+  `clock_maximum_error` is the better guide. systemd-timesyncd also leaves
+  `STA_UNSYNC` set when the RTC is kept in local time. `timedatectl` reports
+  synchronized when `maxerror` is below 16 s, so it can disagree with
+  `clock_synchronized`.
+- The clock's current offset is not recorded. The `offset` field is the phase
+  adjustment the kernel's PLL has yet to apply, not the clock's distance from
+  true time, and a daemon that steers by frequency leaves it at 0.
+- Which time daemon runs, whether it uses `rtcsync`, and any PPS source are
+  not recorded.
 
 ## CPU
 
@@ -208,6 +358,7 @@ Instruments CPU bandwidth quotas and throttling in container environments
 | `cgroup_cpu_bandwidth_periods` | The number of CFS bandwidth periods the cgroup's quota timer ran, as `cpu.stat` `nr_periods`; read from the period timer, so it advances every period while the cgroup has a quota and runnable tasks | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_periods` | The number of those periods in which the cgroup was throttled, as `cpu.stat` `nr_throttled` | `name`: the name of the cgroup |
 | `cgroup_cpu_bandwidth_throttled_time` | The kernel's throttled time for the cgroup, as `cpu.stat` `throttled_usec`, in nanoseconds | `name`: the name of the cgroup |
+| `cpu_throttle_duration` | Distribution of the durations of CPU bandwidth throttles, host-wide: one value per throttle of one cgroup's runqueue on one CPU, from throttle to unthrottle, in nanoseconds, recorded when the throttle ends | |
 | `cgroup_cpuset_cpus` | The number of CPUs in the cgroup's `cpuset.cpus.effective`, on cgroup v2 only: the CPUs its tasks may run on | `name`: the name of the cgroup, `path`: its path under `/sys/fs/cgroup`, `id`: its directory's inode (its cgroup id) |
 
 `cgroup_cpuset_cpus` covers every cgroup with the cpuset controller enabled
@@ -230,6 +381,17 @@ the rest are left out, with one warning, until a removed cgroup frees a slot.
 On cgroup v2 its labels are those of `cgroup_memory_usage`. The figure does
 not account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU
 time on those CPUs.
+
+`cpu_throttle_duration` is one histogram for the whole host. The bandwidth
+controller throttles each CPU's runqueue of a cgroup separately, so a cgroup
+throttled on four CPUs adds four values. A value is added when the throttle
+ends. Each throttle also adds one to `cgroup_cpu_throttled` and its length to
+`cgroup_cpu_throttled_time`; those are zeroed when a cgroup id is reused, and
+the histogram is not. Values are bucketed to within 6.25%. Cgroups whose id is
+4096 or higher, and throttles that began before the agent started, are left
+out. From kernel 6.18 the kernel can try to end a throttle and leave it in
+place, when a task still running in the kernel has used the new runtime; the
+value then stops at the first attempt, here and in `cgroup_cpu_throttled_time`.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from
@@ -392,8 +554,9 @@ part as much as by vendor. Only what the hardware actually implements is
 reported, so the metric set differs between machines.
 
 Each PMU's `cpumask` states its counters' scope: a package-scope PMU names one
-CPU per package, a core-scope PMU one CPU per physical core with SMT siblings
-excluded. Core-scope metrics are indexed by that CPU id, so the id identifies a
+CPU per package (or per die, where the kernel counts per die), a core-scope PMU
+one CPU per physical core with SMT siblings excluded. Core-scope metrics are
+indexed by the CPU id it named when the agent started, so the id identifies a
 core — on hybrid parts this distinguishes P-cores from E-cores, which idle in
 different states. Package-scope metrics are indexed by the package's ordinal
 position in the mask instead, since the mask's CPU ids are sparse (`0,64` on a
@@ -418,12 +581,12 @@ off, the hardware simply is not there.
 |--------|-------------|----------|
 | `cpu_package_energy` | Cumulative package energy, including cores, uncore, and integrated graphics | id: package ordinal; unit: `microjoules` |
 | `cpu_cores_energy` | Cumulative energy for all cores in the package (Intel PP0) | id: package ordinal; unit: `microjoules` |
-| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU reading that core; unit: `microjoules` |
+| `cpu_core_energy` | Cumulative energy for a single physical core (AMD) | id: the CPU that read that core when the agent started; unit: `microjoules` |
 | `cpu_igpu_energy` | Cumulative integrated graphics energy | id: package ordinal; unit: `microjoules` |
 | `cpu_dram_energy` | Cumulative energy for the DRAM attached to the package | id: package ordinal; unit: `microjoules` |
 | `cpu_platform_energy` | Cumulative whole-platform energy (PSys) | id: always `0`; unit: `microjoules` |
-| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU reading that core; unit: `cycles` |
-| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU reading that core; unit: `cycles` |
+| `core_c1_residency` .. `core_c10_residency` | Cumulative TSC cycles a physical core spent in that idle state | id: the CPU that read that core when the agent started; unit: `cycles` |
+| `core_cstate_residency` | Cumulative TSC cycles a core spent in any idle state, summed across every level exposed | id: the CPU that read that core when the agent started; unit: `cycles` |
 | `package_c1_residency` .. `package_c10_residency` | Cumulative TSC cycles a package spent in that idle state | id: package ordinal; unit: `cycles` |
 
 Only the domains and C-state levels the hardware implements appear; the rest are
@@ -484,8 +647,19 @@ performance.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}` |
+| `cpu_tlb_flush` | The number of tlb_flush events | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi,unknown}` |
 | `cgroup_cpu_tlb_flush` | The number of tlb_flush events on a per-cgroup basis | `reason={task_switch,remote_shootdown,local_shootdown,local_mm_shootdown,remote_send_ipi}`, `name`: the name of the cgroup |
+
+On x86_64 the reasons come from the `tlb_flush` tracepoint. `unknown` there
+counts `TLB_REMOTE_WRONG_CPU` (Linux 6.14 and later): a remote flush request
+that reached a CPU no longer running the target address space, which takes
+the CPU out of that address space's CPU mask and flushes nothing. It has no
+per-cgroup count.
+
+ARM64 has no such tracepoint. There the sampler counts calls to
+`tlb_finish_mmu`, which ends a batch of unmappings (`munmap`, process exit,
+`madvise`), all as `unknown`, and per cgroup as `task_switch`. Flushes made
+outside a batch, such as the one on a copy-on-write fault, are not counted.
 
 ### cpu_usage
 
@@ -505,6 +679,67 @@ optimizing workloads.
 | `cgroup_cpu_usage_exited_tasks` | CPU time of a cgroup's tasks that have exited | `name` |
 | `task_cpu_usage` | CPU time (user and system) per thread; only with `task_attribution = true` | `pid`, `tgid`, `comm`, `cgroup` |
 | `process_cpu_usage` | CPU time (user and system) per process, by every thread of the process including exited ones; only with `process_attribution = true`, or with `task_attribution = true` and `process_attribution` unset | `tgid`, `comm`, `cgroup` |
+| `process_exec` | Successful execs, counted per exec (a process that execs twice counts twice), on the CPU that ran the exec | `id`: the CPU |
+| `process_exit` | Processes (thread groups) that ended, counted once per process at the exit of its last thread, by how it ended as the parent's `wait` reports it, on the CPU that ran that exit. Threads that exit before the last are not counted, nor are kernel threads | `cause={exit_zero,exit_nonzero,sigkill,sigsegv,sigbus,sigabrt,signal_other}`, `id`: the CPU |
+| `cgroup_process_exec` | Successful execs, by the cgroup of the task that exec'd | `name`: the name of the cgroup |
+| `cgroup_process_exit` | Processes that ended, by the cgroup of the process's last thread, counted as for `process_exit` | `cause` as for `process_exit`, `name`: the name of the cgroup |
+
+`process_exec` and `process_exit` come from the `sched_process_exec` and
+`sched_process_exit` programs this sampler already runs for CPU attribution,
+so with `cpu_usage` disabled they are absent; `task_create`, the count of new
+threads and processes, is the [scheduler](#scheduler-1) sampler's.
+`sched_process_exec` fires only for an exec that succeeded.
+
+`cause` is the status the parent's `wait` reports, read as the kernel's
+`wait` reads it: `exit_zero` and `exit_nonzero` for an exit status, `sigkill`,
+`sigsegv`, `sigbus` and `sigabrt` for death by those signals, and
+`signal_other` for any other signal. A core dump does not change the cause.
+When the process ends by `exit_group` or by a fatal signal, the cause is that
+group exit's code. Otherwise, on kernels 6.1 and later, it is the code of the
+last thread to start exiting, and on older kernels the group leader's code.
+On those older kernels one window is left: a leader that has begun exiting
+but not yet stored its exit code is read as `exit_zero` if another thread
+counts the exit in that interval.
+
+A process whose thread execs from outside the group leader keeps its process:
+the old leader exits while the exec'ing thread lives on, and neither that exit
+nor the exits of the other threads the exec ends are counted. The process is
+counted once, when it ends.
+
+Kernel threads are not counted: before kernel 5.17 a kernel thread's exit code
+is its thread function's return value, not an exit status. `task_create`
+counts them, so the two do not pair up for kernel threads either.
+
+Every thread that exits after the process's last live thread has gone reads
+the process as ended. On kernels whose BTF shows `sched_process_exit` with a
+`group_dead` argument (mainline 6.16 and later), the kernel names the one
+exit that ended the process. Elsewhere, including any kernel without BTF, a
+thread that reads the process as ended while other threads of it remain
+inserts the process into a table, and only the insert that succeeds counts
+it; a thread that reads it as ended and is its last thread counts it only if
+it is not in the table, inserts nothing, and removes the process from the
+table if it is there, so a single-threaded process never inserts into the
+table. The table keeps 32 entries per CPU and evicts the oldest of the CPU
+that added them, several at a time, so a process is counted twice only if
+that CPU inserts about 28 further multithreaded processes' exits before the
+process's last thread finishes exiting. It is missed only if every insert
+for the process fails, because no entry can be reclaimed, and no thread
+reaches the tracepoint as the only one left (an exited leader still counts
+as one until it is released). The table costs one or two hash operations for
+each thread that reads the process as ended.
+
+On kernel 7.0 and later, `process_exit` and `cgroup_process_exit` can miss
+exits when many threads exit at once. This was measured on 7.0 only, in a
+4-vCPU guest under software emulation: 256 processes of six threads each
+were killed together, three times per run, and over three runs the counters
+missed 0, 62 and 24 of 768 exits. In the same test, single exits,
+multithreaded exits and a burst ended by `pthread_exit` counted exactly, as
+did every burst on kernel 6.12. The likely cause, not confirmed, is that
+from 7.0 a tracepoint's BPF program can be preempted, and until it resumes
+the kernel skips that program for other exits on the same CPU.
+`process_exec` is counted from a program that can be preempted in the same
+way; no missed exec was seen in the test. `task_create` is not affected: its
+tracepoint runs with interrupts off.
 
 On Linux, `isolated` is `true` for a CPU listed in
 `/sys/devices/system/cpu/isolated` (see [cpu_cores](#cpu_cores)) and `false`
@@ -547,6 +782,17 @@ x86_64 and kernel 6.18 aarch64, both with HZ=250:
 The error depends on how a workload's runs line up with the tick, so it
 changes between runs of the same workload. A recording holds no `usage_usec`
 to compare against, so the error does not show in it.
+
+A tick is not always counted in the interval it fired in. One interval can
+hold a tick that belongs to an earlier one, so a per-CPU rate over one
+interval, such as `sum by (id) (irate(cpu_usage[1m])) / 1e9`, can read above
+1.0 on a busy CPU: usually by one tick (1/HZ s: 1 ms at HZ=1000, 4 ms at
+HZ=250, 10 ms at HZ=100), and occasionally by several (5 ticks, 50 ms at
+HZ=100, is the most seen). Earlier intervals on that CPU, usually the one
+before, read low by as much. Average over more intervals
+(`rate(cpu_usage[1m])`, or a coarser step) rather than clamping each point at
+1.0: a clamp removes CPU time the counter holds, so sums and averages over a
+range read low.
 
 The sampler accounts CPU per task in every configuration: the per-CPU and
 per-cgroup deltas are computed from each thread's `utime`/`stime` whether
@@ -811,7 +1057,7 @@ metadata reads a cold inode cache imposes on `stat` and atime updates.
 | `ext4_allocations` | Extent allocations (`ext4_mballoc_alloc`); more than one per file created is a file split across extents | |
 | `ext4_allocation_blocks` | Blocks requested of and returned by the allocator, summed; returned falling short of requested is fragmentation | `kind={requested,allocated}` |
 | `ext4_allocation_groups_scanned` | Block groups scanned, summed over allocations; per allocation it is the allocator's effort | |
-| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
+| `ext4_allocations_by_criterion` | Allocations by the criterion the allocator finished at. 0 and 1 are the fast paths on every kernel; 0 also counts allocations found at the goal block, before any criterion pass. From 6.5: 2 trims to the best available length, 3 scans every group, 4 takes any free block; before 6.5: 2 scans every group, 3 takes any free block, and 4 never occurs. An allocation that found nothing counts at the last criterion (3 before 6.5, 4 from 6.5). A rising share at 2 or above is fragmentation | `criterion={0,1,2,3,4}` |
 | `ext4_freed_blocks` | Blocks returned to the free pool (`ext4_free_blocks`) | |
 | `ext4_inodes` | Inodes allocated and freed | `op={allocated,freed}` |
 | `ext4_writepages` | Writeback passes over an inode's dirty pages (`ext4_writepages_result`) | |
@@ -1202,6 +1448,78 @@ consumption, and thermal conditions.
 | `gpu_clock` | The current clock speed for different GPU domains | `clock={compute,graphics,memory,video}` |
 | `gpu_utilization` | The running average percentage of time the GPU was executing one or more kernels (0-100) | |
 | `gpu_memory_utilization` | The running average percentage of time that GPU memory was being read from or written to (0-100) | |
+| `gpu_encoder_utilization` | The percentage of NVML's sampling period the video encoder (NVENC) was busy (0-100) | |
+| `gpu_decoder_utilization` | The percentage of NVML's sampling period the video decoder (NVDEC) was busy (0-100) | |
+| `gpu_jpg_utilization` | The percentage of NVML's sampling period the JPEG engine (NVJPG) was busy (0-100) | |
+| `gpu_ofa_utilization` | The percentage of NVML's sampling period the optical flow accelerator (OFA) was busy (0-100) | |
+| `gpu_video_utilization_sampling_period` | The period NVML computed that engine's utilization over, in nanoseconds | `engine={encoder,decoder,jpg,ofa}` |
+| `gpu_encoder_sessions` | The number of active encoder sessions | |
+| `gpu_encoder_fps_average` | The trailing average frames per second of all active encoder sessions; absent when the session count is 0 | |
+| `gpu_encoder_latency_average` | The average encode latency, in nanoseconds; absent when the session count is 0 | |
+
+#### Video engines
+
+The video engines (NVENC, NVDEC, NVJPG and OFA) are separate hardware from the
+SMs, so `gpu_utilization`, which counts the time a kernel was resident, does
+not measure how busy they are. On an NVIDIA L4 with driver 550, one unpaced
+1080p H.264 stream read 12% `gpu_utilization` while NVENC encoded frames
+decoded on the CPU (encoder 50%), 1% while NVDEC decoded (decoder 25%), and 2%
+while the GPU did both.
+
+Each refresh makes five NVML calls per GPU for them:
+`nvmlDeviceGetEncoderUtilization`, `nvmlDeviceGetDecoderUtilization`,
+`nvmlDeviceGetJpgUtilization`, `nvmlDeviceGetOfaUtilization` and
+`nvmlDeviceGetEncoderStats`. On that L4 they added about 4.0 ms to a refresh
+once the idle GPU had settled (48.6 to 52.7 ms), and about 2.5 ms while it was
+transcoding (48.4 to 50.9 ms) (p50, built without LTO).
+
+A query that gives no value (NVML returns `NOT_SUPPORTED`, the driver's NVML
+library lacks the JPEG or optical-flow function, or any other error) leaves
+its metrics absent for that sample; it is never recorded as 0. A GPU that
+cannot be opened on a refresh has all of these metrics absent for that
+sample. The startup line `GPU N does not support: ...` names each video query
+NVML reported as unsupported, and a JPEG or optical-flow query the driver
+lacks as `jpg_utilization (not in this driver)` or `ofa_utilization (not in
+this driver)`. NVML documents the utilization queries as not supported on a
+GPU with MIG enabled.
+
+At startup the sampler asks `nvmlDeviceGetEncoderCapacity` about each encoder
+type nvml-wrapper knows (H.264 and HEVC). That call returns the encoder's
+current capacity as a percentage of its maximum (0-100), and `NOT_SUPPORTED`
+when the device does not support the encoder type asked about. When every
+type answers `NOT_SUPPORTED`, the GPU is taken to have no encoder: the
+encoder metrics (`gpu_encoder_utilization`, its sampling period,
+`gpu_encoder_sessions`, `gpu_encoder_fps_average` and
+`gpu_encoder_latency_average`) stay absent, the refresh does not make the two
+encoder calls (three calls per GPU instead of five), and the startup line
+names `encoder (no H.264 or HEVC encoder)`. Any other answer, a capacity of 0
+or an error included, changes nothing. This follows NVML's documentation and
+has not been checked on a GPU without an encoder; an NVIDIA L4 answers a
+capacity of 100 for H.264 and HEVC. NVML documents nothing equivalent for the
+decoder, JPEG or optical-flow engines.
+
+Apart from that probe, a 0 is what the engine answered, and NVML gives no
+way to tell a GPU that has no such engine but answers 0 from an idle one.
+Read a flat 0 for the decoder, JPEG or optical-flow engine on a part without
+that engine as unknown, not as idle.
+
+Each utilization is the percentage of NVML's own sampling period, which NVML
+chooses and reports with the value; it is recorded as
+`gpu_video_utilization_sampling_period{engine}`, in nanoseconds. It need not
+equal the sampling interval. When it is shorter, the reading covers only part
+of each interval and a burst between two readings is missed; when it is
+longer, consecutive readings overlap and can repeat a value. An NVIDIA L4 with
+driver 550 reported 200 ms for all four engines, both idle and while encoding
+or decoding.
+
+NVML defines `gpu_encoder_fps_average` as the trailing average FPS of all
+active sessions, and `gpu_encoder_latency_average` as the encode latency in
+microseconds (recorded here in nanoseconds), without saying what it averages
+over. On an NVIDIA L4 encoding one unpaced stream at 439 fps, the average
+latency NVML returned cycled between about 0.3 and 9.7 s, so do not read it as
+the time to encode one frame. NVML does not say what either reads with no
+session; both are absent when `gpu_encoder_sessions` is 0.
+`nvmlDeviceGetEncoderStats` covers NVENC only; NVML has no decoder equivalent.
 
 ### gpu_intel_pmu
 
@@ -1501,6 +1819,97 @@ for precise accounting semantics. Sampling is not atomic across files, and
 kernel accounting may lag allocations; breakdowns need not exactly match
 `memory.current` at an instant.
 
+### memory_edac
+
+BPF sampler on the kernel's `ras:mc_event` tracepoint, which the EDAC core
+fires for every memory error a memory controller's EDAC driver reports.
+Counts errors per memory controller. Corrected-error counts that keep rising
+are the usual early sign of a failing DIMM, and a burst of them costs CPU time
+in the error handler. The BPF program runs only when an error is reported.
+Each refresh also checks the 512 counter slots, and at most once per
+`interval` rescans sysfs; that cost has not been measured. The sampler is on by
+default.
+
+Each report carries an error type and an error count; the sampler adds the
+count, as the kernel adds it to the controller's `ce_count` or `ue_count`.
+Types: `corrected` counts as corrected; `uncorrected`, `deferred` (AMD's
+poisoned-but-not-yet-consumed) and `fatal` count as uncorrected; `info`
+(a firmware informational record) is not counted, though the kernel's
+`ue_count` includes it. With the EDAC core's `edac_mc_panic_on_ue` set, an
+error of any type but corrected panics the host right after the event, and no
+recording sees it.
+
+The sampler's BPF program has not been loaded on a Linux host with an EDAC
+driver, nor checked against a real memory error: its counting follows the
+kernel source (`edac_raw_mc_handle_error()` in `drivers/edac/edac_mc.c` and
+`enum hw_event_mc_err_type` in `include/linux/edac.h`) and is tested with
+synthetic input only.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `memory_errors_corrected` | Memory errors ECC corrected, summed by each report's error count, since the agent started | `controller=mcN`, `controller_name` |
+| `memory_errors_uncorrected` | Memory errors ECC could not correct (uncorrected, deferred, fatal), since the agent started | `controller=mcN`, `controller_name` |
+
+`controller` is the controller's sysfs name (`/sys/devices/system/edac/mc/mcN`)
+and `controller_name` the driver's name for it (`mcN/mc_name`, for example
+`Skylake Socket#0 IMC#0`), when sysfs has one. The DIMM is not recorded: the
+event names it as a free-form string, and `edac-util` or the kernel log say
+which DIMM a controller's errors came from.
+
+What these metrics do not cover:
+
+- **No EDAC driver.** A host with no EDAC driver bound has no
+  `/sys/devices/system/edac/mc/mcN`, and the sampler reports itself
+  unsupported and publishes no series: an absent series means no source, not
+  zero errors. (With `snapshot_format = "v2"` a zero entry is omitted, so there
+  an absent series can also mean no errors yet; `rezolus status` tells the two
+  apart.) This is the usual case in a VM. The tracepoint exists on any
+  kernel built with `CONFIG_RAS`, driver or not, so its presence says nothing.
+  An EDAC driver is often a module udev loads after the agent starts, so the
+  sampler waits for a controller to register and starts when one does.
+- **Firmware-first servers.** Where firmware handles memory errors first
+  (GHES), they reach `ras:mc_event`, the only tracepoint this sampler reads,
+  through an EDAC driver. With `ghes_edac` bound they are counted. Without it,
+  on x86 the kernel passes an error that has a physical address to the
+  machine-check log (`mce:mce_record`), where an EDAC driver that decodes
+  machine checks can still report it, unless the collector below holds it
+  back; any other error is not counted. `ras:arm_event` and
+  `ras:non_standard_event` do not carry standard memory error records.
+- **Corrected errors the kernel's collector holds back (x86).** A kernel built
+  with `CONFIG_RAS_CEC` runs the Corrected Errors Collector on the
+  machine-check decode chain ahead of the EDAC drivers. It takes each
+  corrected DRAM error that has a usable address, counts it against its 4 KiB
+  page, and marks it handled; Intel EDAC drivers that decode machine checks
+  (`skx_edac`, `i10nm_edac` and `sb_edac` among them) and AMD's decoder
+  (`edac_mce_amd`, which feeds `amd64_edac`) then skip it, so `ras:mc_event`
+  never fires for it. Only the error that takes a page to the collector's
+  action threshold is passed on, and that page is soft-offlined. The threshold
+  is 1023, so almost none is counted, except on Intel since Linux 6.1, where
+  it is 2: a page's first corrected error is held back and its second counted
+  (the page then goes offline). `/sys/kernel/debug/ras/cec/action_threshold`
+  has the running kernel's value, and exists only where the collector runs.
+  The collector ages its per-page counts every 24 hours. Such a host shows an
+  active sampler with few or no corrected errors while its DIMMs correct
+  errors; uncorrected errors, errors with no usable address, and EDAC drivers
+  that are not on the machine-check chain (chipset polling drivers,
+  `ghes_edac`, non-x86) are not affected. Boot with `ras=cec_disable` to send
+  every corrected error to the EDAC driver; on a kernel also built with
+  `CONFIG_RAS_CEC_DEBUG` (off by default), the collector's own count is the
+  `CEs:` line of `/sys/kernel/debug/ras/cec/array`.
+- **Errors before the agent started.** The counters start at zero; the
+  kernel's sysfs `ce_count`/`ue_count` cover the time since the driver loaded.
+- **Controllers registered later.** The sampler rescans sysfs at most once per
+  `interval` (default 60s), and at once when a controller it has not labelled
+  reports an error, so such a controller's series appear within a minute, or
+  with its first error. In the second case the series starts at that error's
+  count, so the chart, which plots increases, does not show that error; the
+  counter does.
+- **Drivers unbound after the start.** A controller's series stay, flat,
+  and the sampler stays active when its driver is unloaded; it does not go
+  back to unsupported. A slot's labels are set once, so a different
+  controller registered later under the same `mcN` keeps the first one's
+  `controller_name`.
+
 ### memory_meminfo
 
 Memory utilization from /proc/meminfo. These metrics provide a view of system
@@ -1785,11 +2194,35 @@ over the free-run ceiling, midway between the background and hard limits, so
 the limit and rises only when the throttle is being considered;
 `writeback_throttle_events` counts the evaluations that made the writer sleep.
 The sleep is a raw argument in jiffies, converted with the measured tick, so
-the histogram has one-jiffy resolution. That tracepoint has had
+the histogram has one-jiffy resolution. It is the sleep the kernel decided on,
+traced before the writer sleeps: from Linux 6.0, a caller that passes
+`BDP_ASYNC` (a non-blocking buffered write) gets `-EAGAIN` after the
+tracepoint instead of sleeping, so it is counted in
+`writeback_throttle_events`, `writeback_throttled_time` and the histogram
+(and in the per-cgroup series below) without having slept, and a fatal signal
+can end a sleep early. That tracepoint has had
 two argument lists across kernel versions, and the sampler picks the program
 written for the one BTF reports; a kernel with neither, or without BTF, runs
 without the throttle metrics and reports the sampler unsupported, naming
 writeback throttling, rather than reading the wrong argument.
+
+With `cgroup_attribution = true` (off by default) each throttle sleep is also
+counted against the cgroup of the writer that was made to sleep:
+`cgroup_writeback_throttled_time / cgroup_writeback_throttle_events` is that
+cgroup's mean sleep, and the series join `cgroup_scheduler_offcpu` on `name`.
+The per-cgroup path runs once per sleep, not once per evaluation, so there is
+no per-cgroup `writeback_throttle_checks` and no per-cgroup sleep histogram.
+The cgroup is the writer's CPU-controller cgroup, as in the other `cgroup_*`
+series, not the memory cgroup, if any, whose dirty limits made it sleep: the
+limit that throttled it is often the host's. A cgroup's slot gets its `name`
+at its first throttle sleep, so a cgroup that was never throttled has no
+series rather than a zero one, and with the option on and no writer
+throttled a recording looks as it does with the option off. The first value of
+a cgroup's series already includes the sleeps up to that reading, so `rate()`
+and `irate()` do not show them: a cgroup throttled in only one interval has a
+non-zero counter and a zero rate, and in that interval the per-cgroup rates sum
+to less than the machine-wide rate. Read the counter's value to see those
+sleeps.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -1799,6 +2232,8 @@ writeback throttling, rather than reading the wrong argument.
 | `writeback_throttled_time` | Total writer sleep in the throttle, in nanoseconds | |
 | `writeback_runs` | Flusher passes (one work item covering many inodes makes several), by why the work ran: `background` (dirty pages over the background threshold), `periodic` (the `dirty_writeback_centisecs` flusher), `sync`, `vmscan` (memory reclaim), `laptop_timer`, `fs_free_space`, `forker_thread`, `foreign_flush` (cgroup writeback) | `reason={background,vmscan,sync,periodic,laptop_timer,fs_free_space,forker_thread,foreign_flush}` |
 | `writeback_pages_written` | Pages the flushers reported written back, summed over flusher wakeups | |
+| `cgroup_writeback_throttle_events` | Throttle evaluations that made the writer sleep, by the writer's cgroup (`cgroup_attribution = true`) | `name` |
+| `cgroup_writeback_throttled_time` | Time a cgroup's writers slept in the throttle, in nanoseconds | `name` |
 
 ## Network
 
@@ -1812,6 +2247,15 @@ NIC driver statistics read via ethtool ioctls, the same mechanism as
 allowance-exceeded counters that indicate instance-level rate limiting. On
 hosts with no ENA interface the sampler reports as unsupported and produces
 nothing.
+
+On Linux the sampler lists interfaces from `/sys/class/net` and queries each
+by name with an ioctl on a socket the agent opened, so it sees only the
+interfaces in the agent's network namespace. An agent in a container without
+host networking sees the container's interfaces (typically a veth), not the
+host's ENA interfaces, and reports as unsupported unless an ENA interface was
+moved into the container's namespace. The counters are the device's own, so
+they cover all the traffic through an interface it does see, whichever
+namespace sent it.
 
 Every metric is **per interface**: each carries an `id` (the interface's slot)
 and an `interface` label (its name, e.g. `eth0`). A host with several ENIs
@@ -1842,6 +2286,15 @@ AWS Elastic Fabric Adapter (EFA) counters from sysfs. An EFA device is listed
 under `/sys/class/infiniband` (named `rdmap*`) with `efa` as its driver; other
 RDMA drivers are not read. On a host with no EFA device the sampler reports as
 unsupported and produces nothing.
+
+The port counters can be read only through a `/sys` mounted in the host's
+network namespace. In another namespace an EFA device is either listed under
+`/sys/class/infiniband` without `ports/<n>/hw_counters/` (the RDMA subsystem's
+default `shared` network namespace mode, which `rdma system` shows) or not
+listed (`exclusive` mode). An agent in a container without host networking
+therefore reports the sampler as unsupported, unless the host's `/sys` is
+mounted at `/sys` in the container. The counters are the device's own and
+cover all its traffic.
 
 Port counters come from `ports/<n>/hw_counters/` and carry `device` (the
 device name, e.g. `rdmap0s27`) and `port` labels. `id` numbers the ports from
@@ -1925,16 +2378,76 @@ counters with admin commands too.
 
 ### network_interfaces
 
-Produces network interface statistics from /sys/class/net for TX/RX errors.
-These metrics can help monitor network interface health.
+Counts packet drops, device transmits and transmit timeouts with BPF, as four
+host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_carrier_changes` | The number of times the link has changes between the UP and DOWN states | |
-| `network_receive_errors_crc` | The number of packets received which had CRC errors | |
-| `network_receive_dropped` | The number of packets received but not processed. Usually due to lack of resources or unsupported protocol. Does not include hardware interface buffer exhaustion. | |
-| `network_receive_errors_missed` | The number of packets missed due to buffer exhaustion | |
-| `network_transmit_dropped` | The number of packets dropped on the transmit path. Usually due to lack of resources. | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT`, `QDISC_BURST_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
+| `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
+| `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
+| `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
+
+`network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
+or later, where the tracepoint carries a drop reason; on an older kernel it
+stays at zero. The reasons are matched by name: at start the agent reads the
+value of each from `enum skb_drop_reason` in the kernel's BTF (or the
+`btf_path` file) into a table the BPF program indexes. A reason the kernel
+does not define is not counted (5.17 defines only `PKT_TOO_SMALL`, `TCP_CSUM`
+and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and `IP_INNOROUTES`;
+`QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT` exist from 6.14 to
+7.0, `QDISC_BURST_DROP` from 6.19; 7.4 removed `HDR_TRUNC`), and neither is a
+reason whose value is 256 or more, which the agent logs. Other reasons, such
+as a packet with no socket to receive it, TCP sequence checks and netfilter
+drops, are not counted. `QDISC_DROP` includes packets dropped by a tc filter
+on a classful qdisc such as `htb`, but not by one on `clsact` or `ingress`,
+whose reasons are `TC_INGRESS` and `TC_EGRESS`.
+
+A qdisc drop is counted when the queue is out of room, and not when the qdisc
+drops a packet to signal congestion (active queue management), as far as the
+kernel's reasons tell the two apart. Which qdisc drops are counted depends on
+the kernel:
+
+| Linux | Counted | Not counted |
+|-------|---------|-------------|
+| 5.17 | None | All: they carry no reason |
+| 5.18 to 6.13 | Drops at enqueue, as `QDISC_DROP`: a full queue, and congestion drops at enqueue by `pie`, `fq_pie`, `red`, `sfb`, `gred`, `choke` and `sfq` (with its RED options) | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
+| 6.14 to 7.0 | `QDISC_DROP`: drops at enqueue by qdiscs that give no reason of their own, such as `pfifo`, `bfifo`, `htb`, `tbf` and `sfq`, and `pfifo_fast` up to 6.16. This includes the congestion drops of `choke` and of `sfq` with its RED options, which give no reason of their own. `QDISC_OVERLIMIT`: a full queue or memory limit of `pfifo_fast` (from 6.17), `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `gred` and `dualpi2`, and the drops by `red` and `sfb` listed below. `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`: `fq`'s per-band and per-flow packet limits. `QDISC_BURST_DROP` (from 6.19) | `QDISC_CONGESTED`: congestion drops by `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`. `CAKE_FLOOD`: `cake`'s drops of an unresponsive flow. `DUALPI2_STEP_DROP` (from 6.17). `FQ_HORIZON_LIMIT`: `fq` refusing a packet timestamped beyond its horizon, which is a limit on how far ahead a sender may schedule, not on room in the queue |
+| 7.1 and later | `QDISC_DROP`: every drop at enqueue, full queue and congestion alike, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`). `QDISC_BURST_DROP` | Drops at dequeue by those four under a software parent such as `htb` or `prio`, which carry a qdisc reason (`QDISC_DROP_CONGESTED`, `QDISC_DROP_FLOOD_PROTECTION`, `QDISC_DROP_L4S_STEP_NON_ECN`) |
+
+On 6.14 to 7.0 `QDISC_OVERLIMIT` is not only a full queue: `red` gives it to a
+packet it drops because the average queue is above its maximum threshold (with
+`harddrop`, without `ecn`, or with `ecn` but not `nodrop` when the packet is
+not ECN-capable), and `sfb` to a packet dropped because the flow's bins are full or because it is over `sfb`'s rate limit for an
+unresponsive flow; these are counted. `gred` gives the same drop as `red`'s
+`QDISC_CONGESTED`, which is not.
+
+From 7.1 the kernel reports every qdisc drop that goes through the qdisc's
+free list as `QDISC_DROP`, and gives the qdisc's own reason only on the
+`qdisc:qdisc_drop` tracepoint. `network_drop` therefore counts congestion
+drops at enqueue, and congestion drops at dequeue by a qdisc attached directly
+to a device queue. They cannot be told apart from a full queue on the
+`skb:kfree_skb` tracepoint.
+
+`network_transmit_complete` and `network_transmit_busy` come from the
+`net:net_dev_xmit` tracepoint, on its return code. A packet sent through a
+veth and a bridge to a NIC is counted at each device.
+
+`network_transmit_timeout` comes from a kprobe on the timeout handler of each
+of these drivers: `virtio_net` (`virtnet_tx_timeout`), `ena`
+(`ena_tx_timeout`), `gve` (`gve_tx_timeout`), `mlx4_en`
+(`mlx4_en_tx_timeout`), `mlx5_core` (`mlx5e_tx_timeout`), `e1000e`
+(`e1000_tx_timeout`), `igb` (`igb_tx_timeout`), `ixgbe` (`ixgbe_tx_timeout`),
+`i40e` (`i40e_tx_timeout`), `ice` (`ice_tx_timeout`), `bnxt_en`
+(`bnxt_tx_timeout`) and `tg3` (`tg3_tx_timeout`). A probe attaches if the
+handler is in the running kernel, built in or in a loaded module, when the
+agent starts. `virtio_net` has one from Linux 5.16. The sampler's status
+reports a missing probe as a problem only when the driver is bound to a
+present device. Timeouts on other drivers are not counted, except those of
+`e1000`, whose handler has the same name as `e1000e`'s.
+
+The tracepoints and kprobes do not filter by network namespace, so every
+counter covers every network namespace on the host.
 
 ### network_traffic
 
@@ -2119,6 +2632,14 @@ kernel 7.2 x86_64 and kernel 6.18 aarch64, per 30 s:
 | `scheduler_uninterruptible_wait` | Time tasks spent in uninterruptible sleep, added in full when a task next runs, on the CPU it runs on. Over windows much longer than the sleeps, the rate summed across CPUs is the mean number of tasks in D state; a long sleep shows as a spike when it ends | `id`: the CPU |
 | `scheduler_context_switch` | The number of involuntary context switches, where a runnable task was preempted; switches away from the idle task are excluded | `kind=involuntary`, `id`: the CPU |
 | `scheduler_context_switch` | The number of voluntary context switches, where a task left the CPU because it blocked | `kind=voluntary`, `id`: the CPU |
+| `task_create` | The number of tasks created by fork, vfork and clone: threads and processes together, user and kernel, on the CPU that created them. Counted with either part on | `id`: the CPU |
+
+`task_create` is counted from `sched_wakeup_new`, which the sampler loads
+whatever its parts. A new thread and a new process count the same, so it is
+not a count of process starts to set against `process_exit`, which counts
+each process once and leaves kernel threads out. Execs
+(`process_exec`) and process exits (`process_exit`) are counted by
+[cpu_usage](#cpu_usage), and are absent when that sampler is disabled.
 
 The migrations part tracks when tasks move from one CPU to another, per CPU
 and per cgroup, to show which containers might be experiencing high rates of
@@ -2435,8 +2956,8 @@ system call usage.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}`, `id`: the CPU the syscall entered on |
-| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}`, `name`: the name of the cgroup | |
+| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}`, `id`: the CPU the syscall entered on |
+| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}`, `name`: the name of the cgroup | |
 
 The latency distributions track how long system calls take to complete,
 which can reveal performance issues in the kernel or resource contention.
@@ -2444,17 +2965,169 @@ High system call latencies may indicate system-level bottlenecks.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync}` |
+| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}` |
 
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
-`filesystem` (metadata calls that usually complete from cache) and `memory`
-so that their latency, a device round trip, is visible on its own. The class
+`filesystem` (lookups that usually complete from cache), `metadata` and
+`memory` so that their latency, a device round trip, is visible on its own. The class
 table is `syscall_lut()` in `src/agent/samplers/syscall/linux/mod.rs`.
+
+The `transfer` class is the calls that move or duplicate data without a `read`
+into a user buffer and a `write` out of it. `sendfile` copies between two file
+descriptors inside the kernel. `copy_file_range` does the same between two
+files, and the filesystem may share extents or copy on the server instead.
+`splice` moves data between a pipe and another descriptor. `tee` duplicates a
+pipe's contents into a second pipe without consuming them. `vmsplice` maps
+user memory into a pipe, or fills user memory from one. `sendfile64`, a 32-bit
+ABI call, is in the class too, but neither the x86_64 nor the aarch64 syscall
+table has it. A server that switches to `sendfile` trades `read` and `write`
+calls for these, so they have a class of their own. Agents before
+6.0.0-alpha.217 count them as `other`.
+
+The `exec` class is `execve` and `execveat`, and the `clone` class is the
+calls that create a task: `clone`, `clone3`, `fork` and `vfork`. aarch64 has
+only `clone` and `clone3`, and glibc's `fork()` and `pthread_create()` call
+`clone` or `clone3` on both architectures, so `clone` counts threads as well
+as processes. A call is counted when it enters, so both counters count every
+attempt that seccomp lets through, failed or not; a call seccomp rejects is
+not counted. This holds for 64-bit programs. A 32-bit program's calls carry
+32-bit syscall numbers and are classed by what those numbers mean in the
+64-bit table: on aarch64 its `fcntl64` and `socket` count as `exec` and its
+`madvise` as `clone`; on x86_64 its `timerfd_create` and `oldolduname` count
+as `exec`, its `setpgid` as `clone`, and its `execve` as `memory`. A call
+counted as `clone` that returns 0 has no latency recorded.
+
+`process` keeps the rest of process control: `exit`, `exit_group`, `wait4`,
+`waitid`, `kill`, `tkill`, `tgkill`, `ptrace`, `prctl`, the process-group and
+priority calls, and the scheduler-policy calls.
+
+A latency is the time from a thread's entry into a call to its return from it,
+matched by thread id. For `exec` that is:
+
+- a failed exec: the time until the error is returned;
+- a successful exec: the time to replace the program, until the thread returns
+  into the new one. On an aarch64 kernel without the change that keeps the
+  syscall number across exec (in mainline from 6.0, and in the stable
+  releases 5.4.211, 5.10.137, 5.15.61, 5.18.18 and 5.19.2 and later in each
+  series), that return carries no syscall number and is not recorded;
+- a successful exec, on x86_64, of a 32-bit program by a 64-bit process:
+  counted as `exec`, but the kernel reports its return with the 32-bit
+  `execve` number, which is `munmap` in the 64-bit table, so the latency is
+  recorded under `memory`. An x32 program's is recorded under `other`;
+- an exec from a thread other than the process's first: not recorded, as a
+  rule. The thread takes the first thread's id, and its return finds no entry
+  under that id. If the first thread had called `exit` (not `exit_group`)
+  before, its entry is still there, and the exec is recorded with a latency
+  timed from that `exit`, which can be of any length;
+- on x86_64, a program the kernel starts itself (a usermode helper, such as
+  `modprobe` or a core dump pipe): the new task returns from its exec without
+  having entered one, and is recorded under `exec` when its thread id holds an
+  entry an earlier thread with that id left unmatched, with a latency of any
+  length. aarch64 kernels do not trace that return.
+
+So the `exec` latencies can hold rare values of any length.
+
+For `clone` the latency is the caller's: the time to create the task, which
+for a `fork` includes copying the page tables. A `vfork`, or a `clone` or
+`clone3` with `CLONE_VFORK` as `posix_spawn()` makes, returns only when the
+child has called exec or exited, so its latency includes the child's run until
+then. The new task also returns from the call, with 0, but it never entered
+it. That return is not recorded: on x86_64 the agent leaves it out, and
+aarch64 kernels do not trace it.
+
+Agents before 6.0.0-alpha.224 count `execve`, `execveat`, `clone`, `fork` and
+`vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
+lower than in a recording from an earlier agent. How to compare the two is at
+the end of this section. `clone3` cannot be told apart from the other
+task-creation calls. On x86_64, earlier agents also recorded the new task's
+return from a task-creation call, under `process` for `clone`, `fork` and
+`vfork` and under `other` for `clone3`, timed from whatever entry its thread
+id last left unmatched (often the `exit` of the previous thread with that id),
+so their `process` and `other` latencies can hold values of any length that
+this agent does not record. aarch64 kernels do not trace that return.
+
+The `filesystem` and `metadata` classes split the filesystem calls by what
+they cost. `filesystem` is the calls that open, close or look up a path, move
+a descriptor's position, or read an inode's attributes, without changing a
+directory or an inode: `open`, `openat`, `openat2`, `creat`, `close`, `lseek`,
+`stat`, `fstat`, `lstat`, `newfstatat`, `statx`, `access`, `faccessat`,
+`faccessat2`, `readlink`, `readlinkat`, `getdents`, `getdents64`, `getcwd`,
+`chdir`, `fchdir`, the calls that read extended attributes (`getxattr`,
+`lgetxattr`, `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`,
+`flistxattr`, `listxattrat`) and `file_getattr`. On a cached path most
+complete in a path walk. `metadata` is the calls that change a directory or an
+inode, which take the directory's or the inode's lock and, on a journaling
+filesystem, a transaction: `unlink`, `unlinkat`, `rename`, `renameat`,
+`renameat2`, `link`, `linkat`, `symlink`, `symlinkat`, `mkdir`, `mkdirat`,
+`rmdir`, `mknod`, `mknodat`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`fchmodat`, `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`, `utime`,
+`utimes`, `utimensat`, `futimesat`, the calls that set or remove extended
+attributes (`setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`, `removexattr`,
+`lremovexattr`, `fremovexattr`, `removexattrat`) and `file_setattr`. `creat`,
+and an `open` that creates a file, are in `filesystem`: the class is by call,
+not by flags. aarch64 has no `open`, `stat`, `readlink`, `access`, `unlink`,
+`rename`, `mkdir` or `chmod`, only their `*at` forms (`openat`, `newfstatat`,
+and so on). glibc's `stat()` and `lstat()` call `newfstatat` on aarch64, and
+on x86_64 since glibc 2.33. Its `readlink()` calls `readlinkat` on aarch64 and
+`readlink` on x86_64.
+
+Agents before 6.0.0-alpha.245 count `unlink`, `rename`, `renameat`, `link`,
+`symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`chown`, `fchown`, `lchown`, `utime`, `utimes` and `utimensat` as
+`filesystem`. They count these calls of the two classes as `other`: `openat2`,
+`newfstatat`, `readlinkat`, `faccessat2`, the extended-attribute calls,
+`file_getattr`, `unlinkat`, `renameat2`, `linkat`, `symlinkat`, `mkdirat`,
+`mknod`, `mknodat`, `fchmodat`, `fchmodat2`, `fchownat`, `futimesat` and
+`file_setattr`. No class of an earlier agent can be compared with `metadata`
+alone.
+
+To compare the counts with a recording from an agent from 6.0.0-alpha.224 up
+to 6.0.0-alpha.244, compare the sum of `filesystem`, `metadata` and `other`
+with its sum of `filesystem` and `other`. Calls moved between more classes
+after older agents, so for one of those compare the sum of `filesystem`,
+`metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+`other` in each recording, leaving out the classes it does not have. For
+`syscall_latency`, merge the histograms of the same classes before taking a
+quantile, since quantiles do not add.
 
 ## TCP
 
 Metrics related to TCP connections and performance.
+
+### Network namespace scope
+
+On Linux, TCP metrics come from two kinds of source, which cover different
+parts of a host whose workloads run in network namespaces of their own (as
+containers often do):
+
+- **The agent's own network namespace only**: every `tcp_mib` metric. They are
+  read from `/proc/net/snmp` and `/proc/net/netstat`, and those files show
+  the counters of the network namespace of the process reading them. An agent
+  in the host's namespace does not count the connections, retransmissions,
+  losses or drops of a container that has its own namespace. An agent in a
+  container counts those of the container's namespace. With host networking
+  (`hostNetwork: true` in Kubernetes) that is the host's namespace; otherwise,
+  in Kubernetes, it is the one that all the pod's containers share. For
+  example, `tcp_established_connections` counts only connections in the
+  agent's namespace, which can be fewer than on the whole host.
+- **Every network namespace on the host**: the BPF samplers
+  `tcp_connect_latency`, `tcp_packet_latency`, `tcp_receive`, `tcp_retransmit`
+  and `tcp_traffic`. Their programs attach to kernel functions and tracepoints
+  that sockets in every network namespace share (`tcp_v4_connect`,
+  `tcp_v6_connect`, `inet_sock_set_state`, `tcp_destroy_sock`, `tcp_probe`,
+  `tcp_rcv_space_adjust`, `tcp_rcv_established`, `tcp_retransmit_skb`,
+  `tcp_sendmsg`, `tcp_cleanup_rbuf`) and do not filter by namespace.
+
+On a host with containers that have their own namespaces, `tcp_retransmit`
+(every namespace) can therefore be far higher than
+`tcp_segments_retransmitted` (the agent's namespace), and `tcp_bytes` includes
+the traffic of connections that `tcp_established_connections` leaves out. The
+two retransmission counters also differ within one namespace; see the end of
+[tcp_mib](#tcp_mib).
+
+macOS has no network namespaces. The TCP samplers that run there (`tcp_mib`,
+`tcp_retransmit` and `tcp_traffic`) cover the whole host.
 
 ### tcp_connect_latency
 
@@ -2503,6 +3176,9 @@ the first segment received in `SYN_SENT`.
 |--------|-------------|----------|
 | `tcp_connect_latency` | Distribution of the time from `connect()` to the end of the handshake, in nanoseconds | `outcome`: `established`, `refused`, `timeout`, `error`, `aborted` |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_mib
 
 TCP counters the kernel keeps as SNMP MIBs, read from the `TcpExt` section of
@@ -2511,8 +3187,11 @@ These are counted by the kernel at each event site and are exposed only through
 those two files, so this sampler reads procfs rather than attaching probes.
 Each section is printed as a line of column names and a line of values; the
 columns vary by kernel version and are matched by name. A column the running
-kernel does not print leaves its metric absent rather than 0. The counts cover
-the agent's network namespace and include IPv4 and IPv6 together.
+kernel does not print leaves its metric absent rather than 0. The counts include
+IPv4 and IPv6 together.
+
+On Linux, every metric in this table covers only the agent's own network
+namespace; see [Network namespace scope](#network-namespace-scope).
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
@@ -2576,6 +3255,9 @@ bottlenecks.
 |--------|-------------|----------|
 | `tcp_packet_latency` | Distribution of latency from a socket becoming readable until a userspace read | |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_receive
 
 Measures jitter and smoothed round trip time for TCP connections. These metrics
@@ -2589,6 +3271,9 @@ network latency conditions that affect all TCP-based communications.
 | `tcp_jitter` | Mean deviation of a TCP connection's round-trip time (mdev), sampled each time an established connection processes received data or ACKs | |
 | `tcp_srtt` | Smoothed round-trip time of a TCP connection, sampled each time an established connection processes received data or ACKs | |
 
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
+
 ### tcp_retransmit
 
 Counts TCP packet retransmissions. High retransmission rates may indicate
@@ -2598,6 +3283,9 @@ performance and efficiency.
 | Metric | Description | Metadata |
 |--------|-------------|----------|
 | `tcp_retransmit` | The number of TCP packets that were re-transmitted | |
+
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 
@@ -2614,6 +3302,9 @@ behavior with network activity.
 | `tcp_bytes` | The number of bytes transferred over TCP | `direction={receive,transmit}` |
 | `tcp_packets` | The number of packets transferred over TCP | `direction={receive,transmit}` |
 | `tcp_size` | Distribution of the size of TCP packets | `direction={receive,transmit}` |
+
+On Linux, this sampler covers every network namespace on the host; see
+[Network namespace scope](#network-namespace-scope).
 
 On macOS, see [TCP on macOS](#tcp-on-macos).
 
@@ -2689,3 +3380,98 @@ CPU usage, memory consumption, and I/O operations.
 | `rezolus_memory_page_faults` | The number of page faults which required an I/O operation | |
 | `rezolus_blockio_operations` | The number of filesystem operations | `op={read,write}` |
 | `rezolus_context_switch` | The number of context switches | `kind={voluntary,involuntary}` |
+
+### BPF program statistics
+
+Every BPF sampler publishes these for its own programs, with its name in the
+`sampler` label. The agent reads them with one `bpf_prog_get_info_by_fd` call
+per program on each refresh.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `rezolus_bpf_run_time` | The time the sampler's BPF programs have been executing, summed over its programs | `unit=nanoseconds` |
+| `rezolus_bpf_run_count` | The number of times the sampler's BPF programs have run, summed over its programs | |
+| `rezolus_bpf_recursion_misses` | The runs of one BPF program that the kernel skipped | `program` |
+
+`rezolus_bpf_run_time` and `rezolus_bpf_run_count` are counted by the kernel
+only while BPF run-time statistics are on: with `bpf_stats = true` in
+`[general]`, or the `kernel.bpf_stats_enabled` sysctl. That costs two clock
+reads on every run of every BPF program on the host, so it is off by default.
+
+#### Recursion misses
+
+The kernel skips a run of a BPF program when a recursion guard is already
+held on that CPU, and adds one to that program's `recursion_misses`. The
+event that triggered the run is then missing from every metric the program
+updates. The kernel counts misses whether or not run-time statistics are on,
+and only on a miss, so the series costs nothing per event.
+
+There are two guards:
+
+- A `tp_btf`, `raw_tp`, `fentry` or `fexit` program has its own guard per
+  CPU, held from before a run of the program starts until after it ends. A
+  run is skipped when another run of the same program holds it.
+- A `kprobe` or classic `tracepoint` program checks one guard per CPU shared
+  by every program of those kinds (and perf event programs), Rezolus's or
+  not. A run is skipped when any of them is running on the CPU, as from an
+  interrupt, and also while a process on that CPU is inside a `bpf()` map
+  operation, which raises the same guard with only migration disabled.
+
+By attach type:
+
+- **`tp_btf` and `raw_tp`.** The per-program guard exists from mainline 6.1;
+  before that no run of these programs is skipped, and the series reads 0.
+  Through 6.19 a tracepoint runs its programs with preemption off, so a run
+  is skipped only when its hook fires inside another run of the program, as
+  from an interrupt.
+  **From 7.0**, a tracepoint calls its programs with preemption on: a program
+  at a hook called from preemptible code can be preempted while it holds the
+  guard, and every run of that program on that CPU is skipped until the
+  preempted task runs again. On x86_64 and arm64, 7.0 and later cannot be
+  built or booted without kernel preemption. On arm64 from 7.0 the guard is kept
+  per interrupt level. **From 7.2** the same holds for `sys_enter` and
+  `sys_exit`, which through 7.1 disable preemption around their programs
+  themselves. These are the `syscall` sampler's hooks.
+- **`fentry` and `fexit`** take their guard with only migration disabled, so
+  on any kernel booted with preemption (`preempt=full`, `lazy` or RT) they
+  can be preempted while holding it, before 7.0 as well.
+- Hooks called with a spinlock held, interrupts off or bottom halves off
+  cannot be preempted on a non-RT kernel, so their programs do not skip this
+  way: `sched_switch`, `sched_wakeup`, `tlb_flush`, `netif_receive_skb` and
+  `net_dev_start_xmit` among them.
+- **`kprobe` and classic `tracepoint`** programs run with preemption off and
+  are skipped under the shared guard above. Mainline counts those skips from
+  6.7. The agent goes by the release number, so these programs have no series
+  on an older kernel, including a distribution kernel with a lower number
+  that backports the count (such as 5.14 in CentOS Stream 9).
+
+**What it counts.** Skipped runs of one program, not skipped events of one
+metric. A program can update several metrics, and one metric can be updated
+by several programs (an entry hook and an exit hook, or a `tp_btf` program
+and its `raw_tp` twin, of which only one is loaded). A skipped opener or
+closer of a latency pair loses that sample. `rezolus_bpf_run_count` is summed
+over a sampler's programs, so it does not give one program's miss rate:
+`bpftool prog show` lists each program's `run_cnt` (with run statistics on)
+and `recursion_misses` side by side. Read the sampler's code for what the
+program updates.
+
+**Labels.** One series per loaded program: `program` is the program's name
+in the sampler's BPF object (for example `sys_enter_btf`), and `sampler` the
+sampler. The number of series is the number of programs Rezolus loads, about
+a hundred with every sampler on.
+
+**When it is absent.** None of these is published as zero:
+
+- a program that is not loaded (its twin is, or config turned it off);
+- a program whose information the agent could not read on a refresh, for
+  that refresh;
+- every program on kernels older than 5.12, whose `bpf_prog_info` has no
+  `recursion_misses`;
+- `kprobe`, `kretprobe` and classic `tracepoint` programs on kernels older
+  than 6.7, or when the agent cannot read the kernel release.
+
+With `snapshot_format = "v2"` the agent also leaves out a group's entries at
+zero, so a program with no misses has no series there.
+
+The value is cumulative from the program's load, and the agent loads each
+program once. A reading below the previous one counts in full.

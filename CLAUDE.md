@@ -42,6 +42,9 @@ cargo run -p dashboard -- output_dir/   # write files to directory
 # Developer mode build (serves viewer assets from disk; the page reloads when one changes)
 cargo build --features developer-mode
 
+# Print a counter's stored rows from a COPY of an archive (PromQL refuses a bare counter)
+cargo run -p rez --example dump_counter -- copy.dendro cpu_usage id=0
+
 # Build the WASM viewer for the static site (outputs to site/viewer/pkg/,
 # and copies the metriken-charts chart assets into site/viewer/lib/)
 ./crates/viewer/build.sh
@@ -109,7 +112,7 @@ target/release/rezolus record -o bench.dendro -- ./bench.sh   # record for the c
 # recorder (endpoint = the URL; the hook's host from /systeminfo); no source is inferred; a handshake
 # producer identity or the hook's producer_name gives __producer__; metadata endpoint
 # role= (template= with template_override=true) > user --metadata > handshake metadata > recorder
-# (template= as service_queries, sampling_interval_ms, transport, the hook's version, systeminfo,
+# (template= as service_queries, sampling_interval_ms, transport, the hook's version, systeminfo, sampler_status,
 # descriptions); epochs are recorder-layer entries; --metadata
 # producer_epoch(s)= and metriken.* keys are refused, and a pinned key survives a restart and a
 # scrape's HELP text. The startup enrich runs concurrently
@@ -226,14 +229,20 @@ target/release/rezolus recording combine two.dendro --ab baseline=0 experiment=1
 #   fills the slots by arm value (dashboard::combined::arm_slots): one recording per arm, every other shown
 #   beside (dashboard::dashboard::add_beside_sections).
 target/release/rezolus recording filter run.dendro --samplers cpu_usage,scheduler -o slim.dendro   # keep those samplers' streams
-target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep those metrics
+target/release/rezolus recording filter run.dendro --metrics cpu_usage,cpu_frequency                # in place: keep every series of those metrics
+target/release/rezolus recording filter run.dendro --metrics 'task_ops{comm="nginx"}' --metrics mem_free -o slim.dendro  # union of series matching PromQL selectors or bare names
+target/release/rezolus recording filter run.dendro --metrics-file kpis.txt -o slim.dendro  # one selector per line; skips blanks/# comments; combines with --metrics; prunes long rows and occupants
 target/release/rezolus recording upgrade old.rez                      # any .rez (v1/v2/v3) or .parquet -> old.dendro
 target/release/rezolus recording upgrade in.parquet -o out.dendro     # (metriken-storage to_dendro::convert_path; --to v3 is refused)
 target/release/rezolus recording upgrade ab.parquet.ab.tar            # A/B tarball -> two recordings, arm=baseline/experiment
 #   (src/parquet_tools/ab_tarball.rs; the tarball's aliases and category are not carried over)
 target/release/rezolus recording snapshot live.dendro -o incident.dendro   # complete copy of an archive still being written
 target/release/rezolus recording upgrade run.dendro   # a .dendro, in place: rewrite sealed segments' names indexes (schema 4 is copied into the current layout first; refused while open elsewhere)
-# A parquet upgraded to .dendro has no acquisition windows, so its recording is WINDOWLESS (no rate band).
+# A parquet upgraded to .dendro gets the window [timestamp, timestamp + duration] from its duration column (metriken-storage
+# to_dendro DurationWindows), so it has a rate band; one with no duration column is WINDOWLESS (no band). One upgraded from a
+# combined 5.x parquet file (parquet combine, or record with several endpoints and parquet output; a .rez written by 5.x
+# record was not rounded) has row timestamps rounded to the interval and one input's duration for every host: its rates
+# are off by the real minus the stored spacing and its band is not a bound.
 
 # MCP - AI analysis server or CLI commands
 # Status - agent health check (exits 1 if any sampler is degraded/failed/pmu-limited)
@@ -256,6 +265,13 @@ target/release/rezolus mcp query run.dendro "sum(irate(blockio_bytes[1m]))" --st
 #   humantime (default 1s, coarser on a recording of more than a million seconds); points at multiples of step
 #   (except cross-cadence: the slower sampler's rows; unstrided histogram functions: one per row), irate() over one step;
 #   each series prints min/max/mean/p50/p90/p99 (nearest rank), over the points strictly above --above when given.
+#   --points N (default 200): when any series has more than N points, the statistics are followed by one
+#   compact JSON line of the whole result (crates/dashboard/src/display_json.rs encode_query_json): a series
+#   over N as at most N buckets {t,min,lo,median,hi,max} with decimated:true, bucket_width in seconds and
+#   raw_points, every other series with all its values; non-finite points are left out of the buckets and
+#   counted in nonfinite_points. When none is over N, only the statistics. --band LO,HI sets lo/hi (default
+#   0.25,0.75). Statistics use every point; --above prints no JSON. The MCP query tool takes points (no upper
+#   limit; >= raw_points returns every point) and band:[lo,hi], and returns that JSON for any matrix.
 #   src/mcp/window.rs, shared with the MCP query tool (start/end/step; summarize=true [+ above] returns
 #   resultType "summary" with those statistics per series instead of the points). window::query asks the engine
 #   for the part of the window the recording covers (from the step grid point at or before the covered part's

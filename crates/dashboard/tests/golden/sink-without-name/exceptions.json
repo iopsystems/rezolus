@@ -304,6 +304,35 @@
               "promql_query": "sum by (name) (irate(cgroup_cpu_bandwidth_throttled_time[5m]))"
             }
           ]
+        },
+        {
+          "name": "Throttle Duration",
+          "description": "How long each throttle lasted, host-wide: one value per throttle of one cgroup's runqueue on one CPU, added when the throttle ends. The per-cgroup Throttled Time plots and the Cgroups page show which cgroup was throttled.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Throttle Duration",
+                "id": "cpu-throttle-duration",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Duration",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "cpu_throttle_duration",
+              "width": "full"
+            }
+          ]
         }
       ]
     },

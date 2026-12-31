@@ -136,6 +136,50 @@ outlives it, recording stops and the command — along with any worker processes
 it spawned — is terminated. The positional `<URL> <OUTPUT>` form still works but
 is deprecated in favor of `--url`/`-o`.
 
+### Running the recorder in its own cgroup
+
+`record` runs in the cgroup of whatever started it. Started from a shell or a
+script that shares a cgroup with the agent or the workload, its CPU and memory
+are counted there, and the Cgroups page cannot tell the recorder's cost from
+theirs. On a host with systemd, start it as a transient scope unit with
+`systemd-run --scope`, which gives it a cgroup of its own:
+
+```bash
+sudo systemd-run --scope --unit=rezolus-record.scope \
+  --property=CPUWeight=100 --property=MemoryAccounting=yes \
+  rezolus record --url http://localhost:4241 --interval 100ms --duration 15m -o run.dendro
+```
+
+The command runs in the foreground in your working directory. A relative `-o`
+is written there, owned by root because of `sudo`. Ctrl-c stops and finalizes
+the recording as usual.
+
+The scope is placed in `system.slice`, so its cgroup is
+`/system.slice/rezolus-record.scope`. That is its `name` on the agent's
+per-cgroup metrics and on the Cgroups page. The packaged agent's is
+`/system.slice/rezolus.service`.
+
+`CPUWeight=100` enables the CPU controller for the scope; 100 is the kernel's
+default weight. `cgroup_cpu_usage` and the other BPF `cgroup_*` series count a
+task under the nearest cgroup that has that controller, so without it the
+recorder can be counted under `/system.slice`. systemd also enables the
+controller for the other units in `system.slice`, and the scheduler then
+divides CPU time between those units by weight.
+
+`MemoryAccounting=yes` enables the memory controller for the scope. The
+`cgroup_memory_*` series come from the `memory_cgroup` sampler, which is off
+by default (enable it in the agent's config), reads every 60 s unless its
+`interval` is set, and supports cgroup v2 only.
+
+Give concurrent recordings different unit names
+(`--unit=rezolus-record-web-01.scope`). A unit that failed stays loaded under
+its name: if `systemd-run` refuses the name and no recording is using it,
+clear it with `sudo systemctl reset-failed rezolus-record.scope`.
+
+Record for a `--duration` (or until ctrl-c) rather than wrapping a command
+with `-- <command>`: the wrapped command is the recorder's child, so it runs in
+the same scope and its cost is counted with the recorder's.
+
 ### Output format
 
 `record` writes a `.dendro` archive: separate acquisition groups with their
@@ -258,6 +302,11 @@ rezolus record --url http://loadgen:9090 -o run.dendro   # source and version fr
 When a Rezolus agent's metadata routes do not answer within the timeout, its
 recording is added without what they give (`systeminfo`, `descriptions`, and
 the `host` from `/systeminfo`), and a warning says so.
+
+A recording of a Linux Rezolus agent identifies the host it came from: its
+`systeminfo` holds the hostname, network interface names, drive serial
+numbers, mount paths and device-mapper names. Consider this before sharing a
+recording.
 
 ### KPI templates
 
@@ -991,12 +1040,26 @@ as `10s`. `irate()` is the rate over one step, so a larger step also averages
 over a longer interval. Each series prints min, max, mean, p50, p90 and p99
 over its points that are not NaN (nearest rank); `--above VALUE` computes
 them over the points strictly above VALUE, and prints how many there were.
+When any series has more points than `--points` (default 200), the statistics
+are followed by one line of JSON holding the whole result, in the form the MCP
+`query` tool returns (below); `--above` prints no JSON.
 
 The MCP `query` tool takes `start` and `end` (an RFC 3339 string or Unix
 seconds as a JSON number) and `step` (a humantime string or seconds as a JSON
-number). It returns every point unless `summarize` is true, when it returns
-those statistics per series instead, over the points above `above` when that
-is given.
+number). A matrix series with at most `points` points (default 200) is
+returned with all its `values`. A longer series is returned as at most
+`points` buckets `{t, min, lo, median, hi, max}`, with `decimated: true`,
+`bucket_width` in seconds and `raw_points`, the series' point count. Each
+bucket is `bucket_width` long and starts at a multiple of `bucket_width` from
+the Unix epoch. `t` is that start (a bucket of one point has that point's
+time). A point less than 1e-4 bucket widths before a boundary is counted in
+the bucket after it. `lo` and `hi` are the quantiles given by `band` (default
+`[0.25, 0.75]`). `unc_lo` and `unc_hi` are the median of the bucket's points'
+uncertainty band lows and the median of their highs. Non-finite points are
+left out of the buckets and counted in `nonfinite_points`. `points` has no
+upper limit; a value at least a series' `raw_points` returns all its points.
+When `summarize` is true the tool returns the statistics per series instead,
+over every point, or over the points above `above` when that is given.
 
 `extract-features` distills a whole recording into one deterministic, versioned
 JSON record — the structured input for an AI-assisted bottleneck assessment,

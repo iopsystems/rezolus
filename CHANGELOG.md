@@ -32,6 +32,202 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The viewer's expanded chart of a host-wide counter that is also recorded per
+  cgroup (CPU usage, runqueue wait, uninterruptible wait, context switches,
+  migrations in one direction, syscalls, cycles, instructions, page cache
+  reads and pages added, ext4 operations and their time, XFS log waits of
+  space or force and XFS log wait time) has a Top cgroups panel, closed by
+  default (`contributors=1` in the link opens it). It lists the ten cgroups
+  that counted the most over the range in view, each with its value and its
+  share of the host's value, the rest summed, and the part no cgroup accounts
+  for, or by how much the cgroups exceed the host, with the reasons that can
+  apply to the chart. Each task's events are charged to one cgroup, the task's
+  cpu task group, never also to its ancestors. A task in a scheduler autogroup
+  (a session in the root CPU cgroup, while `kernel.sched_autogroup_enabled` is
+  1) is charged to id 0, which has no cgroup name; the current agent does not
+  publish it, so its counts are in the part no cgroup accounts for. The host's
+  CPU usage also has softirq time on an idle CPU, which it counts as system
+  time and charges to no cgroup; for cycles and instructions, what a task has
+  counted since its CPU last switched tasks is in no cgroup yet. A cgroup's
+  increase runs from its first sample to its last, so what it counted before
+  its first sample or after its last is in no cgroup's value. The range is
+  read in steps of a ten-thousandth of its length (at least a tenth of the
+  sampling interval, at most a tenth of the range): a cgroup also loses what
+  it counted after the last step before its last sample, less than one step,
+  and one whose samples all fall between two steps is not counted. Over a long
+  range with many short-lived cgroups that adds up (with one 6 s job a minute,
+  each in its own cgroup, 6 to 16% of the host's value over 2 h and about two
+  thirds over a day), and the panel names the step. What no cgroup accounts
+  for can also be counts in cgroups the agent had no name for yet, in cgroups
+  with an id of 4096 or above, or counts lost when a removed cgroup's slot was
+  reused. The chart's query must be a plain sum of the counter, filtered only
+  on labels the pair allows (a migrations chart on one `direction`, which only
+  the host side has); other charts, histogram charts and recordings without
+  per-cgroup series show nothing new. In a combined view where more than one
+  recording has the section it names the recording it reads, and in a
+  comparison it reads the baseline, which the expanded chart draws.
+- `rezolus_bpf_recursion_misses`: for each BPF program a sampler loads
+  (`program` label, beside `sampler`), the runs the kernel skipped because a
+  recursion guard was already held on that CPU. Each skipped run is an event
+  missing from the sampler's metrics. From Linux 7.0 a `tp_btf` or `raw_tp`
+  program at a preemptible hook can skip events while a run of it is
+  preempted (`sys_enter` and `sys_exit` from 7.2), and `fentry`/`fexit`
+  programs can on any preemptible kernel. The kernel counts misses without
+  `bpf_stats`, so the series is there by default; it is read from the
+  `bpf_prog_get_info_by_fd` call the agent already makes, and costs nothing
+  per event. It adds one acquisition group per BPF sampler: with every sampler
+  on, a recording grew by about 10%. A program that is not loaded or whose information cannot be
+  read, every program on a kernel older than 5.12, and `kprobe` and
+  `tracepoint` programs on a kernel older than 6.7 have no series rather than
+  a zero. The Rezolus section plots it as BPF Recursion Misses. See "BPF
+  program statistics" in `docs/metrics.md`.
+- `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
+  histogram of how long CPU bandwidth throttles lasted. One value is the time
+  one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on
+  four CPUs adds four values, and a value is recorded when the throttle ends.
+  The per-cgroup `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time` say
+  which cgroup was throttled; this says whether the time came from a few long
+  throttles or many short ones. Charted as Throttle Duration under CPU
+  Throttling on the Exceptions page. (#1740)
+- `memory_writeback` can attribute the writeback throttle to cgroups: with
+  `cgroup_attribution = true` in `[samplers.memory_writeback]` (off by
+  default) it adds `cgroup_writeback_throttle_events` and
+  `cgroup_writeback_throttled_time`, counted against the cgroup of the writer
+  that was made to sleep. `writeback_throttle_events` says that writers are
+  being throttled; these say whose, and they join `cgroup_scheduler_offcpu` on
+  `name`. Divide the time by the events for a cgroup's mean sleep. The Memory
+  section's Writeback Throttle group plots both when a recording has them.
+  There is no per-cgroup count of throttle evaluations and no per-cgroup sleep
+  histogram, and a cgroup that was never throttled has no series rather than a
+  zero one. The sleeps before a series' first point are in its value but not
+  in its rate, so the plots do not show them. `[defaults] cgroup_attribution =
+  true` also turns this on, so a configuration that sets it gains these series
+  on upgrade. (#1532)
+- The `gpu_nvidia` sampler records the video engines, which are separate
+  hardware from the SMs (#1194): `gpu_encoder_utilization`,
+  `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
+  (percent of NVML's sampling period), that period as
+  `gpu_video_utilization_sampling_period{engine}`, and `gpu_encoder_sessions`,
+  `gpu_encoder_fps_average` and `gpu_encoder_latency_average`. A query a GPU
+  does not support leaves its metrics absent rather than 0, and the startup
+  line names it; the averages are absent while there is no encoder session.
+  A GPU whose H.264 and HEVC encoder capacity queries both answer
+  `NOT_SUPPORTED` at startup is taken to have no encoder: its encoder
+  metrics stay absent and the startup line names it. Otherwise a GPU without
+  an engine that still answers 0 cannot be told from an idle one. A GPU that
+  cannot be opened on a refresh has these metrics absent for that sample.
+  Each refresh makes five more NVML calls per GPU (three without an
+  encoder). The viewer's GPU section has a Video Engines group.
+- `memory_edac`, a Linux sampler that counts memory errors per memory
+  controller from the kernel's `ras:mc_event` tracepoint:
+  `memory_errors_corrected` (corrected) and `memory_errors_uncorrected`
+  (uncorrected, deferred and fatal), labelled `controller` and
+  `controller_name`, with a Memory Errors chart on the Memory page. On by
+  default; its program runs only when an error is reported. A host with no
+  EDAC driver bound (most VMs) reports the sampler unsupported and publishes
+  no series, and starts it if a controller registers later. Errors that
+  firmware handles without an EDAC driver are not counted, nor, on x86
+  kernels running the Corrected Errors Collector (`CONFIG_RAS_CEC`), the
+  corrected errors it holds back from EDAC: boot with `ras=cec_disable` to
+  count them. Not yet checked against a real memory error. (#1569)
+- The viewer's expanded chart has a Fidelity panel, closed by default
+  (`fidelity=1` in the link opens it). It says whether the chart shows its
+  samples faithfully, and if not why, in words: a sampler read less often
+  than points are drawn ("Read every 1m, drawn every 1.8s"), too few samples
+  in view to draw a line, a hole in the samples the chart can show, a series
+  that starts after the view does or stops before it ends ("No sample of
+  queue_depth before 14:24:23", or for a counter or a histogram, whose first
+  sample is estimated, "The samples of ttft start at about 14:24:21"), or
+  irregular sampling; or that it cannot be told,
+  for a gauge histogram, a regex on the metric name or a view with no sample
+  near it. Below that, what one point is, how often points are drawn, how
+  many samples each covers, and per metric the query reads, its points in
+  view, median, shortest and longest interval, jitter and gaps with their
+  times. Intervals are measured from the samples' own timestamps. It
+  describes what the chart draws: the section's query (a histogram chart's
+  quantiles), the query the view ran itself, raw with SHOW SAMPLES, or the
+  heatmap; and the part of the chart a zoom shows. A histogram's quantiles
+  and heatmap, drawn once per histogram row whatever the step, are judged
+  at the rows' interval, and a strided heatmap at its stride. The expanded
+  chart's time axis now spans the range its query was run over, not just
+  the data, so a stretch with no sample is blank at its place. Closed, the
+  panel sends nothing; open, one request, and one more each time a rerun,
+  the heatmap switch or a settled zoom changes what is measured. The
+  figures are also
+  `/api/v1/fidelity`, which takes a range query's parameters; both viewers
+  answer it alike. (#1768)
+- `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
+  section when a recording's row timestamps and its host's wall clock disagree
+  by 100 ms or more, for example because the clock was stepped after the agent
+  started. It gives the offset and says how to correct for it before comparing
+  the recording with another host's by time. It works on existing recordings,
+  except those upgraded from parquet or a v2 `.rez`, which hold no offsets.
+  (#1058)
+- New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
+  `clock_maximum_error` and `clock_estimated_error`, from one read-only
+  `adjtimex` call every 10 s (`interval`), so a recording shows the state of
+  the host's system clock at each reading: whether the kernel considers it
+  synchronized, and the kernel's error bounds for it (#1058). The gauges do
+  not describe the recording's own timestamps, which are the clock's reading
+  at agent start plus monotonic time: if the clock is stepped after the agent
+  starts, `clock_synchronized` can read 1 while the timestamps keep the
+  original error until the agent restarts. The bounds are only what
+  the time daemon told the kernel: with no daemon, and after a clock step
+  until the daemon writes again, both sit at 16 s, which means unknown. On a
+  chrony host without `rtcsync`, `clock_synchronized` reads 0 while the
+  maximum error stays small. A sandbox that refuses the call reports the
+  sampler unsupported. The viewer's Rezolus section has a Clock card.
+- The agent's `systeminfo` records the host's block devices as `storage`:
+  per disk or NVMe namespace its controller, generic node (`ng0n1`, `sg0`),
+  model, serial, firmware revision, namespace id, capacity, logical and
+  physical block size, rotational, I/O scheduler, `nr_requests`,
+  `max_sectors_kb`, partitions with their sizes, and mount points, read from
+  sysfs with no extra capability (Linux only); a device-mapper device's name
+  and the devices a dm or md device is built on; at most 16 mounts of a
+  filesystem's root per device or partition, with a count of the rest. Loop,
+  RAM disk and zram devices are left out. Hidden devices (the per-path disks
+  of a native NVMe multipath namespace) are left out too, as `lsblk` does. A
+  field sysfs does not give is left out. The agent waits at most one second
+  for the inventory, so a stuck disk does not hold up the rest of the system
+  summary; past that, the summary has no `storage` and the agent logs a
+  warning. `storage` puts drive serial numbers, mount paths and device-mapper
+  names in recordings and in the agent's `/systeminfo` response. Mount paths
+  and device-mapper names can contain user, container or volume names, and a
+  dm-crypt name can contain the volume's UUID. The viewer's System Info page
+  shows a Storage table and `rezolus mcp describe-recording` a `Storage:`
+  block; a recording without the field opens as before, with neither.
+  (#1293)
+- `rezolus record`, `hindsight` and the live viewer write the Rezolus agent's
+  sampler status into each agent recording's metadata, under the new key
+  `sampler_status`: every sampler's state and health from `/status`, with only
+  the BPF programs that did not attach as expected (neither `ok` nor
+  `not_applicable`), read when the recorder connects and again after the agent
+  restarts. A restarted agent whose `/status` has no `samplers` clears the old
+  process's status rather than leaving it standing. `rezolus mcp
+  describe-recording` and the MCP `describe_recording` tool print a Sampler
+  Health section listing each sampler that was failed, degraded, PMU-limited,
+  PMU-starved or unsupported, with the reason, and the samplers disabled by
+  configuration apart; in a combined read, each line names its recording, and
+  the recordings without a status are named. `rezolus mcp describe-metrics`
+  and the `describe_metrics` tool put a `Sampler health` line under each
+  metric of such a sampler. The mark says that the values may not be
+  measurements; it does not say which counters were not measured. It is a
+  snapshot taken at connect: a sampler that degrades later in the same agent
+  process is not shown. A recording without the key (older ones, Prometheus
+  scrapes) gets no section and no marks. An agent whose `/status` has no
+  `samplers` array is now identified by `/status` too, rather than by its `/`
+  banner, and recorded without the key. `recording upgrade` of a 5.x combined
+  parquet keeps a source's sampler status only when that source had one input,
+  since 5.x combine kept one input's status for all of them.
+- `rezolus recording filter --metrics` takes PromQL series selectors as well
+  as metric names, for example `--metrics 'restarts{namespace="svc"}'`, with
+  `=`, `!=`, `=~` and `!~` label matchers, so a recording of a cluster-wide
+  exporter can be cut down to some of its series. `--metrics` can be
+  repeated, and `--metrics-file PATH` reads one selector per line. A series
+  no selector matches is removed, and an occupant left with no kept series
+  is removed from its table's occupant stream. A `__name__` matcher takes `=`
+  only. A selector that matches no series in the tables kept is reported as
+  a warning. (#1661)
 - PromQL in the viewer's query explorer, `rezolus mcp query` and the MCP
   query tools accepts more of the language (metriken-query 0.53.0):
   - the functions `abs`, `ceil`, `floor`, `exp`, `ln`, `log2`, `log10`,
@@ -69,10 +265,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   notice above it: the severity, the metric, what is wrong, why it applies
   to this recording, and a link to the fix. In an archive read combined,
   each recording's charts carry that recording's errata. In a comparison,
-  only the baseline recording's errata are shown; an erratum of the
-  experiment's recording is not. The expanded single-chart view and
-  selections do not show the notice. Both the server and the static viewer
-  show it. (#1220)
+  a chart carries both recordings' errata, and each notice names the
+  recording it covers by its label in the comparison (#1756). The expanded
+  single-chart view and selections do not show the notice. Both the server
+  and the static viewer show it. (#1220)
 - **MCP `describe-recording` and `describe-metrics` list known errata.** An
   erratum is a defect in metrics recorded by agents of a range of versions;
   the table is compiled in (`crates/dashboard/src/errata.rs`) and checked
@@ -114,6 +310,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   indexes until upgraded. Upgrading in place is refused while another process
   has the archive open (a viewer, a recording); while it runs, the viewer
   cannot open the file.
+
+- **Process lifecycle counters on Linux, from probes the samplers already
+  attach.** `cpu_usage` counts successful execs as `process_exec` and ended
+  processes as `process_exit{cause}`, once per process at its last thread's
+  exit, with `cause` the status the parent's `wait` reports: one of
+  `exit_zero`, `exit_nonzero`, `sigkill`, `sigsegv`, `sigbus`, `sigabrt` or
+  `signal_other`. Both are per CPU, and per cgroup as `cgroup_process_exec`
+  and `cgroup_process_exit` unless `cgroup_attribution = false`. Kernel
+  threads are not counted as exits. On kernel 7.0 and later the exit counts
+  can miss some of a burst of exits (measured on 7.0); `docs/metrics.md`
+  gives the test and the likely cause. `scheduler` counts new tasks, threads and
+  processes together, kernel threads included, as `task_create`. With
+  `cpu_usage` disabled the exec and exit counts are absent. The
+  Scheduler section plots the three, and the Cgroups section plots Execs,
+  Process Exits and Process Exits Not Zero.
 
 - **`memory_cgroup` reads each cgroup's limits and memory events.**
   `cgroup_memory_max` and `cgroup_memory_high` are `memory.max` and
@@ -409,6 +620,276 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
+  With `reserved_pmu_cpus` set and too few counters left on those CPUs,
+  `/samplers`, `/status`, `rezolus status` and a recording's sampler status
+  called it `active`, and `rezolus status` exited 0 instead of 1. The CPU
+  counts are now reported together with any program that did not attach.
+- **`cpu_dtlb` is charged one PMU counter on AMD Zen and ARM Neoverse/Graviton,
+  where it opens one.** It was planned with two everywhere, so with one
+  counter free it was reported `pmu-starved` although it would have fit, and
+  the logged core demand was one too high. On a processor it has no
+  events for, it is charged none and reads `unsupported`; it read `failed` or
+  `pmu-starved` before.
+- **An unknown name in `[general] pmu_priority` is warned about at startup**,
+  naming the entry and the PMU samplers. It is still ignored, as before.
+- **A per-entity gauge heatmap drawn from cached data after a zoom or a
+  resize uses the width its columns were fetched at.** The 6.0 prereleases
+  used the width that the present window would give. (#1768)
+- **The Rezolus section's BPF Per-Sampler Execution Time, Clock Maximum
+  Error and Clock Estimated Error show the right time.** Their queries
+  divided a value in nanoseconds by 1e9 and the chart then read it as
+  nanoseconds, so each showed a time 1e9 too small: a 16 s maximum error
+  read 16 ns. Releases from 5.3.0 through 5.33.2 and the 6.0 prereleases have
+  this for BPF Per-Sampler Execution Time; the two clock plots are in no
+  tagged release. A recording from an agent that predates this change and sends
+  its section template (6.0.0-alpha.62 on) keeps the old queries, and shows
+  the values 1e9 too small unless viewed with `rezolus view
+  --registry-templates`.
+- **A disabled PMU sampler no longer takes hardware counters, and is no longer
+  listed as `pmu-starved` in `rezolus status`.** The agent shared out the
+  core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
+  checked which were enabled, so a disabled sampler could be granted counters
+  an enabled one then went without, and one that was not granted was reported
+  `pmu-starved` (counted as unsupported) instead of `disabled`. `/samplers`
+  and `rezolus status --json` now report it as `disabled`; the text of
+  `rezolus status` leaves it out, as it does every disabled sampler. With three
+  free counters, enabling only `cpu_branch` refused it, because the disabled
+  `cpu_perf` had been given two of the three. The `core PMU budget ... core
+  demand` log line now counts enabled samplers only.
+
+- **A second stop of `hindsight` leaves nothing behind.** A second SIGTERM
+  or SIGINT exits at once with status 2, and could leave the buffer
+  directory in place, holding files created while it was being removed,
+  with no message, and the staging directories of the interrupted capture
+  and of any `GET /dump` request in progress beside the output. All are now
+  removed, and a removal that fails prints the path left behind on stderr,
+  on a clean exit too. The viewer removes its live-agent archives and its
+  conversion directory for a legacy recording the same way, and a Ctrl-C
+  while a live recording is saved (Save capture or Save as Report) no
+  longer leaves its temporary copy behind.
+- **`network_drop` counts the drop reasons it names on every kernel that
+  reports one (Linux 5.17 and later).** It compared the `kfree_skb`
+  tracepoint's reason with the numbers in the kernel headers Rezolus is
+  built against, but the kernel inserts new drop reasons in the middle of
+  the list, so the numbers differ between releases, and between updates of
+  one stable release. The counts were right on Linux 5.19 to 6.1. On 5.17,
+  5.18 and 6.2 and later `network_drop` counted some reasons it does not name
+  and missed some that it does. From 6.2 it counted packets arriving with no
+  socket to receive them, and missed drops that depend on the exact kernel: on
+  6.12.111, for example, a full CPU backlog, IP checksum errors and failed
+  neighbour resolution. Each reason is now looked up in
+  the running kernel's own list, so on those kernels `network_drop` changes:
+  it is lower where ordinary events were counted and higher where drops were
+  missed. A reason the running kernel does not define is not counted (Linux
+  7.4 removed `HDR_TRUNC`). `docs/metrics.md` lists the reasons, and the
+  metric's description no longer mentions policy enforcement: firewall drops
+  were never among the reasons it names.
+- **`network_drop` counts a full qdisc queue on Linux 6.14 to 7.0.** On
+  those kernels qdiscs report their own drop reasons, which `network_drop`
+  did not count, so a full transmit queue read as no drops: `fq_codel` from
+  6.14 and `pfifo_fast`, the default qdisc, from 6.17. It now also counts
+  `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`, and
+  `QDISC_BURST_DROP` (6.19 and later), so on those kernels `network_drop`
+  rises where queues overflow. Drops a qdisc reports as congestion
+  (`QDISC_CONGESTED`, `CAKE_FLOOD`, `DUALPI2_STEP_DROP`) and `fq`'s
+  `FQ_HORIZON_LIMIT` are still not counted; from 7.1 the kernel reports most congestion drops as
+  `QDISC_DROP`, which is counted. `docs/metrics.md` lists what is counted on
+  each kernel. The agent now reads each reason's value from the kernel's BTF
+  into a table at start, and the BPF program runs at most as many
+  instructions per drop as before (an uncounted reason 10, down from up to
+  102).
+- **Metric descriptions say what two kernel-dependent labels count.**
+  `cpu_tlb_flush{reason="unknown"}` on x86_64 is `TLB_REMOTE_WRONG_CPU`
+  (Linux 6.14 and later). `ext4_allocations_by_criterion` counts goal-block
+  hits under criterion 0 and failed allocations under the last criterion.
+  `docs/metrics.md` now has a table of the qdisc drops `network_drop` counts
+  on each kernel. These description changes do not change any count.
+- **`memory_cgroup` sweeps reach `/metrics/stream` when the sampler's
+  interval is no longer than the stream's.** A sweep held the group's lock
+  while it read cgroupfs, and the agent builds each stream frame just after
+  it starts the sweep, so the frame usually found the group locked and sent
+  no row for it. With `[samplers.memory_cgroup] interval = "1s"` recorded at
+  `--interval 1s`, one 614 s recording held 2 sweep rows instead of about 614.
+  The default 60 s interval loses none at a stream interval well below 60 s,
+  because a later frame is built before the next sweep starts. The sweep now
+  reads unlocked and takes the lock only to publish what it read, so a frame
+  built while it reads carries the previous sweep. A sweep is still lost
+  when the next one publishes before a frame has copied it: when a sweep
+  that was still running at its frame is followed by one that finishes
+  before its frame, or when a frame that would have copied it is built
+  during the next publish. The tagged prereleases 6.0.0-alpha.179 and
+  alpha.201 hold the lock for the whole sweep.
+- **`syscall_latency` no longer records a new task's return from the call
+  that created it.** The new task returns from `clone`, `clone3`, `fork` or
+  `vfork` without having entered it, so its latency was timed from whatever
+  entry its thread id had left unmatched, such as the `exit` of an earlier
+  thread with that id, and could be of any length. On x86_64, earlier agents
+  recorded it under `op="process"` for `clone`, `fork` and `vfork` and under
+  `op="other"` for `clone3`. aarch64 kernels do not trace that return.
+- **`blockio_errors` files errors under their class on Linux 5.8 to 5.15,
+  and an invalid request under `error="other"` on 6.11 and later.** From
+  5.8 to 5.15 the `block_rq_complete` tracepoint reports a failed request's
+  errno rather than its `blk_status_t`, and the `blockio` sampler compared
+  it with status numbers only, so on those kernels every error was counted
+  under `other`. The errnos are now classified too, into the same classes
+  as the statuses they stand for. On 6.11 and later, status 19 is
+  `BLK_STS_INVAL`, an invalid size or alignment, which the sampler counted
+  under `target` as if it were a reservation conflict; it is now counted
+  under `other`. A reservation conflict is status 6 (`BLK_STS_NEXUS`, named
+  `BLK_STS_RESV_CONFLICT` from 6.5) and is still counted under `target`.
+  `docs/metrics.md` now lists `blockio_errors` and the statuses in each
+  class.
+- **`describe-metrics` no longer suggests `cpu_usage` as a gauge query.**
+  Its "Gauge queries" examples were `cpu_usage` and `sum(cpu_usage)`, which
+  the query engine refuses, since `cpu_usage` is a counter, and
+  `memory_size`, which no sampler produces. They now name
+  `cpu_cores`, `memory_total` and `memory_available`, and a per-CPU example,
+  `sum by (id) (irate(cpu_usage[1m])) / 1e9`, is among the counter queries.
+  The histogram example names `tcp_size{direction="receive"}` instead of
+  `tcp_receive_size`, which no sampler produces.
+- **The docs say why a per-CPU `cpu_usage` rate can read above one core.**
+  CPU time arrives in scheduler ticks, and a tick is sometimes counted in a
+  later interval than the one it fired in, so one interval on a busy CPU can
+  read above 1.0, usually by one tick (1/HZ s) and occasionally by several,
+  with an earlier interval low by as much. `docs/metrics.md` and the
+  telemetry page say so; average over more intervals rather than clamping.
+  The upgrade page says that a combined 5.x parquet file (`parquet combine`,
+  or `record` with several endpoints and parquet output) has every row
+  timestamp rounded to the interval, unlike a `.rez` written by 5.x
+  `record`, so a
+  recording converted from such a parquet file has rates off by the
+  difference between the real and the stored spacing, and uncertainty bands
+  that are not bounds. The MCP skill says to group a per-CPU query by every
+  label that tells hosts apart (`sum by (id, host)`, `sum by (id, node)`),
+  names the recordings that still hold several hosts, and says that a
+  parquet file upgraded to a `.dendro` has a band when it has a `duration`
+  column.
+- **The `tcp_mib` metrics say they cover only the agent's network
+  namespace.** They are read from `/proc/net/snmp` and `/proc/net/netstat`,
+  so on Linux they leave out connections in other network namespaces, such as
+  those of containers that have their own. Each description now says so, and
+  `docs/metrics.md` lists which TCP samplers cover every namespace. The values
+  are unchanged. (#1742)
+- **The Network page says which TCP charts cover only the agent's network
+  namespace.** On Linux the Retransmission & Loss Recovery, Delayed ACKs &
+  Autocorking, Receive Window and Receive Memory groups count only the
+  agent's network namespace, while Packet Drops and TCP Retransmits count
+  every namespace on the host; each group's description now says so. On a
+  host with containers, TCP Retransmits can be far higher than Segments
+  Retransmitted.
+- **`docs/metrics.md` describes the `network_interfaces` metrics the agent
+  produces.** It listed `network_carrier_changes`,
+  `network_receive_errors_crc` and three other metrics from
+  `/sys/class/net` that no sampler produces; it now lists `network_drop`,
+  `network_transmit_busy`, `network_transmit_complete` and
+  `network_transmit_timeout`, with the tracepoints and kprobes they come
+  from. `network_ethtool`'s section now says it sees only the interfaces in
+  the agent's network namespace, and `network_efa`'s says that it needs the
+  host's network namespace or the host's `/sys`.
+- **hindsight uses less CPU.** Until this release hindsight ran a
+  retention pass on every tick, and in the 6.0 alphas a pass cost about 2.7
+  times what it did at 6.0.0-alpha.48, whatever it dropped: on a 2-vCPU
+  host recording a 1 s agent with a 600 s lookback, 6.0.0-alpha.209 used
+  2.8 times the CPU of 6.0.0-alpha.48. The tagged prereleases
+  6.0.0-alpha.179 and alpha.201 have the same retention path. It now runs
+  a pass once the lookback's start has moved a sixtieth of the lookback
+  (every 15 s for the default 15m), and uses 70% less CPU than
+  6.0.0-alpha.48; the buffer may hold up to two sixtieths of the lookback
+  more than before. The agent's section template (sent from
+  6.0.0-alpha.62) was stored three times in each recording's metadata, by
+  hindsight and by `record`; the copy kept as a cache of the identity
+  layers is no longer stored, which shrinks a recording's source metadata
+  by about a third (584 KB to 379 KB with a 174 KB template). metriken-recorder 0.17.1, metriken-storage 0.15.2.
+- **hindsight's memory no longer grows while tasks and cgroups come and
+  go.** The buffer's writer kept an entry for every task and cgroup each
+  per-task or per-cgroup table had seen, about 120 to 140 bytes each, after
+  the lookback had dropped its rows. On a host where about 160 new entries a
+  second appeared, each hindsight process grew by 90 to 100 MB an hour. The
+  tagged prereleases 6.0.0-alpha.179 and alpha.201 have this growth.
+  Reading the code, 5.23.0 through 5.33.2 have the same growth when
+  hindsight's `output` ends in `.dendro`; this was not measured, and this
+  release does not change 5.x. The writer now forgets a task or cgroup that has had no row
+  within the lookback. One that comes back after that is numbered afresh,
+  so while its earlier rows are still in the buffer a query shows them and
+  its new rows as two series with the same visible labels. `record` writes
+  what it wrote before. metriken-storage 0.15.3.
+- **`rezolus mcp detect-anomalies` no longer reports a train of
+  TrendChanges on noise and ramps, and lists anomalies by severity.** 5.x and
+  the 6.0 alphas reported a TrendChange wherever a CUSUM crossed, a few
+  seconds apart on series that were only noise or a ramp: one 300 s
+  recording returned 7,454 anomalies on 150 of its 250 metrics. A
+  TrendChange is now a step that the slopes of the 20 samples either side of
+  it do not explain, of at least 3 noise units, so noise, a ramp and a change
+  of slope report none, while a step on a ramp still reports one, and two steps
+  of 8 noise units closer than 20 samples report one TrendChange at them
+  (smaller steps that close are not always found). Each anomaly has a
+  `severity_score`, its size in noise units, not capped, and the CLI and
+  the MCP tool list anomalies on it, highest first. The sweep's per-metric
+  list prints each metric's `max score` and is sorted on it, where it was
+  sorted on the anomaly count.
+  The CLI prints the MEDIUM and LOW groups whenever they have anomalies;
+  before, it printed MEDIUM only when CRITICAL and HIGH held fewer than five,
+  and never LOW. (#1743)
+- **`rezolus mcp detect-anomalies` lists fewer false point anomalies.** A
+  `histogram_quantile` is the upper edge of a bucket, so a quantile near an
+  edge alternates between adjacent buckets. 5.x and the 6.0 alphas listed
+  such samples as PointOutlier or Combined, and also samples equal to their
+  neighbours. On a histogram quantile (`histogram_quantile`,
+  `histogram_quantiles` or `histogram_percentiles`) that returns one series,
+  a sample must now be at least 3 bucket widths from its neighbours; a
+  bucket that holds one value has no width, so this floor does not apply to
+  exact buckets, nor to a query that returns several series (such as
+  `histogram_quantiles([0.9, 0.99], ...)`), whose series are summed. On any
+  series it must differ from them by more than rounding. Where detection
+  flags a smoothed sample whose own raw sample does not pass, the raw sample
+  that deviates most among those in its smoothing window that pass is listed
+  in its place. Its printed `Value` is still the smoothed one. Another spike
+  in the same window, even one as high, can go unlisted. On series without
+  the bucket floor, the samples beside a spike can still be listed instead
+  of it. On a quantile of a histogram scraped from Prometheus (recognized by
+  the `_count` and `_sum` counters recorded beside it) whose query returns
+  one series, the recorder's bucket is about 1% wide around each `le`
+  bound, so the floor counts bounds instead: a sample must be at least 2
+  bounds from its neighbours, or rise to at least 10 times their 20th
+  percentile and above a median: the lower of the whole series' median and
+  the median of the sample's stretch between trend changes. So a quantile
+  that hops between two adjacent bounds less than 10 times apart is not
+  listed, nor does a sample at or below that median beside a dip pass by
+  its size. Beside a dip several reached bounds deep, samples at the level
+  can still pass the 2-bound test and be listed: 7 of them after a dip of
+  12 samples to 10 bounds below the level. Beside a dip to a tenth of the
+  level or less, a hop above the median can still be listed. Each trend
+  change is moved to the step it marks before the stretch's median is
+  taken. A dip close to an end of the series, where a trend change is
+  placed at only one of its edges, can still have samples at the level
+  listed beside it: a dip of 12 samples that ends 8 samples before the end
+  lists 6 of those 8. A burst that ends shortly before a load to the same
+  level can be left out: a burst of 12 samples that ends 8 samples before
+  the load gets one trend change, at its start, and none of it is listed.
+  The 20th percentile is the level outside a burst of up to 16 samples at
+  an end of the series or beside a trend change, and up to 32 with at least
+  8 samples between it and either; in a longer burst the 20th percentile
+  rises with the burst. A sample is not above the median when half or more
+  of the samples, both in the series and in its stretch, are at its value or
+  higher; it is then listed only by the 2-bound test, however short each
+  burst is. The 2-bound test compares with the neighbours' trimmed mean,
+  which a long burst raises: a burst of less than 10 times the level that
+  fills much of the 20 samples either side can be listed only in part, or
+  not at all. Only the bounds that the histogram's observations reached
+  somewhere in the recording count: a jump is not counted as crossing a
+  bound that no observation reached. A fall to the next reached bound below
+  is not listed however far it falls, nor is a rise to the next reached
+  bound above to less than 10 times the level, nor a rise one bound up from
+  a level of 0 (an `le="0"` bound). When the selector matches several
+  histograms, such as two services exposing one name with different bounds,
+  the quantile is of their summed buckets, and the bounds counted are those
+  that either reached. The output says when a quantile was judged in bounds.
+  A quantile inside a larger expression (`histogram_quantile(0.5, X) *
+  1000`), and one of a scraped histogram recorded without both counters,
+  keep the floor of 3 bucket widths, so their hops between bounds are still
+  listed. The sweep prints counts by kind. `extract-features` records are
+  schema 10. (#1743)
 - **`rezolus recording` prints library warnings on stderr.** 5.x and the 6.0
   alphas through alpha.201 installed no tracing subscriber for `recording`,
   so a dependency's warning was discarded: `recording convert` dropped a
@@ -506,7 +987,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   output says) and read 0 at a sampling interval under one second.
   Releases from 5.4.0 and the 6.0 prereleases have this. `extract-features`
   correlations use the same calculation, and leave out a pair whose overlap
-  is under half of both series; its record's `schema_version` is 7.
+  is under half of both series; this raised its record's `schema_version`
+  to 7, and the `detect-anomalies` fix above raises it to 8.
 
 - **In an archive that opens as one combined view, every recording's
   sections report the whole run's time range.** A recording that covered
@@ -547,13 +1029,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   from where they stopped, so they do not go backwards. A CPU that is
   offline when the agent starts is still left out. On AMD, `cpu_l3` opens a
   domain whose first CPU is offline at startup on the domain's next online
-  CPU, where it left the domain out before. `cpu_power`'s core-scope
-  counters (`cpu_core_energy`, `core_cN_residency`, `core_cstate_residency`)
-  still stop when every thread of a core goes offline, which is any
-  offlined CPU on a host with SMT off, and its package-scope counters
-  (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
-  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) when a
-  whole package (a die, on multi-die Intel parts) goes offline.
+  CPU, where it left the domain out before.
+- **`cpu_power` counts again after every CPU of a core or package went
+  offline and came back.** After a whole core went offline (any one CPU, on
+  a host with SMT off), its core-scope counters (`cpu_core_energy`,
+  `core_cN_residency`, `core_cstate_residency`) read 0 W or zero residency,
+  under fresh sample windows, until the agent restarted. The package-scope
+  counters (`cpu_package_energy`, `cpu_cores_energy`, `cpu_igpu_energy`,
+  `cpu_dram_energy`, `cpu_platform_energy`, `package_cN_residency`) did the
+  same after a whole package (or a die, where the kernel counts per die)
+  went offline. This affects every release with `cpu_power`: 5.21.0 through
+  5.33.2 and the 6.0 prereleases. The agent now writes nothing for such a
+  counter and reopens it, at most once a second, once the kernel lists a
+  reader CPU for its core, die or package again; it continues from where it
+  stopped and keeps its index. While the core or package is offline its
+  series stays flat. A core or package that is offline when the agent starts
+  is still not counted.
 - **With `bpf_stats = true`, `rezolus_bpf_run_time` and
   `rezolus_bpf_run_count` are published at 0 for a sampler whose BPF programs
   have not run.** They were set only when the summed value was above 0, so a
@@ -1139,6 +1630,60 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Calls that change a directory or an inode are counted as `op="metadata"`
+  instead of `op="filesystem"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`. They take a lock and, on a journaling filesystem, a
+  transaction, where a path lookup usually completes from the dentry cache, so
+  a move in `filesystem` latency could come from either and a flat reading
+  could hide a large move in a rare call. `metadata` is `unlink`, `rename`,
+  `renameat`, `link`, `symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`,
+  `chmod`, `fchmod`, `chown`, `fchown`, `lchown`, `utime`, `utimes` and
+  `utimensat`, which were `filesystem`, and `unlinkat`, `renameat2`, `linkat`,
+  `symlinkat`, `mkdirat`, `mknod`, `mknodat`, `fchmodat`, `fchmodat2`,
+  `fchownat`, `futimesat`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
+  `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat` and
+  `file_setattr`, which were `other`. `filesystem` gains `openat2`,
+  `newfstatat`, `readlinkat`, `faccessat2`, `getxattr`, `lgetxattr`,
+  `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`, `flistxattr`,
+  `listxattrat` and `file_getattr`, which were `other`. glibc's `stat()` calls
+  `newfstatat` on aarch64, and on x86_64 since glibc 2.33, so there `stat()`
+  calls move from `other` to `filesystem`. To compare with a recording from a
+  5.x agent, or any before 6.0.0-alpha.224, compare the sum of `filesystem`,
+  `metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+  `other` in each recording, leaving out the classes it does not have; for
+  `syscall_latency`, merge the histograms of those classes before taking a
+  quantile. For a later agent, `filesystem`, `metadata` and `other` are
+  enough. The Syscall and cgroups sections chart the new class. (#1533)
+
+- `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
+  `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so a rate of exec attempts or of task creation can be
+  read. `op="process"` falls by the calls that moved, and `op="other"` by
+  `clone3`, which `pthread_create()` tries first in recent glibc. The entry
+  for `op="metadata"` says how to compare with an earlier recording. The
+  Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
+  what their latencies hold. (#1585)
+
+- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted as
+  `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so `op="other"` falls on hosts that make these calls. The
+  entry for `op="metadata"` says how to compare with an earlier recording. The
+  Syscall and cgroups sections chart the new class. (#1143)
+
+- **The MCP `query` tool returns at most 200 points or buckets per matrix
+  series by default.** A series of more than `points` points (default 200) comes back
+  as at most that many `buckets` `{t, min, lo, median, hi, max}`, with
+  `decimated: true`, `bucket_width` in seconds and `raw_points`, instead of
+  `values`. `lo` and `hi` are the quantiles `band` sets (default
+  `[0.25, 0.75]`); `unc_lo` and `unc_hi` are the median of the bucket's
+  points' uncertainty band lows and highs; non-finite points are left out of
+  the buckets and counted in `nonfinite_points`. A series within the budget
+  keeps its `values`. To get every point, pass `points` at least the series'
+  `raw_points`; it has no upper limit. Matrix results are now compact JSON,
+  without indentation. `rezolus mcp query` takes `--points N` and
+  `--band LO,HI`: when a series has more than N points, it prints that JSON
+  for the whole result after the statistics, which are still over every
+  point. (#1295)
 - Times a query returns and times it takes are converted between seconds and
   nanoseconds as Prometheus converts a millisecond time, to the nearest
   `f64` (metriken-query 0.53.1). This covers a point's timestamp,

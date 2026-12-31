@@ -853,6 +853,63 @@ impl Viewer {
         }
     }
 
+    /// The sampling fidelity of a chart's query (`dashboard::fidelity`), as
+    /// `/api/v1/fidelity` answers it: `{"status":"success","data":...}` or
+    /// an error. `start` and `end` are the part of the chart in view;
+    /// `points` is the display budget, 0 for a plain range query, and
+    /// `drawn_start`/`drawn_end` the range the chart's data was fetched over
+    /// when it differs; `rate_mode` and `scope` as for [`Self::query_range`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn fidelity(
+        &self,
+        query: &str,
+        start: f64,
+        end: f64,
+        step: f64,
+        points: usize,
+        rate_mode: &str,
+        scope: Option<String>,
+        drawn_start: Option<f64>,
+        drawn_end: Option<f64>,
+    ) -> String {
+        let qopts = match dashboard::display_wire::query_options(Some(rate_mode), scope.as_deref())
+        {
+            Ok(qopts) => qopts,
+            Err(e) => {
+                return serde_json::json!({
+                    "status": "error",
+                    "error": format!("invalid scope: {e}"),
+                    "errorType": "bad_data",
+                })
+                .to_string();
+            }
+        };
+        let display = dashboard::fidelity::display(
+            (points > 0).then_some(points),
+            start,
+            end,
+            drawn_start,
+            drawn_end,
+        );
+        match dashboard::fidelity::fidelity(
+            self.reader.as_ref(),
+            query,
+            start,
+            end,
+            step,
+            display,
+            &qopts,
+        ) {
+            Ok(f) => serde_json::json!({"status": "success", "data": f}).to_string(),
+            Err(e) => serde_json::json!({
+                "status": "error",
+                "error": e.to_string(),
+                "errorType": dashboard::fidelity::error_type(&e),
+            })
+            .to_string(),
+        }
+    }
+
     /// Execute a PromQL instant query.
     pub fn query(&self, query: &str, time: f64) -> String {
         match self.reader.query(query, Some(time)) {
@@ -974,6 +1031,10 @@ impl Viewer {
     /// `sections` navigation array is stripped on the way out — callers
     /// fetch it once via `get_sections()`.
     pub fn get_section(&self, key: &str) -> Option<String> {
+        serialize_lean_section(self.section_body(key)?)
+    }
+
+    fn section_body(&self, key: &str) -> Option<serde_json::Value> {
         // Frontend may pass `"cpu"` or `"cpu.json"` — normalize to the
         // bare route stem the cache uses.
         let stem = key.strip_suffix(".json").unwrap_or(key);
@@ -981,7 +1042,7 @@ impl Viewer {
 
         // Cache hit?
         if let Some(value) = self.cached_bodies.borrow().get(stem).cloned() {
-            return serialize_lean_section(value);
+            return Some(value);
         }
 
         // Render on demand. A section the template could not expand is an
@@ -993,7 +1054,7 @@ impl Viewer {
         if let Some(size) = self.context.filesize {
             view.set_filesize(size);
         }
-        let mut value = serde_json::to_value(&view).ok()?;
+        let value = serde_json::to_value(&view).ok()?;
 
         // Cache the FULL value (with sections) so a future re-render of
         // the same route can serve from cache without re-calling
@@ -1002,8 +1063,7 @@ impl Viewer {
         self.cached_bodies
             .borrow_mut()
             .insert(stem.to_string(), value.clone());
-        strip_sections_from_section_body(&mut value);
-        serde_json::to_string(&value).ok()
+        Some(value)
     }
 }
 
@@ -1455,6 +1515,35 @@ impl WasmCaptureRegistry {
             .map(|v| v.query_range(query, start, end, step, rate_mode, scope))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn fidelity(
+        &self,
+        capture: &str,
+        query: &str,
+        start: f64,
+        end: f64,
+        step: f64,
+        points: usize,
+        rate_mode: &str,
+        scope: Option<String>,
+        drawn_start: Option<f64>,
+        drawn_end: Option<f64>,
+    ) -> Result<String, JsValue> {
+        self.require_slot(capture).map(|v| {
+            v.fidelity(
+                query,
+                start,
+                end,
+                step,
+                points,
+                rate_mode,
+                scope,
+                drawn_start,
+                drawn_end,
+            )
+        })
+    }
+
     pub fn query(&self, capture: &str, query: &str, time: f64) -> Result<String, JsValue> {
         self.require_slot(capture).map(|v| v.query(query, time))
     }
@@ -1644,7 +1733,16 @@ impl WasmCaptureRegistry {
     }
 
     pub fn get_section(&self, capture: &str, section: &str) -> Option<String> {
-        self.slot(capture).and_then(|v| v.get_section(section))
+        let mut value = self.slot(capture)?.section_body(section)?;
+        if capture == BASELINE_ID
+            && let Some(experiment) = self.experiment()
+        {
+            dashboard::errata::add_experiment_errata(
+                &mut value,
+                &dashboard::errata::for_source(experiment.reader.as_ref()),
+            );
+        }
+        serialize_lean_section(value)
     }
 
     /// Produce the bytes that the server's `/api/v1/save_with_selection`
@@ -1943,6 +2041,113 @@ fn enrich_with_multi_node_info(map: &mut serde_json::Map<String, serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experiment_errata_are_served_without_changing_the_section_cache() {
+        for version in ["6.0.0", "5.19.0"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut reg = WasmCaptureRegistry::new();
+            let recording = |name: &str, version: &str| {
+                let path = dir.path().join(name);
+                rez::fixtures::one_run(
+                    &path,
+                    &[rez::fixtures::Recording {
+                        labels: &[("source", "rezolus")],
+                        metadata: &[("source", "rezolus"), ("version", version)],
+                        cpus: 1,
+                        busy_ns: 250_000_000,
+                        counter: Some(("network_bytes", 1000)),
+                    }],
+                );
+                std::fs::read(path).unwrap()
+            };
+            reg.attach(
+                "baseline",
+                recording("baseline.dendro", version),
+                "baseline.dendro",
+            )
+            .unwrap();
+            reg.init_templates("baseline", "[]").unwrap();
+            let experiment = recording("experiment.dendro", "5.19.0");
+            for section in ["overview", "network", "cpu"] {
+                let before = reg.get_section("baseline", section).unwrap();
+                let cached = reg
+                    .baseline
+                    .as_ref()
+                    .unwrap()
+                    .cached_bodies
+                    .borrow()
+                    .clone();
+                assert_eq!(
+                    reg.baseline.as_ref().unwrap().get_section(section).unwrap(),
+                    before
+                );
+                let body: serde_json::Value = serde_json::from_str(&before).unwrap();
+                let plots = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+                    v["groups"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|g| g["subgroups"].as_array().unwrap())
+                        .flat_map(|sg| sg["plots"].as_array().unwrap())
+                        .cloned()
+                        .collect()
+                };
+                for plot in plots(&body) {
+                    for e in plot["errata"].as_array().into_iter().flatten() {
+                        assert_eq!(e["capture"], "baseline");
+                    }
+                }
+                reg.attach("experiment", experiment.clone(), "experiment.dendro")
+                    .unwrap();
+                let comparison = reg.get_section("baseline", section).unwrap();
+                let body: serde_json::Value = serde_json::from_str(&comparison).unwrap();
+                let mut experiment_count = 0;
+                for plot in plots(&body) {
+                    let experiment: Vec<_> = plot["errata"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "experiment")
+                        .collect();
+                    let affected = plot["promql_query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("network_bytes");
+                    assert_eq!(experiment.len(), usize::from(affected), "{plot}");
+                    let baseline_count = plot["errata"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "baseline")
+                        .count();
+                    assert_eq!(
+                        baseline_count,
+                        usize::from(affected && version == "5.19.0"),
+                        "{plot}"
+                    );
+                    for e in experiment {
+                        assert_eq!(e["metric"], "network_bytes");
+                        assert_eq!(e["severity"], "misleading");
+                        assert_eq!(e["condition"], "recorded by an agent before 5.20.1-alpha.3");
+                        experiment_count += 1;
+                    }
+                }
+                assert_eq!(experiment_count > 0, section != "cpu");
+                assert_eq!(
+                    reg.get_section("baseline", section).unwrap(),
+                    comparison,
+                    "no duplicate findings on a cache hit"
+                );
+                reg.detach("experiment");
+                assert_eq!(reg.get_section("baseline", section).unwrap(), before);
+                assert_eq!(
+                    *reg.baseline.as_ref().unwrap().cached_bodies.borrow(),
+                    cached
+                );
+            }
+        }
+    }
 
     #[test]
     fn strip_sections_from_generated_section_body() {

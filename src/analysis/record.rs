@@ -36,7 +36,22 @@
 /// v7: correlations pair the two series by time; `optimal_lag_s` positive
 /// means metric2 follows metric1 (v6 and earlier had the sign reversed); a
 /// pair whose joined points are under half of both series is left out.
-pub const RECORD_SCHEMA_VERSION: u32 = 7;
+/// v8: anomaly detection holds TrendChange to a noise floor and a robust fit,
+/// scores every kind on the raw series' noise, and `MetricFeatures.anomalies`
+/// is ordered by severity score, highest first.
+/// v9: a listed PointOutlier or Combined anomaly differs from its neighbours
+/// by more than rounding and, on a histogram quantile of one series, by at
+/// least 3 bucket widths; one flagged on the smoothed series whose own raw
+/// sample does not pass is listed at the raw sample that deviates most among
+/// those in its smoothing window that pass. `magnitude` is computed from the
+/// smoothed value there, so it can be below the detection threshold.
+/// v10: on a quantile of a histogram scraped from Prometheus (recorded with
+/// its `_count` and `_sum` counters) whose query returns one series, that
+/// floor is 2 of the `le` bounds the histogram's observations reached in the
+/// recording, not 3 bucket widths, unless the sample is at least 10 times
+/// its neighbourhood's 20th percentile and above the lower of the series'
+/// median and the median of its stretch between trend changes.
+pub const RECORD_SCHEMA_VERSION: u32 = 10;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -212,7 +227,9 @@ pub struct AnomalyFeature {
     /// `AnomalySeverity` rendered as a string.
     pub severity: String,
     pub confidence: f64,
-    /// Deviation magnitude in robust sigmas (|value − median| / (MAD × 1.4826)); computed over the engine's analysis series, which may be Allan-smoothed.
+    /// Deviation magnitude in robust sigmas (|value − median| / (MAD × 1.4826)),
+    /// for every kind from `Anomaly::value` and the MAD of the series detection
+    /// ran on, which may be Allan-smoothed; not the raw-sample severity score.
     pub magnitude: f64,
 }
 
@@ -475,7 +492,7 @@ mod tests {
     fn record_wire_shape_is_pinned() {
         let v = serde_json::to_value(sample_record()).unwrap();
         let expected = serde_json::json!({
-            "schema_version": 7,
+            "schema_version": 10,
             "context": {
                 "source": "rezolus",
                 "agent_version": "1.2.3",

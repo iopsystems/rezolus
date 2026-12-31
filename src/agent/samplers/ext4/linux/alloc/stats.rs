@@ -51,6 +51,25 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("ext4_alloc"),
+    "ext4_alloc_bpf_programs",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "ext4_alloc", acq_group = "ext4_alloc_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);
+
 /*
  * Every counter below is one `CounterGroup` per metric, one entry per
  * filesystem slot (`bpf/filesystems.rs`): slot 0 is `mount="other"`, the rest
@@ -97,7 +116,7 @@ pub static EXT4_ALLOCATION_GROUPS_SCANNED: CounterGroup = CounterGroup::new(MAX_
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 0, the allocator's first and cheapest pass: a power-of-two aligned free extent of the goal length",
+    description = "Allocations satisfied at criterion 0, the allocator's first and cheapest pass: a power-of-two aligned free extent of the goal length. Also counts allocations found at the goal block, before any criterion pass",
     metadata = { unit = "operations", criterion = "0", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR0: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);
@@ -118,14 +137,14 @@ pub static EXT4_ALLOCATIONS_CR2: CounterGroup = CounterGroup::new(MAX_FILESYSTEM
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 3. On kernels from 6.5 this is the slow scan of every group's bitmaps; before 6.5 it is the last resort that takes any free block. A rising share at 2 or above is free space too fragmented for the fast paths",
+    description = "Allocations satisfied at criterion 3. On kernels from 6.5 this is the slow scan of every group's bitmaps; before 6.5 it is the last resort that takes any free block, and also counts allocations that found nothing. A rising share at 2 or above is free space too fragmented for the fast paths",
     metadata = { unit = "operations", criterion = "3", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR3: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 4 or higher: on kernels from 6.5, the last resort that takes any free block. Older kernels have four criteria and never report this",
+    description = "Allocations satisfied at criterion 4 or higher: on kernels from 6.5, the last resort that takes any free block, and allocations that found nothing. Older kernels have four criteria and never report this",
     metadata = { unit = "operations", criterion = "4", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR4: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);

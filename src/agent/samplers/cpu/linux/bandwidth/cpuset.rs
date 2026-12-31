@@ -332,7 +332,7 @@ impl Cpusets {
                 return true;
             }
             self.gauge.set(*slot, UNSET);
-            self.identity.release(*slot);
+            crate::agent::kubernetes::release(self.identity, *slot);
             false
         });
         let mut used = vec![false; MAX_CGROUPS];
@@ -351,7 +351,7 @@ impl Cpusets {
                         }
                         continue;
                     };
-                    self.identity.assign(slot, labels(&f.path, f.ino));
+                    crate::agent::kubernetes::assign(self.identity, slot, labels(&f.path, f.ino));
                     self.slots.insert(f.path, (slot, f.ino));
                     slot
                 }

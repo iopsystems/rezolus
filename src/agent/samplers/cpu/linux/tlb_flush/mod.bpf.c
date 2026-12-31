@@ -29,7 +29,11 @@ const volatile __u8 cgroup_attribution = 0;
 #define REASON_LOCAL_SHOOTDOWN 2
 #define REASON_LOCAL_MM_SHOOTDOWN 3
 #define REASON_REMOTE_SEND_IPI 4
-// ARM64 uses "unknown" since reason breakdown is unavailable
+// The five values above have the same numbers in enum tlb_flush_reason
+// (include/linux/mm_types.h) on every supported kernel, so they are not
+// relocated. TLB_REMOTE_WRONG_CPU is 5, from v6.14: on x86_64 it lands in slot
+// 5, "unknown", and has no per-cgroup count. ARM64 counts every batched flush
+// (tlb_finish_mmu) in slot 5, since it has no reason for them.
 #define REASON_UNKNOWN 5
 
 // counters for tlb_flush events
@@ -38,7 +42,7 @@ const volatile __u8 cgroup_attribution = 0;
 // 2 - local shootdown
 // 3 - local mm shootdown
 // 4 - remote send ipi
-// 5 - unknown (ARM64: reason breakdown unavailable)
+// 5 - unknown (x86_64: TLB_REMOTE_WRONG_CPU, 6.14+; ARM64: every batched flush)
 //
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -210,7 +214,7 @@ int BPF_KPROBE(tlb_finish_mmu) {
                 cgroup_zero(&cgroup_task_switch, cgroup_id);
             }
 
-            // On ARM64, count all flushes in the task_switch bucket
+            // On ARM64, count every batched flush in the task_switch bucket
             // (we don't have reason breakdown)
             cgroup_incr(&cgroup_task_switch, cgroup_id);
         }

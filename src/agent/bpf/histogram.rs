@@ -35,7 +35,7 @@ use std::os::fd::AsFd;
 /// A `Histogram` does NOT bracket its own read. Acquisition is owned by the
 /// [`HistogramBatch`] it belongs to: several histograms that are LIKE
 /// ENTITIES — instances of one metric family distinguished by a label
-/// (e.g. syscall_latency's 16 `op`-labeled latency histograms) — are read
+/// (e.g. syscall_latency's `op`-labeled latency histograms) — are read
 /// together under ONE acquisition, not one each. See `HistogramBatch`'s
 /// doc comment for the granularity rule and why, and the `# Granularity
 /// rule` section on

@@ -100,6 +100,9 @@ struct CachedReader {
     /// `Opened::errata`: the known errata of the recording, or of each joined
     /// recording.
     errata: Vec<crate::mcp::RecordingErrata>,
+    /// `Opened::health`: the sampler health of the recording, or of each
+    /// joined recording that carries it.
+    health: Vec<crate::mcp::sampler_health::RecordingHealth>,
 }
 
 /// The six read tools, as the server has always listed them.
@@ -107,7 +110,7 @@ fn read_tools() -> Vec<Value> {
     json!([
         {
             "name": "describe_recording",
-            "description": "Describe a Rezolus performance recording with version and duration information, and the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it",
+            "description": "Describe a Rezolus performance recording with version and duration information, the recorded block devices (model, serial, firmware, namespace, capacity, LBA size, partitions and mounts) when systeminfo has them, the known errata (metrics that the recording's agent version recorded wrongly or without a counter needed to read them) that apply to it, and, when the recording carries the agent's sampler status, every sampler that was not active and healthy when the recorder connected (the values of such a sampler may be unmeasured or stale), and, when row timestamps and the host's wall clock disagree by 100 ms or more, by how much",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -153,7 +156,7 @@ fn read_tools() -> Vec<Value> {
         },
         {
             "name": "describe_metrics",
-            "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects",
+            "description": "List and describe all metrics available in a Rezolus recording, organized by type, with any known erratum under the metric it affects, and, when the recording carries the agent's sampler status, a line under each metric of a sampler that was not active and healthy when the recorder connected",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -195,7 +198,7 @@ fn read_tools() -> Vec<Value> {
         },
         {
             "name": "query",
-            "description": "Execute a PromQL query and return results as JSON in the Prometheus format (resultType vector/matrix/scalar and result). Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
+            "description": "Execute a PromQL query and return JSON (resultType vector/matrix/scalar and result). A matrix series with at most points points (default 200) is returned as values in the Prometheus format. A longer series is returned as at most points buckets {t, min, lo, median, hi, max}, with decimated: true, bucket_width in seconds, and raw_points, its point count. Buckets are aligned to multiples of bucket_width from the Unix epoch, and t is the bucket's start (a bucket of one point has that point's time). A point less than 1e-4 bucket widths before a boundary is counted in the bucket after it. lo and hi are the band quantiles of the bucket's points (default the IQR). Non-finite points are left out of the buckets and counted in nonfinite_points. To get every point of a series, pass points at least its raw_points; points has no upper limit. Metric names come from describe_metrics. rate(), irate() and increase() values, and bool comparisons of them, carry an uncertainty band from the acquisition window: bands (and intervals) aligned with values, or in a bucket unc_lo and unc_hi, the median of its points' band lows and the median of their highs. Points are at the multiples of step (counted from the Unix epoch) from start to end: by default every second of the recording, or a coarser whole-second step on a recording of more than a million seconds. A query combining samplers of different cadence is evaluated at the slower one's rows instead, and histogram_quantile() and the other histogram functions without a stride argument give one point per row that holds observations, wherever the step falls (a gauge histogram gives one per step); histogram_quantiles([q], h, STEP) gives one per step. With summarize, each series is returned as statistics (points, active, min, max, mean, p50, p90, p99) instead of its points; above restricts the statistics to points above a threshold, such as the seconds a workload was running.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -223,6 +226,20 @@ fn read_tools() -> Vec<Value> {
                     "step": {
                         "type": ["string", "number"],
                         "description": "Time between evaluations: a humantime string (10s, 500ms, 1m) or seconds as a JSON number, fractional allowed (a digit-only string is refused). Defaults to 1 second, or a coarser whole number of seconds that keeps the window within 1,000,000 points. irate() is the rate over one step, so a larger step also averages over a longer interval."
+                    },
+                    "points": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 200,
+                        "description": "The most points returned per matrix series (default 200). A series with more points is returned as at most this many buckets; a value at least the series' raw_points returns all its points. The query is evaluated at full resolution either way, and summarize uses every point."
+                    },
+                    "band": {
+                        "type": "array",
+                        "items": {"type": "number", "minimum": 0, "maximum": 1},
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "default": [0.25, 0.75],
+                        "description": "Inner quantile pair [lo, hi], ordered within [0, 1], for decimated buckets; defaults to the IQR [0.25, 0.75]. Separate from acquisition-window uncertainty."
                     },
                     "summarize": {
                         "type": "boolean",
@@ -1021,6 +1038,7 @@ impl Server {
         let provenance = opened.provenance();
         let combined = !opened.combined.is_empty();
         let errata = opened.errata;
+        let health = opened.health;
         let reader = opened.reader;
         let identity = opened.labels.clone();
 
@@ -1042,6 +1060,7 @@ impl Server {
             provenance,
             combined,
             errata,
+            health,
         };
         cache.insert(key, entry.clone());
 
@@ -1094,6 +1113,7 @@ impl Server {
         Ok(format_metrics_description(
             resolved.source.as_ref(),
             &resolved.errata,
+            &resolved.health,
             resolved.combined,
         ))
     }
@@ -1146,6 +1166,14 @@ impl Server {
         let step = arg("step")
             .map(|v| duration_ns_of(v, "step").map(|ns| ns as f64 / 1e9))
             .transpose()?;
+        let points = arg("points")
+            .map(super::window::points_of_value)
+            .transpose()?
+            .unwrap_or(super::window::DEFAULT_POINTS);
+        let band = arg("band")
+            .map(super::window::band_of_value)
+            .transpose()?
+            .unwrap_or([0.25, 0.75]);
         let summarize = match arg("summarize") {
             None => false,
             Some(Value::Bool(b)) => *b,
@@ -1172,7 +1200,18 @@ impl Server {
             let summary = super::window::summary_json(&result, &window, above)?;
             return Ok(serde_json::to_string_pretty(&summary)?);
         }
-        Ok(serde_json::to_string_pretty(&result)?)
+        Ok(dashboard::display_json::encode_query_json(
+            reader.as_ref(),
+            &result,
+            window.read_start,
+            window.covered_end,
+            window.step,
+            &metriken_query::DisplayOptions {
+                budget: points,
+                band,
+                ..Default::default()
+            },
+        )?)
     }
 
     /// Extract structured features from a recording and return the overview
@@ -1786,6 +1825,43 @@ mod tests {
             let out = server.describe_metrics(&args).await.unwrap();
             assert!(
                 out.contains("  Erratum: misleading (recorded by an agent before 5.20.1-alpha.3)"),
+                "{out}"
+            );
+        }
+        assert_eq!(server.reader_cache.read().unwrap().len(), 1);
+    }
+
+    /// `describe_metrics` marks a metric of a sampler that was not active and
+    /// healthy, from the cached open as well as a new one.
+    #[tokio::test]
+    async fn describe_metrics_marks_an_unhealthy_samplers_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("health.dendro");
+        rez::fixtures::one_run(
+            &path,
+            &[rez::fixtures::Recording {
+                labels: &[("source", "rezolus")],
+                metadata: &[
+                    ("source", "rezolus"),
+                    (
+                        "sampler_status",
+                        r#"[{"name":"cpu_usage","state":"failed","error":"no PMU"}]"#,
+                    ),
+                ],
+                cpus: 1,
+                busy_ns: 1,
+                counter: None,
+            }],
+        );
+        let args = json!({ "parquet_file": path.to_str().unwrap() });
+        let server = Server::new();
+        for _ in 0..2 {
+            let out = server.describe_metrics(&args).await.unwrap();
+            assert!(
+                out.contains(
+                    "  Sampler health: cpu_usage failed when the recorder \
+                     connected; its values may be unmeasured or stale"
+                ),
                 "{out}"
             );
         }
@@ -2875,12 +2951,107 @@ mod tests {
                 .execute_query(&json!({
                     "parquet_file": path.to_str().unwrap(), "query": "sum(irate(jobs[2s]))",
                     "start": null, "end": null, "step": null, "summarize": null, "above": null,
+                    "points": null, "band": null,
                 }))
                 .await
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(out["resultType"], "matrix");
+    }
+
+    #[tokio::test]
+    async fn query_budgets_long_recordings_and_matches_the_viewer() {
+        use ::rez::fixtures::{gauge, map, snap, write_dendro, Finish, Source, ANCHOR};
+        use metriken_query::{DisplayOptions, DisplayResult};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.dendro");
+        let rows = (0..=3600u64)
+            .map(|t| {
+                let ts = ANCHOR + t * 1_000_000_000;
+                (
+                    snap(
+                        ts,
+                        vec![],
+                        vec![gauge("load", "load", (t % 97) as i64, None)],
+                    ),
+                    ts,
+                )
+            })
+            .collect();
+        write_dendro(
+            &path,
+            &[Source {
+                labels: map(&[("source", "rezolus")]),
+                metadata: map(&[("source", "rezolus")]),
+                rows,
+            }],
+            None,
+            Finish::Finalized,
+        );
+        let server = Server::new();
+        let args = json!({"parquet_file": path.to_str().unwrap(), "query": "load"});
+        let run = |args: Value| {
+            let server = &server;
+            async move {
+                serde_json::from_str::<Value>(&server.execute_query(&args).await.unwrap()).unwrap()
+            }
+        };
+        let default = run(args.clone()).await;
+        assert_eq!(default["resultType"], "matrix");
+        let reader = server
+            .get_reader_selected(path.to_str().unwrap(), &Default::default())
+            .await
+            .unwrap();
+        let window = super::super::window::resolve(reader.time_range(), None, None, None).unwrap();
+        let opts = DisplayOptions {
+            budget: super::super::window::DEFAULT_POINTS,
+            ..Default::default()
+        };
+        let display = reader
+            .query_range_display(
+                "load",
+                window.read_start,
+                window.covered_end,
+                window.step,
+                &opts,
+            )
+            .unwrap();
+        let DisplayResult::Series { result, .. } = display else {
+            panic!("expected series")
+        };
+        assert!(!result.is_empty());
+        assert_eq!(default["result"].as_array().unwrap().len(), result.len());
+        for (series, viewer) in default["result"].as_array().unwrap().iter().zip(result) {
+            assert_eq!(series["decimated"], true);
+            assert!(series["buckets"].as_array().unwrap().len() <= opts.budget);
+            assert!(series["bucket_width"].as_f64().unwrap() > 1.0);
+            assert_eq!(
+                series["buckets"],
+                serde_json::to_value(viewer.points).unwrap()
+            );
+        }
+        let raw = super::super::window::query(reader.as_ref(), "load", &window).unwrap();
+        let mut detailed = args.clone();
+        detailed["points"] = json!(10_000);
+        assert_eq!(run(detailed).await, serde_json::to_value(raw).unwrap());
+
+        let mut limited = args.clone();
+        limited["points"] = json!(7);
+        limited["band"] = json!([0.0, 1.0]);
+        let limited_out = run(limited.clone()).await;
+        for series in limited_out["result"].as_array().unwrap() {
+            assert!(series["buckets"].as_array().unwrap().len() <= 7);
+            for bucket in series["buckets"].as_array().unwrap() {
+                assert_eq!(bucket["lo"], bucket["min"]);
+                assert_eq!(bucket["hi"], bucket["max"]);
+            }
+        }
+        // Summaries use the full-resolution matrix regardless of display options.
+        let mut summary = args;
+        summary["summarize"] = json!(true);
+        limited["summarize"] = json!(true);
+        assert_eq!(run(limited).await, run(summary).await);
     }
 
     /// The window and summary arguments are checked before the query runs.
@@ -2893,6 +3064,18 @@ mod tests {
         let file = path.to_str().unwrap();
         let start = ::rez::fixtures::ANCHOR as f64 / 1e9;
         for (extra, want) in [
+            (json!({"points": 0}), "points must be a positive integer"),
+            (json!({"points": -1}), "points must be a positive integer"),
+            (json!({"points": 1.5}), "points must be a positive integer"),
+            (
+                json!({"points": "200"}),
+                "points must be a positive integer",
+            ),
+            (json!({"band": [0.8, 0.2]}), "band must be a pair"),
+            (json!({"band": [-0.1, 0.8]}), "band must be a pair"),
+            (json!({"band": [0.2, 1.1]}), "band must be a pair"),
+            (json!({"band": [0.2]}), "band must be a pair"),
+            (json!({"band": "0.25,0.75"}), "band must be a pair"),
             (json!({"above": 1}), "set summarize to true"),
             (
                 json!({"summarize": "yes"}),

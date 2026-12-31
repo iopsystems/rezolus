@@ -8,8 +8,10 @@ use std::sync::Arc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod blocking;
 mod blockio;
-mod cpu;
-#[cfg(target_os = "linux")]
+mod clock;
+pub(crate) mod cpu;
+// Linux only, and compiled in tests everywhere so they run on macOS too.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod deferred;
 mod drivehealth;
 mod ext4;
@@ -50,13 +52,15 @@ pub static SAMPLERS: [SamplerEntry] = [..];
 /// ONE metric family, distinguished from one another only by a label
 /// within that family (a syscall class, a block IO op, a TCP direction, a
 /// per-CPU index), share the sweep that reads them and therefore share ONE
-/// group — not one group per instance. `cpu_usage`'s three `cpu_counters`
-/// groups (`cpu`, `softirq`, `softirq_time`) are three separate BPF maps —
-/// three separate read sections — each internally a per-CPU sweep of LIKE
-/// entities (one group per map, not one per CPU). syscall_latency's 16
-/// syscall-class latency histograms are the inverse shape: sixteen BPF
-/// maps, but ONE read section over one conceptual family ("syscall
-/// latency", distinguished by an `op` label) — one group, not sixteen.
+/// group — not one group per instance. `cpu_usage`'s four `cpu_counters`
+/// groups (`cpu`, `softirq`, `softirq_time`, `lifecycle`) are four separate
+/// BPF maps — four separate read sections — each internally a per-CPU sweep
+/// of LIKE entities (one group per map, not one per CPU). `lifecycle` holds
+/// two families, `process_exec` and `process_exit`, because they are one map
+/// read in one sweep: one read section, one window. syscall_latency's
+/// syscall-class latency histograms are the inverse shape: one BPF map per
+/// class, but ONE read section over one conceptual family ("syscall
+/// latency", distinguished by an `op` label) — one group, not one per class.
 ///
 /// DIFFERENT metric families keep separate groups even when their reads
 /// happen back-to-back inside the same sampler's refresh: tcp_receive's
@@ -406,6 +410,44 @@ mod attribution_tests {
                 "duplicate acquisition group ({}, {})",
                 group.sampler,
                 group.name
+            );
+        }
+    }
+
+    /// `rezolus_bpf_recursion_misses` has one slot per program of a BPF
+    /// object, and a program past the last slot is not published. Counts the
+    /// programs of every `mod.bpf.c` (each starts at a line `SEC("<attach>")`)
+    /// against the slot count.
+    #[test]
+    fn every_bpf_object_fits_the_recursion_miss_slots() {
+        use crate::agent::recursion_misses::MAX_BPF_PROGRAMS;
+
+        fn visit(dir: &std::path::Path, objects: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, objects);
+                } else if path.file_name().is_some_and(|n| n == "mod.bpf.c") {
+                    objects.push(path);
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent/samplers");
+        let mut objects = Vec::new();
+        visit(&root, &mut objects);
+        assert!(objects.len() > 10, "found {} BPF objects", objects.len());
+
+        for object in objects {
+            let source = std::fs::read_to_string(&object).unwrap();
+            let programs = source
+                .lines()
+                .filter(|line| line.starts_with("SEC(\"") && !line.starts_with("SEC(\"license"))
+                .count();
+            assert!(
+                programs <= MAX_BPF_PROGRAMS,
+                "{} has {programs} programs, more than MAX_BPF_PROGRAMS ({MAX_BPF_PROGRAMS})",
+                object.display()
             );
         }
     }

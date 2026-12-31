@@ -30,9 +30,9 @@ use std::time::Duration;
 /// the same batch iff they name literally the same `&'static
 /// AcquisitionGroup`, regardless of how far apart they are in `items` —
 /// this is what lets `BpfBuilder::histogram` registrations for a
-/// multi-member family (e.g. syscall_latency's 16 op-class histograms)
-/// merge into one `HistogramBatch` (see `histogram.rs`) even though the
-/// call sites list them as 16 separate `.histogram()` lines, not one
+/// multi-member family (e.g. syscall_latency's op-class histograms)
+/// merge into one `HistogramBatch` (see `histogram.rs`) even though each
+/// is registered by its own `.histogram()` call, not one
 /// `.histograms(group, vec![...])` call.
 ///
 /// Batch order is first-appearance order (the first pair naming a given
@@ -120,9 +120,9 @@ mod batch_by_group_tests {
 
     /// Non-consecutive registrations naming the SAME group (by pointer)
     /// merge into one batch, preserving member order — the exact shape
-    /// `syscall_latency`'s 16 `.histogram()` calls rely on: every call
+    /// `syscall_latency`'s `.histogram()` calls rely on: every call
     /// names `&LATENCIES_ACQ`, and they must all land in one batch stamped
-    /// once, not 16.
+    /// once, not once per call.
     #[test]
     fn non_consecutive_same_group_registrations_merge_preserving_order() {
         let items = vec![
@@ -182,6 +182,38 @@ mod batch_by_group_tests {
 pub struct BpfProgStats {
     pub run_time: &'static LazyCounter,
     pub run_count: &'static LazyCounter,
+    /// `rezolus_bpf_recursion_misses`, one slot per program. See
+    /// `agent::recursion_misses`.
+    pub recursion_misses: &'static CounterGroup,
+    /// The slotted group `recursion_misses` belongs to, stamped around the
+    /// refresh's `bpf_prog_get_info_by_fd` calls.
+    pub programs: &'static AcquisitionGroup,
+}
+
+/// The size of `bpf_prog_info` up to and including `recursion_misses`. The
+/// kernel copies at most the `bpf_prog_info` it knows and writes the length
+/// it copied back, so a shorter length means a kernel older than 5.12, which
+/// has no such field: the zero left there is not a reading.
+const RECURSION_MISSES_END: u32 = (std::mem::offset_of!(
+    libbpf_sys::bpf_prog_info,
+    recursion_misses
+) + std::mem::size_of::<u64>()) as u32;
+
+/// A program's `recursion_misses` from one `bpf_prog_get_info_by_fd` call:
+/// `None` when the call failed, the kernel's `bpf_prog_info` (its length
+/// `len`) ends before the field, or the kernel (its `release`) does not count
+/// the skips of a program of this `prog_type`
+/// (`recursion_misses::misses_are_counted`).
+fn recursion_misses_reading(
+    ok: bool,
+    len: u32,
+    prog_type: u32,
+    release: Option<(u32, u32)>,
+    recursion_misses: u64,
+) -> Option<u64> {
+    (ok && len >= RECURSION_MISSES_END
+        && crate::agent::recursion_misses::misses_are_counted(prog_type, release))
+    .then_some(recursion_misses)
 }
 
 /// Whether a summed BPF run statistic is a reading to publish.
@@ -1082,7 +1114,7 @@ where
             // pointer identity (NOT registration order or map name): every
             // `.histogram()` call that named the SAME `&'static
             // AcquisitionGroup` lands in one `HistogramBatch`, so a
-            // multi-member family (e.g. syscall_latency's 16 op-class
+            // multi-member family (e.g. syscall_latency's op-class
             // histograms, all registered against one shared group) is read
             // — and its window stamped — as a single sweep. Calls naming
             // different groups, including a single-member family's own
@@ -1293,7 +1325,7 @@ where
                 .collect();
 
             // One `CgroupCounters` per group, as for histograms: the maps of
-            // a like-entities family (e.g. `cgroup_syscall`'s 17 op-class
+            // a like-entities family (e.g. `cgroup_syscall`'s op-class
             // maps) are read in one sweep under one window.
             let mut cgroup_counters: Vec<CgroupCounters> = batch_by_group(
                 self.cgroup_counters
@@ -1341,6 +1373,32 @@ where
                 let _ = mmap.flush();
             }
 
+            // Each program's name labels its `rezolus_bpf_recursion_misses`
+            // slot; the slot is its position in the object, which is fixed.
+            let prog_names: Vec<String> = skel
+                .object()
+                .progs()
+                .map(|prog| prog.name().to_string_lossy().into_owned())
+                .collect();
+            if prog_names.len() > self.prog_stats.recursion_misses.entries() {
+                warn!(
+                    "{}: {} BPF programs, but rezolus_bpf_recursion_misses has {} slots; \
+                     the rest are not published",
+                    self.name,
+                    prog_names.len(),
+                    self.prog_stats.recursion_misses.entries()
+                );
+            }
+            let mut recursion_misses = crate::agent::recursion_misses::RecursionMisses::new(
+                self.prog_stats.recursion_misses,
+            );
+            // Whether a kprobe or tracepoint program's misses are counted
+            // depends on the release; read it once.
+            let release = super::kernel_release();
+            #[allow(clippy::type_complexity)]
+            let mut prog_infos: Vec<(Option<(u64, u64)>, Option<u64>)> =
+                Vec::with_capacity(prog_names.len());
+
             initialized.store(true, Ordering::Relaxed);
 
             loop {
@@ -1349,6 +1407,10 @@ where
 
                 if let Some(ref rb) = ringbuffer {
                     let _ = rb.consume();
+                    // Label the Kubernetes cgroups whose names have appeared
+                    // since they were labelled: one atomic load when none is
+                    // waiting.
+                    crate::agent::kubernetes::retry();
                 }
 
                 for sweep in &map_sweeps {
@@ -1385,7 +1447,11 @@ where
                     v.refresh();
                 }
 
-                let infos = skel.object().progs().map(|prog| {
+                // One `bpf_prog_get_info_by_fd` call per program gives the
+                // run time, the run count and the recursion misses.
+                let programs = self.prog_stats.programs.acquire();
+                prog_infos.clear();
+                prog_infos.extend(skel.object().progs().map(|prog| {
                     let mut info = libbpf_sys::bpf_prog_info::default();
                     let mut len = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
 
@@ -1394,11 +1460,33 @@ where
                     let result =
                         unsafe { libbpf_sys::bpf_prog_get_info_by_fd(fd, &mut info, &mut len) };
 
-                    (result == 0).then_some((info.run_time_ns, info.run_cnt))
-                });
+                    let ok = result == 0;
+                    (
+                        ok.then_some((info.run_time_ns, info.run_cnt)),
+                        recursion_misses_reading(
+                            ok,
+                            len,
+                            info.type_,
+                            release,
+                            info.recursion_misses,
+                        ),
+                    )
+                }));
+
+                recursion_misses.publish(
+                    prog_names
+                        .iter()
+                        .map(String::as_str)
+                        .zip(prog_infos.iter().map(|(_, misses)| *misses)),
+                );
+                programs.finish();
 
                 let held = super::RUN_STATS_HELD.load(std::sync::atomic::Ordering::Relaxed);
-                publish_run_stats(&self.prog_stats, held, infos);
+                publish_run_stats(
+                    &self.prog_stats,
+                    held,
+                    prog_infos.iter().map(|(run, _)| *run),
+                );
 
                 sync.notify();
             }
@@ -1469,7 +1557,7 @@ where
     ///
     /// Unlike `counters`/`cpu_counters`, `group` here is NOT required to be
     /// unique per call: registering several histograms against the SAME
-    /// group is how a multi-member metric family (e.g. syscall_latency's 16
+    /// group is how a multi-member metric family (e.g. syscall_latency's
     /// op-class latency histograms) shares one read section instead of
     /// getting one each — `build()` batches every `.histogram()` call that
     /// named the same group (by pointer identity) into one
@@ -1769,8 +1857,80 @@ where
 
 #[cfg(test)]
 mod run_stat_tests {
-    use super::{publish_run_stats, run_stat_is_reading, BpfProgStats};
-    use metriken::{Counter, Lazy, LazyCounter};
+    use super::{
+        publish_run_stats, recursion_misses_reading, run_stat_is_reading, BpfProgStats,
+        RECURSION_MISSES_END,
+    };
+    use crate::agent::timing::AcquisitionGroup;
+    use metriken::{Counter, CounterGroup, Lazy, LazyCounter};
+
+    static MISSES: CounterGroup = CounterGroup::new(1);
+    static PROGRAMS: AcquisitionGroup =
+        AcquisitionGroup::new_slotted("run_stat_tests", "run_stat_tests_programs");
+
+    const TRACING: u32 = libbpf_sys::BPF_PROG_TYPE_TRACING;
+    const NEW: Option<(u32, u32)> = Some((7, 0));
+
+    /// `recursion_misses` is a reading only when the call succeeded and the
+    /// kernel's `bpf_prog_info` reaches the field (5.12+): a shorter length
+    /// leaves the zero this agent initialized, which is not a reading.
+    #[test]
+    fn recursion_misses_needs_a_kernel_that_has_the_field() {
+        let full = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
+        assert_eq!(
+            recursion_misses_reading(true, full, TRACING, NEW, 0),
+            Some(0)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, full, TRACING, NEW, 7),
+            Some(7)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, RECURSION_MISSES_END, TRACING, NEW, 7),
+            Some(7)
+        );
+        assert_eq!(
+            recursion_misses_reading(true, RECURSION_MISSES_END - 1, TRACING, NEW, 0),
+            None
+        );
+        assert_eq!(recursion_misses_reading(false, full, TRACING, NEW, 0), None);
+    }
+
+    /// A kprobe or classic tracepoint program's zero before 6.7 is not a
+    /// reading: `trace_call_bpf` does not count its skips there.
+    #[test]
+    fn recursion_misses_of_kprobes_need_6_7() {
+        let full = std::mem::size_of::<libbpf_sys::bpf_prog_info>() as u32;
+        for prog_type in [
+            libbpf_sys::BPF_PROG_TYPE_KPROBE,
+            libbpf_sys::BPF_PROG_TYPE_TRACEPOINT,
+        ] {
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, Some((6, 6)), 0),
+                None
+            );
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, None, 0),
+                None
+            );
+            assert_eq!(
+                recursion_misses_reading(true, full, prog_type, Some((6, 7)), 3),
+                Some(3)
+            );
+        }
+    }
+
+    /// The type numbers `recursion_misses` matches on, built on every
+    /// platform, are the kernel's.
+    #[test]
+    fn recursion_misses_type_numbers_are_the_kernels() {
+        use crate::agent::recursion_misses::{BPF_PROG_TYPE_KPROBE, BPF_PROG_TYPE_TRACEPOINT};
+        assert_eq!(BPF_PROG_TYPE_KPROBE, libbpf_sys::BPF_PROG_TYPE_KPROBE);
+        assert_eq!(
+            BPF_PROG_TYPE_TRACEPOINT,
+            libbpf_sys::BPF_PROG_TYPE_TRACEPOINT
+        );
+    }
 
     /// Through `publish_run_stats`, as the sampler thread calls it: a total
     /// of 0 is published while the fd is held, and nothing is published
@@ -1782,6 +1942,8 @@ mod run_stat_tests {
         let held = BpfProgStats {
             run_time: &HELD_TIME,
             run_count: &HELD_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&held, true, [Some((0, 0)), None]);
         assert_eq!(Lazy::get(&HELD_TIME).map(|c| c.value()), Some(0));
@@ -1792,6 +1954,8 @@ mod run_stat_tests {
         let free = BpfProgStats {
             run_time: &FREE_TIME,
             run_count: &FREE_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&free, false, [Some((0, 0))]);
         assert!(Lazy::get(&FREE_TIME).is_none());
@@ -1802,6 +1966,8 @@ mod run_stat_tests {
         let none = BpfProgStats {
             run_time: &NONE_TIME,
             run_count: &NONE_COUNT,
+            recursion_misses: &MISSES,
+            programs: &PROGRAMS,
         };
         publish_run_stats(&none, true, [None, None]);
         assert!(Lazy::get(&NONE_TIME).is_none());

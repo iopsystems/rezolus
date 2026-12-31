@@ -29,7 +29,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use std::sync::atomic::Ordering;
 
 use dashboard::display_wire;
-use metriken_query::{QueryError, QueryResult};
+use metriken_query::QueryError;
 
 use super::actions;
 use super::capture_registry::{self};
@@ -51,6 +51,7 @@ pub fn app(livereload: LiveReloadLayer, app_state: AppState) -> Router {
     let api_routes = Router::new()
         .route("/query", get(instant_query))
         .route("/query_range", get(range_query))
+        .route("/fidelity", get(fidelity_handler))
         .route("/labels", get(label_names))
         .route("/label/{name}/values", get(label_values))
         .route("/metadata", get(metadata))
@@ -195,6 +196,13 @@ async fn data(State(state): State<Arc<AppState>>, AxumPath(path): AxumPath<Strin
     let Some(mut value) = value else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // Overlay findings on the response clone, never in the section cache.
+    if let Some(experiment) = state.captures.get(capture_registry::CaptureId::Experiment) {
+        dashboard::errata::add_experiment_errata(
+            &mut value,
+            &dashboard::errata::for_source(experiment.as_ref()),
+        );
+    }
     // The lazy generator already produces lean bodies, but keep the
     // strip as cheap insurance against accidental re-introduction.
     strip_sections_from_section_payload(&mut value);
@@ -412,32 +420,57 @@ struct QueryParams {
     scope: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct RangeQueryParams {
-    query: String,
-    start: f64,
-    end: f64,
-    step: f64,
+#[derive(serde::Deserialize, Default)]
+pub(super) struct RangeQueryParams {
+    pub(super) query: String,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) step: f64,
     #[serde(default)]
-    capture: Option<String>,
+    pub(super) capture: Option<String>,
     /// `display` selects the decimated boxplot response (binary). Absent =
     /// today's PromQL-compatible JSON matrix.
     #[serde(default)]
-    format: Option<String>,
+    pub(super) format: Option<String>,
     /// Point budget per series for display mode. Default 500.
     #[serde(default)]
-    points: Option<usize>,
+    pub(super) points: Option<usize>,
     /// Inner-band quantiles as `"lo,hi"` (e.g. `"0.25,0.75"`). Default IQR.
     #[serde(default)]
-    band: Option<String>,
+    pub(super) band: Option<String>,
     /// Rate time-alignment mode: `"raw"` for real sample timestamps; absent or
     /// anything else is the default grid-aligned mode.
     #[serde(default)]
-    rate_mode: Option<String>,
+    pub(super) rate_mode: Option<String>,
     /// The sources the query reads, as uuids separated by commas
     /// (`display_wire::parse_scope`); absent reads every source.
     #[serde(default)]
-    scope: Option<String>,
+    pub(super) scope: Option<String>,
+}
+
+/// The parameters of `/api/v1/fidelity`: those of the chart's range query,
+/// with `start` and `end` the part of it in view (a zoomed chart's window),
+/// and `drawn_start`/`drawn_end` the range the chart's data was fetched
+/// over, when it differs (the display bucket width is that of the drawn
+/// data). `points` is the display budget, absent for a plain range query.
+#[derive(serde::Deserialize, Default)]
+pub(super) struct FidelityParams {
+    pub(super) query: String,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) step: f64,
+    #[serde(default)]
+    pub(super) capture: Option<String>,
+    #[serde(default)]
+    pub(super) points: Option<usize>,
+    #[serde(default)]
+    pub(super) rate_mode: Option<String>,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
+    #[serde(default)]
+    pub(super) drawn_start: Option<f64>,
+    #[serde(default)]
+    pub(super) drawn_end: Option<f64>,
 }
 
 impl RangeQueryParams {
@@ -479,9 +512,10 @@ where
 
 /// Run `f` against the resolved capture's data source; on a missing
 /// capture, return a `capture_not_found` ApiResponse.
-fn run_query<F>(state: &AppState, capture: Option<&str>, f: F) -> Json<ApiResponse<QueryResult>>
+fn run_query<T, F>(state: &AppState, capture: Option<&str>, f: F) -> Json<ApiResponse<T>>
 where
-    F: FnOnce(&dyn metriken_query::MetricsSource) -> Result<QueryResult, QueryError>,
+    T: serde::Serialize,
+    F: FnOnce(&dyn metriken_query::MetricsSource) -> Result<T, QueryError>,
 {
     let capture = capture.unwrap_or(capture_registry::BASELINE_ID);
     let Some(data) = state.captures.get_by_id(capture) else {
@@ -534,6 +568,48 @@ async fn range_query(
         .into_response()
     })
     .await
+}
+
+/// The sampling fidelity of a chart's query (`dashboard::fidelity`): the
+/// parameters of the range query the chart makes, over the part of it in
+/// view ([`FidelityParams`]). The WASM viewer answers the same from
+/// `Viewer::fidelity`.
+async fn fidelity_handler(
+    Query(params): Query<FidelityParams>,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    on_query_slot(&state, move |state| {
+        fidelity_response(state, &params).into_response()
+    })
+    .await
+}
+
+pub(super) fn fidelity_response(
+    state: &AppState,
+    params: &FidelityParams,
+) -> Json<ApiResponse<dashboard::fidelity::Fidelity>> {
+    let qopts =
+        match display_wire::query_options(params.rate_mode.as_deref(), params.scope.as_deref()) {
+            Ok(qopts) => qopts,
+            Err(e) => return ApiResponse::err(format!("invalid scope: {e}"), "bad_data"),
+        };
+    run_query(state, params.capture.as_deref(), |data| {
+        dashboard::fidelity::fidelity(
+            data,
+            &params.query,
+            params.start,
+            params.end,
+            params.step,
+            dashboard::fidelity::display(
+                params.points,
+                params.start,
+                params.end,
+                params.drawn_start,
+                params.drawn_end,
+            ),
+            &qopts,
+        )
+    })
 }
 
 /// Display-mode range query: decimate to per-bucket boxplots and return the
@@ -1002,7 +1078,7 @@ mod follow_tests {
 #[cfg(test)]
 mod query_slot_tests {
     use super::*;
-    use metriken_query::MetricsSource;
+    use metriken_query::{MetricsSource, QueryResult};
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
@@ -1392,5 +1468,147 @@ mod query_slot_tests {
             .await
             .expect("the next query runs")
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rez::fixtures::{one_run, Recording};
+
+    async fn served(state: &Arc<AppState>, section: &str) -> serde_json::Value {
+        let response = data(
+            State(Arc::clone(state)),
+            AxumPath(format!("{section}.json")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn plots(section: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+        section["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["subgroups"].as_array().unwrap())
+            .flat_map(|sg| sg["plots"].as_array().unwrap())
+    }
+
+    #[tokio::test]
+    async fn experiment_errata_are_served_without_changing_the_section_cache() {
+        for version in ["6.0.0", "5.19.0"] {
+            let dir = tempfile::tempdir().unwrap();
+            let baseline_path = dir.path().join("baseline.dendro");
+            let experiment_path = dir.path().join("experiment.dendro");
+            for (path, version) in [(&baseline_path, version), (&experiment_path, "5.19.0")] {
+                one_run(
+                    path,
+                    &[Recording {
+                        labels: &[("source", "rezolus")],
+                        metadata: &[("source", "rezolus"), ("version", version)],
+                        cpus: 1,
+                        busy_ns: 250_000_000,
+                        counter: Some(("network_bytes", 1000)),
+                    }],
+                );
+            }
+            let state = Arc::new(crate::viewer::combined_test::view(&baseline_path, &[]));
+            let mut wasm = viewer::WasmCaptureRegistry::new();
+            wasm.attach(
+                "baseline",
+                std::fs::read(&baseline_path).unwrap(),
+                "baseline.dendro",
+            )
+            .unwrap();
+            wasm.init_templates("baseline", "[]").unwrap();
+            for section in ["overview", "network", "cpu"] {
+                let before = served(&state, section).await;
+                let route = format!("/{section}");
+                let cached = state.sections.read().cached(&route).unwrap().clone();
+                let cache_id = state.sections.read().id();
+                let mut expected = cached.clone();
+                strip_sections_from_section_payload(&mut expected);
+                assert_eq!(before, expected, "single-capture response is unchanged");
+                for plot in plots(&before) {
+                    for e in plot["errata"].as_array().into_iter().flatten() {
+                        assert_eq!(e["capture"], "baseline");
+                    }
+                }
+
+                let (_, experiment) = crate::rez_reader::RezReader::open_recordings(
+                    &experiment_path,
+                    Arc::clone(&state.pool),
+                )
+                .unwrap()
+                .remove(0);
+                state
+                    .captures
+                    .attach_experiment(Arc::new(experiment), None, None, None);
+                let comparison = served(&state, section).await;
+                wasm.attach(
+                    "experiment",
+                    std::fs::read(&experiment_path).unwrap(),
+                    "experiment.dendro",
+                )
+                .unwrap();
+                let mut wasm_body: serde_json::Value =
+                    serde_json::from_str(&wasm.get_section("baseline", section).unwrap()).unwrap();
+                let mut server_body = comparison.clone();
+                for body in [&mut server_body, &mut wasm_body] {
+                    body.as_object_mut().unwrap().remove("filename");
+                    body.as_object_mut().unwrap().remove("filesize");
+                }
+                assert_eq!(
+                    wasm_body, server_body,
+                    "server and WASM serve the same {section} comparison"
+                );
+                wasm.detach("experiment");
+                let mut experiment_count = 0;
+                for plot in plots(&comparison) {
+                    let findings = plot["errata"].as_array();
+                    let experiment: Vec<_> = findings
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "experiment")
+                        .collect();
+                    let affected = plot["promql_query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("network_bytes");
+                    assert_eq!(experiment.len(), usize::from(affected), "{plot}");
+                    let baseline_count = plot["errata"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| e["capture"] == "baseline")
+                        .count();
+                    assert_eq!(
+                        baseline_count,
+                        usize::from(affected && version == "5.19.0"),
+                        "{plot}"
+                    );
+                    for e in experiment {
+                        assert_eq!(e["metric"], "network_bytes");
+                        assert_eq!(e["severity"], "misleading");
+                        assert_eq!(e["condition"], "recorded by an agent before 5.20.1-alpha.3");
+                        experiment_count += 1;
+                    }
+                }
+                assert_eq!(experiment_count > 0, section != "cpu");
+                assert_eq!(
+                    served(&state, section).await,
+                    comparison,
+                    "no duplicate findings on a cache hit"
+                );
+                state.captures.detach_experiment();
+                assert_eq!(served(&state, section).await, before);
+                assert_eq!(state.sections.read().id(), cache_id);
+                assert_eq!(state.sections.read().cached(&route), Some(&cached));
+            }
+        }
     }
 }

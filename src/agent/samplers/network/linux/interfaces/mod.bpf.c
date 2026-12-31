@@ -29,6 +29,29 @@ struct {
  * rx/tx drop
  */
 
+// Whether each core SKB_DROP_REASON_* value is counted: entry `v` is 1 when
+// the running kernel's value `v` is one of the reasons `network_drop` counts.
+// The agent fills it before load from the kernel's BTF, by name, from `enum
+// skb_drop_reason` (reasons.rs has the list and the reasons for it). Numbers
+// compiled in are not usable: the kernel inserts new reasons in the middle of
+// the enum, so values differ between releases and within a stable series
+// (CPU_BACKLOG is 46 in v6.1, 56 in v6.12, 58 in v6.12.111 and 66 in v7.4).
+//
+// One byte per value rather than one bit: a lookup is then an add and a byte
+// load, with no shift and mask: an uncounted core reason runs 10 instructions
+// and a counted one 20. The largest core reason is 127 up to v7.4; a counted
+// reason whose value is not below DROP_REASONS is left out by the agent, with
+// a warning.
+//
+// A reason with a subsystem in its upper 16 bits (SKB_DROP_REASON_SUBSYS_MASK,
+// from v6.4) is above DROP_REASONS and not counted. From v7.1 that includes
+// the qdisc subsystem's reasons (enum qdisc_drop_reason), which reach this
+// tracepoint only from a dequeue drop by an AQM qdisc under a software parent:
+// congestion signals, not counted here.
+#define DROP_REASONS 256
+
+const volatile u8 counted_reasons[DROP_REASONS] = {};
+
 SEC("tracepoint/skb/kfree_skb")
 int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
     // skip accounting if the reason field doesn't exist (kernel < 5.17)
@@ -36,45 +59,12 @@ int kfree_skb(struct trace_event_raw_kfree_skb* ctx) {
         return 0;
     }
 
-    u32 reason = BPF_CORE_READ(ctx, reason);
+    // A direct, CO-RE relocated load from the tracepoint record, as
+    // net_dev_xmit reads args->rc; no bpf_probe_read_kernel call.
+    u32 reason = ctx->reason;
 
-    switch (reason) {
-    // device/hardware issues
-    case SKB_DROP_REASON_DEV_HDR:
-    case SKB_DROP_REASON_DEV_READY:
-    case SKB_DROP_REASON_FULL_RING:
-
-    // memory/resource exhaustion
-    case SKB_DROP_REASON_NOMEM:
-    case SKB_DROP_REASON_SOCKET_RCVBUFF:
-    case SKB_DROP_REASON_PROTO_MEM:
-    case SKB_DROP_REASON_CPU_BACKLOG:
-    case SKB_DROP_REASON_QDISC_DROP:
-
-    // checksum/corruption errors
-    case SKB_DROP_REASON_IP_CSUM:
-    case SKB_DROP_REASON_TCP_CSUM:
-    case SKB_DROP_REASON_UDP_CSUM:
-    case SKB_DROP_REASON_ICMP_CSUM:
-    case SKB_DROP_REASON_SKB_CSUM:
-
-    // size/format issues
-    case SKB_DROP_REASON_PKT_TOO_BIG:
-    case SKB_DROP_REASON_PKT_TOO_SMALL:
-    case SKB_DROP_REASON_HDR_TRUNC:
-    case SKB_DROP_REASON_IP_INHDR:
-
-    // network infrastructure issues
-    case SKB_DROP_REASON_NEIGH_CREATEFAIL:
-    case SKB_DROP_REASON_NEIGH_FAILED:
-    case SKB_DROP_REASON_NEIGH_QUEUEFULL:
-    case SKB_DROP_REASON_NEIGH_DEAD:
-    case SKB_DROP_REASON_IP_OUTNOROUTES:
-    case SKB_DROP_REASON_IP_INNOROUTES:
-        break;
-
-    default:
-        return 0; // skip accounting for normal operations
+    if (reason >= DROP_REASONS || !counted_reasons[reason]) {
+        return 0;
     }
 
     u32 idx = COUNTER_GROUP_WIDTH * bpf_get_smp_processor_id() + DROP;

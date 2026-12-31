@@ -72,8 +72,16 @@
                   "lower": "filesystem"
                 },
                 {
+                  "name": "Metadata",
+                  "lower": "metadata"
+                },
+                {
                   "name": "Sync",
                   "lower": "sync"
+                },
+                {
+                  "name": "Transfer",
+                  "lower": "transfer"
                 },
                 {
                   "name": "Memory",
@@ -82,6 +90,14 @@
                 {
                   "name": "Process",
                   "lower": "process"
+                },
+                {
+                  "name": "Exec",
+                  "lower": "exec"
+                },
+                {
+                  "name": "Clone",
+                  "lower": "clone"
                 },
                 {
                   "name": "Query",

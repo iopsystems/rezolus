@@ -4,7 +4,7 @@
 // router); everything else the viewer shows for that section rides in
 // `location.search`:
 //
-//   ?from=2026-09-28T14:03:11.250Z&to=2026-09-28T14:05:40Z&time=raw
+//   ?from=2026-09-28T14:03:11.250Z&to=2026-09-28T14:05:40Z&time=raw&fidelity=1
 //    &node=web-01&gpu=nvidia:0&gpu=nvidia:1&cgroup=/system.slice
 //    &instance=3&anchor.experiment=-1500
 //
@@ -27,6 +27,8 @@ export const VIEW_KEYS = [
     'from',
     'to',
     'time',
+    'fidelity',
+    'contributors',
     'node',
     'gpu',
     'cgroup',
@@ -141,9 +143,11 @@ const toParams = (search) => new URLSearchParams(
  * Parse a query string into view state. Malformed values are dropped, never
  * thrown: a link with a bad `from` opens at the full range, not an error.
  *
- * Returns `{ from, to, time, node, cgroup, gpu, instance, anchors }` where
- * `from`/`to` are epoch seconds (both or neither, and `to > from`), `time`
- * is `'raw' | 'grid' | null`, `cgroup` and `gpu` are arrays, and `anchors`
+ * Returns `{ from, to, time, fidelity, contributors, node, cgroup, gpu, instance, anchors }`
+ * where `from`/`to` are epoch seconds (both or neither, and `to > from`),
+ * `time` is `'raw' | 'grid' | null`, `fidelity` whether an expanded chart's
+ * Fidelity panel is open (`fidelity=1`), `contributors` whether its Top cgroups
+ * panel is (`contributors=1`), `cgroup` and `gpu` are arrays, and `anchors`
  * maps capture id to a number or `{kind}`.
  */
 export function parseViewState(search) {
@@ -167,6 +171,8 @@ export function parseViewState(search) {
         from,
         to,
         time: parseTimeMode(p.get('time')),
+        fidelity: p.get('fidelity') === '1',
+        contributors: p.get('contributors') === '1',
         node: node ? node : null,
         cgroup: p.getAll('cgroup').filter((c) => c !== ''),
         gpu: p.getAll('gpu').map(parseGpu).filter(Boolean),
@@ -183,7 +189,7 @@ export function parseViewState(search) {
  * parameters are left exactly where they were. When nothing would change,
  * the input is returned as is, so callers can call this unconditionally.
  *
- * `patch` fields: `from`, `to` (epoch seconds), `time`, `node`, `gpu`
+ * `patch` fields: `from`, `to` (epoch seconds), `time`, `fidelity`, `contributors`, `node`, `gpu`
  * (array), `cgroup` (array), `instance`, `anchors` (id -> value|null).
  */
 export function applyViewState(search, patch = {}) {
@@ -213,6 +219,8 @@ export function applyViewState(search, patch = {}) {
     if ('time' in patch) {
         setOrDelete('time', patch.time === 'raw' ? 'raw' : null);
     }
+    if ('fidelity' in patch) setOrDelete('fidelity', patch.fidelity ? '1' : null);
+    if ('contributors' in patch) setOrDelete('contributors', patch.contributors ? '1' : null);
     if ('node' in patch) setOrDelete('node', patch.node);
     if ('family' in patch) setOrDelete('family', formatFamily(patch.family));
     if ('instance' in patch) setOrDelete('instance', patch.instance == null ? null : String(patch.instance));
@@ -240,6 +248,8 @@ export const CLEAR_PATCH = Object.freeze({
     from: null,
     to: null,
     time: null,
+    fidelity: null,
+    contributors: null,
     node: null,
     gpu: [],
     cgroup: [],

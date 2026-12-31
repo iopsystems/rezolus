@@ -632,6 +632,68 @@
           ]
         },
         {
+          "name": "Metadata",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Rate",
+                "id": "syscall-metadata-rate",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(syscall{op=\"metadata\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Mean/Total",
+                "id": "syscall-metadata-mean",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Mean",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "histogram_mean(syscall_latency{op=\"metadata\"})",
+              "promql_query_total": "histogram_sum(syscall_latency{op=\"metadata\"})"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Latency",
+                "id": "syscall-Metadata-latency",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "syscall_latency{op=\"metadata\"}"
+            }
+          ]
+        },
+        {
           "name": "Sync",
           "plots": [
             {
@@ -690,6 +752,68 @@
                 }
               },
               "promql_query": "syscall_latency{op=\"sync\"}"
+            }
+          ]
+        },
+        {
+          "name": "Transfer",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Transfer Rate",
+                "id": "syscall-transfer-rate",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(syscall{op=\"transfer\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Transfer Mean/Total",
+                "id": "syscall-transfer-mean",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Mean",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "histogram_mean(syscall_latency{op=\"transfer\"})",
+              "promql_query_total": "histogram_sum(syscall_latency{op=\"transfer\"})"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Transfer Latency",
+                "id": "syscall-Transfer-latency",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "syscall_latency{op=\"transfer\"}"
             }
           ]
         },
@@ -814,6 +938,130 @@
                 }
               },
               "promql_query": "syscall_latency{op=\"process\"}"
+            }
+          ]
+        },
+        {
+          "name": "Exec",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Exec Rate",
+                "id": "syscall-exec-rate",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(syscall{op=\"exec\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Exec Mean/Total",
+                "id": "syscall-exec-mean",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Mean",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "histogram_mean(syscall_latency{op=\"exec\"})",
+              "promql_query_total": "histogram_sum(syscall_latency{op=\"exec\"})"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Exec Latency",
+                "id": "syscall-Exec-latency",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "syscall_latency{op=\"exec\"}"
+            }
+          ]
+        },
+        {
+          "name": "Clone",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Clone Rate",
+                "id": "syscall-clone-rate",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(syscall{op=\"clone\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clone Mean/Total",
+                "id": "syscall-clone-mean",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Mean",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "histogram_mean(syscall_latency{op=\"clone\"})",
+              "promql_query_total": "histogram_sum(syscall_latency{op=\"clone\"})"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Clone Latency",
+                "id": "syscall-Clone-latency",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "syscall_latency{op=\"clone\"}"
             }
           ]
         },

@@ -67,6 +67,23 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup =
+    AcquisitionGroup::new_slotted(GROUP_SAMPLER, "blockio_bpf_programs");
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "blockio", acq_group = "blockio_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);
+
 /*
  * system-wide
  */
@@ -162,14 +179,22 @@ pub static BLOCKIO_FLUSH_BYTES: LazyCounter = LazyCounter::new(Counter::default)
 /*
  * blockio_errors — terminal block IO failures bucketed by op and
  * error class. The error classes correspond to coarse blk_status_t
- * groupings:
- *   io          — generic IO error / medium error
- *   timeout     — block layer per-request timer fired
- *   nospc       — thin-provisioned storage out of physical capacity
- *   target      — target rejected (illegal request, namespace, reservation)
- *   protection  — T10 PI / DIF/DIX or NVMe end-to-end check failed
- *   unsupported — operation not supported by the device
- *   other       — anything else (transport, resource, zone, offline, …)
+ * groupings (the mapping is classify_error in mod.bpf.c). Before Linux
+ * 5.16 the tracepoint passes the status's errno instead, which lands in
+ * the same class; see the comments in mod.bpf.c for the one status that
+ * does not:
+ *   io          — BLK_STS_IOERR, BLK_STS_MEDIUM: generic IO / medium error
+ *   timeout     — BLK_STS_TIMEOUT: block layer per-request timer fired
+ *   nospc       — BLK_STS_NOSPC: thin-provisioned storage out of physical
+ *                 capacity
+ *   target      — BLK_STS_TARGET (target rejected the request: illegal
+ *                 request, namespace) and BLK_STS_NEXUS, renamed
+ *                 BLK_STS_RESV_CONFLICT in v6.5 (reservation conflict)
+ *   protection  — BLK_STS_PROTECTION: T10 PI / DIF/DIX or NVMe end-to-end
+ *                 check failed
+ *   unsupported — BLK_STS_NOTSUPP: operation not supported by the device
+ *   other       — anything else (transport, resource, zone, offline,
+ *                 duration limit, BLK_STS_INVAL, …)
  */
 
 // op = read
@@ -535,3 +560,96 @@ pub static BLOCKIO_FLUSH_TOTAL_LATENCY: RwLockCounterHistogram =
 )]
 pub static BLOCKIO_DISCARD_TOTAL_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, 64);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The class each number gets from `classify_error` in mod.bpf.c, and the
+    /// default class, read from its `#define`s and its switch.
+    fn classes() -> (BTreeSet<(i32, u32)>, Option<u32>) {
+        let source = include_str!("mod.bpf.c");
+
+        let mut values = BTreeMap::new();
+        for line in source.lines() {
+            let mut words = line.split_whitespace();
+            if words.next() != Some("#define") {
+                continue;
+            }
+            let (Some(name), Some(value)) = (words.next(), words.next()) else {
+                continue;
+            };
+            if name.starts_with("BLK_STS_") || name.starts_with("ERRNO_") {
+                let value = value.trim_matches(|c| c == '(' || c == ')');
+                values.insert(name, value.parse::<i32>().expect("a number"));
+            }
+        }
+
+        let body = source
+            .split_once("int classify_error(int error) {")
+            .expect("mod.bpf.c defines classify_error")
+            .1
+            .split_once("\n}")
+            .expect("classify_error ends")
+            .0;
+
+        let mut classes = BTreeSet::new();
+        let mut default = None;
+        let mut pending = Vec::new();
+        let mut in_default = false;
+        for line in body.lines() {
+            let line = line.split("//").next().unwrap_or_default().trim();
+            if let Some(name) = line.strip_prefix("case ").and_then(|l| l.strip_suffix(':')) {
+                pending.push(values[name]);
+            } else if line == "default:" {
+                in_default = true;
+            } else if let Some(class) = line
+                .strip_prefix("return ")
+                .and_then(|l| l.strip_suffix(';'))
+            {
+                let class = class.parse::<u32>().expect("a class number");
+                classes.extend(pending.drain(..).map(|value| (value, class)));
+                if in_default {
+                    default = Some(class);
+                }
+            } else {
+                assert!(
+                    matches!(line, "" | "switch (error) {" | "}"),
+                    "classify_error has a line this test does not read: {line}"
+                );
+            }
+        }
+        (classes, default)
+    }
+
+    /// Statuses and errnos are written out as numbers: the defines cannot be
+    /// relocated, so a wrong number compiles and counts under a wrong class.
+    #[test]
+    fn bpf_classifies_each_status_and_errno() {
+        let expected = BTreeSet::from([
+            // io: IOERR, MEDIUM; EIO, ENODATA
+            (10, 0),
+            (7, 0),
+            (-5, 0),
+            (-61, 0),
+            // timeout: TIMEOUT; ETIMEDOUT
+            (2, 1),
+            (-110, 1),
+            // nospc: NOSPC; ENOSPC
+            (3, 2),
+            (-28, 2),
+            // target: TARGET, NEXUS; EREMOTEIO, EBADE
+            (5, 3),
+            (6, 3),
+            (-121, 3),
+            (-52, 3),
+            // protection: PROTECTION; EILSEQ
+            (8, 4),
+            (-84, 4),
+            // unsupported: NOTSUPP; EOPNOTSUPP
+            (1, 5),
+            (-95, 5),
+        ]);
+        assert_eq!(classes(), (expected, Some(6)));
+    }
+}

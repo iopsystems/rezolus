@@ -700,6 +700,16 @@ mod tests {
         // a cgroup_* metric: declared inside its owning sampler's own
         // module (there is no separate cgroup sampler).
         assert_eq!(subsystem_of("cgroup_syscall", &[], true), "syscall");
+        // memory_writeback is Linux-only, so a macOS run of the registry
+        // drift guard cannot check these two.
+        assert_eq!(
+            subsystem_of("cgroup_writeback_throttle_events", &[], true),
+            "memory_writeback"
+        );
+        assert_eq!(
+            subsystem_of("cgroup_writeback_throttled_time", &[], true),
+            "memory_writeback"
+        );
     }
 
     #[test]

@@ -12,6 +12,9 @@ mod external_metrics;
 /// What a slot means: its labels and the `__uid__` minted per occupant.
 #[allow(unused_imports)]
 pub mod identity;
+// Kubernetes names for cgroups: parsing and the log-directory resolver build
+// and are tested on every platform; only the Linux cgroup samplers call them.
+pub(crate) mod kubernetes;
 pub mod sampler_status;
 mod samplers;
 mod timing;
@@ -58,6 +61,16 @@ pub mod pmu;
 // `perf_event::Counter` members and the online-CPU gate are Linux-only.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod perf_group;
+
+// Like `perf_group`: the state machine and target selection build and are
+// tested everywhere; only `cpu_power` on Linux uses them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod scoped_counter;
+
+// Fed by the Linux BPF builder; the accounting builds and is tested on every
+// platform, and every BPF sampler's `stats.rs` names `MAX_BPF_PROGRAMS`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod recursion_misses;
 
 #[cfg(target_os = "linux")]
 use bpf::*;
@@ -176,25 +189,32 @@ pub fn run(config: PathBuf) {
         .build()
         .expect("failed to launch async runtime");
 
+    if let Some(warning) =
+        crate::agent::pmu::unknown_priority_warning(config.general().pmu_priority())
+    {
+        warn!("{warning}");
+    }
+
     // Decide the PMU allocation BEFORE anything opens an event, because a
     // pinned event that loses the race is not refused — it opens, never gets
     // scheduled, and reads nothing. Ranking here rather than inside the
     // samplers is also what makes one budget cover both ways they open events:
-    // `cpu_perf` goes through the BPF builder, the other four call
+    // `cpu_perf` goes through the BPF builder, the other five (`cpu_branch`,
+    // `cpu_dtlb`, `cpu_l3`, `cpu_frequency`, `cpu_power`) call
     // `perf_event::Builder` directly, and a refused sampler simply never runs
     // its `init`, so it cannot open anything either way.
     let available = crate::agent::pmu::probe_available();
     let reserved = config.general().reserved_pmu_counters();
-    let order = crate::agent::pmu::resolve_order(config.general().pmu_priority());
     // Which CPUs give up counters. Unset means all of them, which is what the
     // agent did before the mask existed.
     let cpu_split = crate::agent::pmu::cpu_split(config.general().reserved_pmu_cpus());
-    let pmu_plan = crate::agent::pmu::plan(&order, available, reserved, &cpu_split);
+    // Plans over the enabled samplers. A disabled one has no grant, so the
+    // loop below calls its `init`, which returns `Ok(None)`, and records it as
+    // disabled. `demand` counts core counters only; uncore and MSR samplers
+    // use separate hardware.
+    let (pmu_plan, demand) = crate::agent::pmu::budget(&config, available, reserved, &cpu_split);
     crate::agent::pmu::publish_allocation(&pmu_plan);
 
-    // Core counters only: uncore and MSR samplers draw on separate hardware, so
-    // counting their events here would report a shortage that does not exist.
-    let demand = crate::agent::pmu::core_demand(&order);
     if demand > available.saturating_sub(reserved) {
         info!(
             "core PMU budget {available}/cpu ({reserved} reserved), core demand {demand}/cpu — not every PMU sampler can run; see /samplers"
@@ -338,6 +358,23 @@ fn log_sampler_health_summary() {
                      on the rest",
                     s.name
                 );
+                // The programs are a separate reason, so they get their own
+                // line, as they would for a sampler running everywhere.
+                let probes: Vec<String> = s
+                    .programs
+                    .iter()
+                    .filter(|p| p.verdict == ProbeVerdict::Broken)
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            p.label.as_deref().unwrap_or(&p.name),
+                            p.error.as_deref().unwrap_or("not attached")
+                        )
+                    })
+                    .collect();
+                if !probes.is_empty() {
+                    warn!("sampler {}: degraded — {}", s.name, probes.join(", "));
+                }
             }
             (SamplerState::PmuStarved { wants, free }, _) => {
                 unsupported += 1;

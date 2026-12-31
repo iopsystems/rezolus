@@ -8,6 +8,7 @@
 //!   `scheduler_uninterruptible`, `scheduler_context_switch` and their
 //!   per-cgroup series (part `runqueue`)
 //! * `cpu_migrations` and `cgroup_cpu_migrations` (part `migrations`)
+//! * `task_create` (from `sched_wakeup_new`, with either part)
 //!
 //! One program per hook: this sampler replaced `scheduler_runqueue` and
 //! `cpu_migrations`, which each had a program on `sched_switch`
@@ -162,6 +163,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         BpfProgStats {
             run_time: &BPF_RUN_TIME,
             run_count: &BPF_RUN_COUNT,
+            recursion_misses: &BPF_RECURSION_MISSES,
+            programs: &BPF_PROGRAMS_ACQ,
         },
         ModSkelBuilder::default,
     )
@@ -295,6 +298,8 @@ fn init(config: Arc<Config>) -> SamplerResult {
         builder = builder.ringbuf_handler("cgroup_info", handler);
     }
 
+    builder = builder.cpu_counters("task_create", vec![&TASK_CREATE], &TASK_CREATE_ACQ);
+
     let bpf = builder.build()?;
 
     Ok(Some(Box::new(bpf)))
@@ -311,6 +316,7 @@ impl SkelExt for ModSkel<'_> {
     fn map(&self, name: &str) -> &libbpf_rs::Map<'_> {
         match name {
             "counters" => &self.maps.counters,
+            "task_create" => &self.maps.task_create,
             "offcpu" => &self.maps.offcpu,
             "uninterruptible" => &self.maps.uninterruptible,
             "running" => &self.maps.running,

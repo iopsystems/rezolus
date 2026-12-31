@@ -27,6 +27,12 @@
 //! succeeds, the ones init did not bound itself are unbounded again. A panic
 //! in a deferred init ends the agent, as it does at start (the panic hook in
 //! `main` exits the process).
+//!
+//! [`until_ready`] is the same wait for a condition other than a module:
+//! `memory_edac` waits for an EDAC memory controller to register, since an
+//! EDAC driver is often a module that udev loads after the agent starts.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use super::{Sampler, SamplerResult, ACQUISITION_GROUPS};
 use crate::agent::timing::AcquisitionGroup;
@@ -130,11 +136,7 @@ pub(crate) fn until_loaded(
     config: Arc<Config>,
     init: fn(Arc<Config>) -> SamplerResult,
 ) -> SamplerResult {
-    let groups = ACQUISITION_GROUPS
-        .iter()
-        .copied()
-        .filter(|g| g.sampler == name)
-        .collect();
+    let groups = sampler_groups(name);
 
     until_loaded_in(
         ModuleTree::running_kernel(),
@@ -147,10 +149,73 @@ pub(crate) fn until_loaded(
     )
 }
 
+/// Initialise `name` with `init` now if `waiting` returns `None`, or return a
+/// sampler that initialises it once it does. `waiting` returns the reason
+/// `rezolus status` shows while the sampler waits; it is called once here and
+/// then every [`CHECK_INTERVAL`] from a thread. `ready` completes the log
+/// line written when the wait ends ("started after {ready}"). `init` runs
+/// exactly once either way. For a condition other than a kernel module, such
+/// as a device registering with its subsystem.
+pub(crate) fn until_ready(
+    name: &'static str,
+    ready: &'static str,
+    waiting: impl Fn() -> Option<String> + Send + 'static,
+    config: Arc<Config>,
+    init: fn(Arc<Config>) -> SamplerResult,
+) -> SamplerResult {
+    until_ready_in(
+        CHECK_INTERVAL,
+        name,
+        ready,
+        sampler_groups(name),
+        waiting,
+        config,
+        init,
+    )
+}
+
+fn until_ready_in(
+    interval: Duration,
+    name: &'static str,
+    ready: &'static str,
+    groups: Vec<&'static AcquisitionGroup>,
+    waiting: impl Fn() -> Option<String> + Send + 'static,
+    config: Arc<Config>,
+    init: fn(Arc<Config>) -> SamplerResult,
+) -> SamplerResult {
+    let Some(reason) = waiting() else {
+        return init(config);
+    };
+
+    info!("{name}: {reason}");
+
+    defer(
+        interval,
+        Pending {
+            name,
+            ready,
+            groups,
+            config,
+            init,
+        },
+        reason,
+        waiting,
+    )
+}
+
+fn sampler_groups(name: &str) -> Vec<&'static AcquisitionGroup> {
+    ACQUISITION_GROUPS
+        .iter()
+        .copied()
+        .filter(|g| g.sampler == name)
+        .collect()
+}
+
 /// A sampler's identity and init, carried to the watcher thread.
 struct Pending {
     name: &'static str,
-    modules: &'static [&'static str],
+    /// What the sampler waited for, for the log line when it starts.
+    ready: &'static str,
     groups: Vec<&'static AcquisitionGroup>,
     config: Arc<Config>,
     init: fn(Arc<Config>) -> SamplerResult,
@@ -192,20 +257,38 @@ fn until_loaded_in(
         waiting.join(", ")
     );
 
-    crate::agent::sampler_status::set_unsupported(name, waiting_reason(&waiting));
-
-    for group in &groups {
-        group.set_member_bound(0);
-    }
-
-    let inner: Arc<OnceLock<Box<dyn Sampler>>> = Arc::new(OnceLock::new());
     let pending = Pending {
         name,
-        modules,
+        ready: "its kernel module loaded",
         groups,
         config,
         init,
     };
+
+    // The list can shrink (ext4 loaded, jbd2 not yet).
+    defer(interval, pending, waiting_reason(&waiting), move || {
+        let waiting = tree.still_waiting_for(modules);
+        (!waiting.is_empty()).then(|| waiting_reason(&waiting))
+    })
+}
+
+/// Report `p` unsupported for `reason`, bound its groups to zero, and start
+/// the thread that runs its init once `waiting` returns `None`.
+fn defer(
+    interval: Duration,
+    p: Pending,
+    reason: String,
+    waiting: impl Fn() -> Option<String> + Send + 'static,
+) -> SamplerResult {
+    let name = p.name;
+
+    crate::agent::sampler_status::set_unsupported(name, reason);
+
+    for group in &p.groups {
+        group.set_member_bound(0);
+    }
+
+    let inner: Arc<OnceLock<Box<dyn Sampler>>> = Arc::new(OnceLock::new());
     let slot = inner.clone();
 
     // A thread rather than a check on refresh: refreshes happen only when
@@ -213,10 +296,8 @@ fn until_loaded_in(
     // would otherwise never notice the module load.
     std::thread::Builder::new()
         .name(format!("{name}-wait"))
-        .spawn(move || watch(tree, interval, pending, &slot))
-        .map_err(|e| {
-            anyhow::anyhow!("could not start the thread that waits for the module: {e}")
-        })?;
+        .spawn(move || watch(interval, waiting, p, &slot))
+        .map_err(|e| anyhow::anyhow!("could not start the thread that waits for {name}: {e}"))?;
 
     Ok(Some(Box::new(Deferred { name, inner })))
 }
@@ -228,22 +309,25 @@ fn waiting_reason(waiting: &[&str]) -> String {
     )
 }
 
-/// Wait for the modules, then run init once and record the outcome as the
-/// agent's init loop does.
-fn watch(tree: ModuleTree, interval: Duration, p: Pending, slot: &OnceLock<Box<dyn Sampler>>) {
+/// Wait until `waiting` returns `None`, then run init once and record the
+/// outcome as the agent's init loop does.
+fn watch(
+    interval: Duration,
+    waiting: impl Fn() -> Option<String>,
+    p: Pending,
+    slot: &OnceLock<Box<dyn Sampler>>,
+) {
     let name = p.name;
 
     loop {
         std::thread::sleep(interval);
-        let waiting = tree.still_waiting_for(p.modules);
-        if waiting.is_empty() {
-            break;
+        match waiting() {
+            None => break,
+            Some(reason) => crate::agent::sampler_status::set_unsupported(name, reason),
         }
-        // The list can shrink (ext4 loaded, jbd2 not yet).
-        crate::agent::sampler_status::set_unsupported(name, waiting_reason(&waiting));
     }
 
-    info!("{name}: kernel modules loaded; initialising");
+    info!("{name}: {}; initialising", p.ready);
 
     match (p.init)(p.config) {
         Ok(Some(sampler)) => {
@@ -256,7 +340,7 @@ fn watch(tree: ModuleTree, interval: Duration, p: Pending, slot: &OnceLock<Box<d
             // active also sees refreshes forwarded.
             let _ = slot.set(sampler);
             crate::agent::sampler_status::set_active_if_unsupported(name);
-            info!("{name}: started after its kernel module loaded");
+            info!("{name}: started after {}", p.ready);
         }
         // Groups stay bounded to zero: nothing will fill them.
         Ok(None) => crate::agent::sampler_status::set_disabled(name),
@@ -267,7 +351,7 @@ fn watch(tree: ModuleTree, interval: Duration, p: Pending, slot: &OnceLock<Box<d
     }
 }
 
-/// A sampler waiting for its kernel modules. Refreshes do nothing until the
+/// A sampler waiting for its kernel modules or another condition. Refreshes do nothing until the
 /// watcher thread has initialised the real sampler, then forward to it.
 pub(crate) struct Deferred {
     name: &'static str,
@@ -705,5 +789,67 @@ mod tests {
         Err(anyhow::anyhow!(
             "must not run: ext4 never loads in this test"
         ))
+    }
+
+    static READY_INITS: AtomicUsize = AtomicUsize::new(0);
+    static READY_REFRESHES: AtomicUsize = AtomicUsize::new(0);
+    static READY_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn ready_init(_: Arc<Config>) -> SamplerResult {
+        READY_INITS.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(Box::new(Fake(&READY_REFRESHES))))
+    }
+
+    /// `until_ready` reports the condition's reason while it waits, and
+    /// initialises once when the condition holds.
+    #[tokio::test]
+    async fn until_ready_waits_for_its_condition() {
+        const NAME: &str = "deferred_test_ready";
+        let sampler = until_ready_in(
+            TICK,
+            NAME,
+            "the condition held",
+            vec![],
+            || (!READY_FLAG.load(Ordering::SeqCst)).then(|| "no device yet".to_string()),
+            test_config(),
+            ready_init,
+        )
+        .unwrap()
+        .unwrap();
+
+        match state(NAME) {
+            Some(SamplerState::Unsupported { reason }) => assert_eq!(reason, "no device yet"),
+            other => panic!("expected unsupported while waiting, got {other:?}"),
+        }
+        tokio::time::sleep(5 * TICK).await;
+        assert_eq!(READY_INITS.load(Ordering::SeqCst), 0);
+
+        READY_FLAG.store(true, Ordering::SeqCst);
+        assert!(eventually(|| READY_INITS.load(Ordering::SeqCst) == 1).await);
+        assert!(eventually(|| matches!(state(NAME), Some(SamplerState::Active))).await);
+        sampler.refresh().await;
+        assert_eq!(READY_REFRESHES.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(5 * TICK).await;
+        assert_eq!(READY_INITS.load(Ordering::SeqCst), 1, "init runs once");
+    }
+
+    fn ready_now_init(_: Arc<Config>) -> SamplerResult {
+        Ok(None)
+    }
+
+    /// A condition that already holds runs init at once, with no thread.
+    #[test]
+    fn until_ready_runs_init_at_once_when_ready() {
+        let r = until_ready_in(
+            TICK,
+            "deferred_test_ready_now",
+            "unused",
+            vec![],
+            || None,
+            test_config(),
+            ready_now_init,
+        )
+        .unwrap();
+        assert!(r.is_none());
     }
 }

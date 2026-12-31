@@ -119,6 +119,7 @@ ttl = "10ms"
 #   cpu_perf, cpu_branch, cpu_dtlb   (core PMU — the contended pool)
 #   cpu_l3                           (uncore PMU — its own counters)
 #   cpu_frequency                    (free-running MSRs — not allocated)
+#   cpu_power                        (RAPL energy PMU — not allocated)
 #
 # Only the core-PMU samplers are budgeted. The others draw on separate hardware
 # and are never refused, so reordering them has no effect today.
@@ -127,8 +128,11 @@ ttl = "10ms"
 # CPU metric is read against. The rest is a judgment call — override it when
 # your investigation disagrees, e.g. someone chasing cache behaviour wanting
 # cpu_l3 to outrank cpu_perf. Samplers omitted from the list keep their default
-# rank behind the ones named, so a partial list cannot silently drop one.
-# pmu_priority = ["cpu_perf", "cpu_branch", "cpu_dtlb", "cpu_l3", "cpu_frequency"]
+# rank behind the ones named, so a partial list cannot silently drop one. A
+# name that is not one of these is ignored, with a warning at startup.
+# Only enabled samplers take part: a disabled one claims no counters, whatever
+# its rank. `/samplers` reports it as `disabled`.
+# pmu_priority = ["cpu_perf", "cpu_branch", "cpu_dtlb", "cpu_l3", "cpu_frequency", "cpu_power"]
 
 # Enable host-wide BPF run-time statistics so `rezolus_bpf_run_time` and
 # `rezolus_bpf_run_count` populate (mean ns/call per sampler — the principle-16
@@ -203,6 +207,13 @@ enabled = true
 [samplers.blockio]
 # requests = false   # drop the operation, byte, size, error and requeue counts
 # latency = false    # drop the latency histograms
+
+# Whether the system clock is synchronized, and the kernel's maximum and
+# estimated error for it, from one read-only adjtimex call per `interval`
+# (default 10s). Needs no privilege; reports unsupported where a sandbox refuses
+# the call. Linux only. See docs/metrics.md#clock_sync.
+[samplers.clock_sync]
+# interval = "10s"
 
 # BPF sampler that collects CPU CFS bandwidth control and throttling stats,
 # and each cgroup's cpuset CPU count (`cgroup_cpuset_cpus`). The cpuset files
@@ -429,8 +440,22 @@ enabled = false
 
 # BPF sampler on the page-cache writeback tracepoints: how long writers were
 # made to sleep by the dirty-page throttle, flusher runs by reason, and pages
-# written back. Filesystem-agnostic. See docs/metrics.md#memory_writeback.
+# written back. Filesystem-agnostic. `cgroup_attribution = true` adds
+# per-cgroup throttle sleeps and time slept, by the cgroup of the throttled
+# writer. See docs/metrics.md#memory_writeback.
 [samplers.memory_writeback]
+# cgroup_attribution = true
+
+# BPF sampler on the ras:mc_event tracepoint: memory errors per EDAC memory
+# controller, corrected and uncorrected. Runs only when an error is reported.
+# A host with no EDAC driver bound (no /sys/devices/system/edac/mc/mcN, as in
+# most VMs) reports it unsupported, with no series, until a controller
+# registers. Rescans for controllers registered later at most once per
+# `interval` (default 60s; an `interval` in [defaults] applies here too).
+# Errors firmware handles without an EDAC driver are not seen. See
+# docs/metrics.md#memory_edac.
+[samplers.memory_edac]
+# interval = "60s"
 
 # AWS Elastic Fabric Adapter (EFA) port and device counters from
 # /sys/class/infiniband: traffic, RDMA reads and writes, retransmits and
@@ -510,7 +535,12 @@ enabled = false
 # /proc/net/snmp (Tcp): delayed ACKs, RTOs and loss recovery, zero-window
 # advertisements and drops, receive-memory pruning and drops, listen-queue
 # overflows, aborts, resets and established connections. One read of each file
-# per refresh. See docs/metrics.md#tcp_mib. On macOS, a subset from the
+# per refresh. On Linux these cover only the agent's own network namespace:
+# connections in other network namespaces, such as those of containers that
+# have their own, are not counted. The BPF TCP samplers (tcp_connect_latency,
+# tcp_packet_latency, tcp_receive, tcp_retransmit, tcp_traffic) cover every
+# network namespace. See docs/metrics.md#tcp_mib and
+# docs/metrics.md#network-namespace-scope. On macOS, a subset from the
 # net.inet.tcp.stats sysctl, as root; see docs/metrics.md#tcp-on-macos.
 [samplers.tcp_mib]
 
