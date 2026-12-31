@@ -633,9 +633,12 @@ On x86_64 the reasons come from the `tlb_flush` tracepoint. `unknown` there
 counts `TLB_REMOTE_WRONG_CPU` (Linux 6.14 and later): a remote flush request
 that reached a CPU no longer running the target address space, which takes
 the CPU out of that address space's CPU mask and flushes nothing. It has no
-per-cgroup count. ARM64 has no such tracepoint: every flush is counted as
-`unknown` (from a kprobe on `tlb_finish_mmu`), and per cgroup as
-`task_switch`.
+per-cgroup count.
+
+ARM64 has no such tracepoint. There the sampler counts calls to
+`tlb_finish_mmu`, which ends a batch of unmappings (`munmap`, process exit,
+`madvise`), all as `unknown`, and per cgroup as `task_switch`. Flushes made
+outside a batch, such as the one on a copy-on-write fault, are not counted.
 
 ### cpu_usage
 
@@ -2184,22 +2187,21 @@ the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
 no socket to receive it, TCP sequence checks and netfilter drops, are not
 counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
 qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
-`TC_INGRESS` and `TC_EGRESS`. Which qdisc drops are counted depends on the
-kernel. Up to 6.13 a packet a qdisc drops at enqueue carries `QDISC_DROP` and is
-counted; `fq_codel`'s congestion drops at dequeue carry no reason and are not.
-On 6.14 to 7.0 qdiscs report their own core reasons, which are not counted:
-`QDISC_OVERLIMIT` (a queue or flow limit), `QDISC_CONGESTED` (an AQM drop),
-`CAKE_FLOOD`, and `fq`'s `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT` and
-`FQ_HORIZON_LIMIT`. In 7.0 `fq_codel`, `codel`, `cake`, `pie`, `fq_pie`, `red`,
-`sfb`, `gred` and `dualpi2` use the first two, and `pfifo_fast` reports a full
-band as `QDISC_OVERLIMIT` from 6.17; drops by qdiscs that give no reason of
-their own (`pfifo`, `htb`, `tbf`, ...) still carry `QDISC_DROP`. From
-7.1 a qdisc's reasons are its own subsystem's: a drop at enqueue, and a drop at
-dequeue by `codel`, `fq_codel`, `cake` or `dualpi2` when that qdisc is the root
-or sits under `mq` or `mqprio`, is freed as `QDISC_DROP` and counted; a dequeue
-drop by one of those four under any other parent (`htb`, `prio`, ...) keeps the
-subsystem reason and is not. `QDISC_BURST_DROP` (from 6.19, the
-`net.core.qdisc_max_burst` limit) is not counted.
+`TC_INGRESS` and `TC_EGRESS`.
+
+Which qdisc drops are counted depends on the kernel:
+
+| Linux | Counted, as `QDISC_DROP` | Not counted |
+|-------|--------------------------|-------------|
+| 5.17 | None | All: they carry no reason |
+| 5.18 to 6.13 | Drops at enqueue, such as a full queue | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
+| 6.14 to 7.0 | Drops at enqueue by qdiscs that give no reason of their own: `pfifo`, `htb`, `tbf`, `sfq` and others, and `pfifo_fast` up to 6.16 | Drops with the qdisc's own reason: queue limit and congestion drops by `fq`, `fq_codel`, `codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`, and a full `pfifo_fast` queue from 6.17 |
+| 7.1 and later | Drops at enqueue, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`) | Drops at dequeue by those four under a software parent such as `htb` or `prio` |
+
+The reasons not counted on 6.14 to 7.0 are `QDISC_OVERLIMIT`,
+`QDISC_CONGESTED`, `CAKE_FLOOD`, `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT`,
+`FQ_HORIZON_LIMIT` and, from 6.17, `DUALPI2_STEP_DROP`. `QDISC_BURST_DROP`
+(from 6.19, the `net.core.qdisc_max_burst` limit) is never counted.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a

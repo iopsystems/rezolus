@@ -118,7 +118,7 @@ pub static EXT4_ALLOCATIONS_CR2: CounterGroup = CounterGroup::new(MAX_FILESYSTEM
 
 #[metric(
     name = "ext4_allocations_by_criterion",
-    description = "Allocations satisfied at criterion 3. On kernels from 6.5 this is the slow scan of every group's bitmaps; before 6.5 it is the last resort that takes any free block. A rising share at 2 or above is free space too fragmented for the fast paths",
+    description = "Allocations satisfied at criterion 3. On kernels from 6.5 this is the slow scan of every group's bitmaps; before 6.5 it is the last resort that takes any free block, and also counts allocations that found nothing. A rising share at 2 or above is free space too fragmented for the fast paths",
     metadata = { unit = "operations", criterion = "3", acq_group = "ext4_alloc_counters" }
 )]
 pub static EXT4_ALLOCATIONS_CR3: CounterGroup = CounterGroup::new(MAX_FILESYSTEMS);
