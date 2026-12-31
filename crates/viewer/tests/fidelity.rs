@@ -906,3 +906,137 @@ fn a_zoomed_display_keeps_the_bucket_width_of_the_drawn_data() {
     let own = fidelity(&r, "z", t0() + 100.0, t0() + 160.0, 1.0, display(Some(60), t0() + 100.0, t0() + 160.0, None, None), &opts).unwrap();
     assert!(close(own.plotted_step, 1.0), "{own:?}");
 }
+
+/// A source that counts its range queries.
+struct Counting<'a>(&'a RezReader, std::sync::atomic::AtomicUsize);
+
+impl Counting<'_> {
+    fn reads(&self) -> usize {
+        self.1.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl MetricsSource for Counting<'_> {
+    fn query_range_opts(
+        &self,
+        expr: &str,
+        start_s: f64,
+        end_s: f64,
+        step_s: f64,
+        opts: &QueryOptions,
+    ) -> Result<QueryResult, metriken_query::QueryError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.query_range_opts(expr, start_s, end_s, step_s, opts)
+    }
+    fn query_range_display_opts(
+        &self,
+        expr: &str,
+        start_s: f64,
+        end_s: f64,
+        step_s: f64,
+        display: &metriken_query::DisplayOptions,
+        opts: &QueryOptions,
+    ) -> Result<metriken_query::DisplayResult, metriken_query::QueryError> {
+        self.0
+            .query_range_display_opts(expr, start_s, end_s, step_s, display, opts)
+    }
+    fn query(&self, expr: &str, time: Option<f64>) -> Result<QueryResult, metriken_query::QueryError> {
+        self.0.query(expr, time)
+    }
+    fn columns(&self, query: &str) -> Result<std::collections::HashSet<String>, metriken_query::QueryError> {
+        self.0.columns(query)
+    }
+    fn time_range(&self) -> Option<(f64, f64)> {
+        self.0.time_range()
+    }
+    fn time_range_ns(&self) -> Option<(u64, u64)> {
+        self.0.time_range_ns()
+    }
+    fn interval(&self) -> f64 {
+        self.0.interval()
+    }
+    fn source(&self) -> String {
+        self.0.source()
+    }
+    fn version(&self) -> String {
+        self.0.version()
+    }
+    fn filename(&self) -> Option<String> {
+        self.0.filename()
+    }
+    fn metadata_get(&self, key: &str) -> Option<String> {
+        self.0.metadata_get(key)
+    }
+    fn file_metadata(&self) -> std::collections::HashMap<String, String> {
+        self.0.file_metadata()
+    }
+    fn counter_names(&self) -> Vec<String> {
+        self.0.counter_names()
+    }
+    fn gauge_names(&self) -> Vec<String> {
+        self.0.gauge_names()
+    }
+    fn histogram_names(&self) -> Vec<String> {
+        self.0.histogram_names()
+    }
+    fn gauge_histogram_names(&self) -> Vec<String> {
+        self.0.gauge_histogram_names()
+    }
+    fn counter_labels(&self, name: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+        self.0.counter_labels(name)
+    }
+    fn gauge_labels(&self, name: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+        self.0.gauge_labels(name)
+    }
+    fn histogram_labels(&self, name: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+        self.0.histogram_labels(name)
+    }
+}
+
+#[test]
+fn a_counter_with_many_holes_is_read_once_more_not_once_per_hole() {
+    // A 1 s counter with a 10 s hole every 30 s over 20 minutes: 40 holes.
+    let dir = tempfile::tempdir().unwrap();
+    let offsets: Vec<u64> = (0..=1200u64)
+        .filter(|s| !(s % 30 >= 10 && s % 30 < 20))
+        .map(|s| s * SEC)
+        .collect();
+    let r = at(dir.path(), "holes", &offsets);
+    let c = Counting(&r, Default::default());
+    let f = fidelity(
+        &c,
+        "irate(holes_total[1m])",
+        t0(),
+        t0() + 1200.0,
+        1.0,
+        None,
+        &QueryOptions::default(),
+    )
+    .unwrap();
+    // The raw irate, then one rate over the margin: not one per hole.
+    assert_eq!(c.reads(), 2, "{f:?}");
+    // Each hole still ends at its first sample after it.
+    let gaps = &f.metrics[0].gaps;
+    assert_eq!(gaps.len(), 40, "{gaps:?}");
+    assert!(gaps.iter().all(|g| close(g.interval, 11.0)), "{gaps:?}");
+
+    // A few holes are each read alone.
+    let offsets: Vec<u64> = (0..=1200u64)
+        .filter(|s| !(s % 300 >= 10 && s % 300 < 20))
+        .map(|s| s * SEC)
+        .collect();
+    let r = at(dir.path(), "few_holes", &offsets);
+    let c = Counting(&r, Default::default());
+    let f = fidelity(
+        &c,
+        "irate(few_holes_total[1m])",
+        t0(),
+        t0() + 1200.0,
+        1.0,
+        None,
+        &QueryOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(f.metrics[0].gaps.len(), 4, "{f:?}");
+    assert_eq!(c.reads(), 1 + 4);
+}

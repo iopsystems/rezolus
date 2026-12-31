@@ -1334,10 +1334,12 @@ const createDataApi = ({
         return data;
     };
 
-    const fetchHeatmapForPlot = async (plot) => {
+    // The heatmap query of a histogram chart over the current range: `{
+    // query, start, end, step, stride }`, `stride` the heatmap's column
+    // width, `step` the range query's. null for a chart that has no heatmap.
+    const heatmapQuery = (plot, meta) => {
         const query = plot.promql_query;
         if (!query) return null;
-        const scope = plot.scope ?? null;
 
         // For typed histogram specs, promql_query is already the base metric selector
         let metricSelector;
@@ -1357,8 +1359,7 @@ const createDataApi = ({
         // RangeQuery evaluates over that same range, so a drill-down refetches a
         // finer stride for the narrower window and sharpens it. A manual step
         // override still wins.
-        const meta = cachedMetadata || await fetchMetadata();
-        const { start, end } = defaultRangeFor(meta);
+        const { start, end, step } = defaultRangeFor(meta);
         const span = Math.max(0, end - start);
         const native = nativeInterval(meta);
         const stride = (_stepOverride && _stepOverride > native)
@@ -1367,7 +1368,21 @@ const createDataApi = ({
         // Omit the argument at native resolution: the engine then emits one
         // column per tick, which is finer than any stride we could name.
         const strideSuffix = stride > native ? `, ${stride}` : '';
-        const q = `histogram_heatmap(${metricSelector}${strideSuffix})`;
+        return {
+            query: `histogram_heatmap(${metricSelector}${strideSuffix})`,
+            start,
+            end,
+            step,
+            stride: stride > native ? stride : null,
+        };
+    };
+
+    const fetchHeatmapForPlot = async (plot) => {
+        const scope = plot.scope ?? null;
+        const meta = cachedMetadata || await fetchMetadata();
+        const hq = heatmapQuery(plot, meta);
+        if (!hq) return null;
+        const { query: q, start, end } = hq;
 
         // Prefer the binary body (zero-copy typed arrays, no JSON parse of the
         // triples). queryRangeDisplay returns { buffer } for the octet-stream
@@ -1564,6 +1579,24 @@ const createDataApi = ({
         return base;
     };
 
+    // The parameters of a histogram chart's heatmap (fetchHeatmapForPlot):
+    // its query, and as the step the heatmap's stride when it has one, the
+    // width of a column; else the range query's step, at which the engine
+    // gives a column per histogram row. null for a chart with no heatmap.
+    const heatmapQueryParams = (plot, meta) => {
+        const hq = heatmapQuery(plot, meta);
+        if (!hq) return null;
+        return {
+            query: hq.query,
+            start: hq.start,
+            end: hq.end,
+            step: hq.stride ?? hq.step,
+            points: null,
+            rateMode: 'grid',
+            scope: plot.scope ?? null,
+        };
+    };
+
     // The query a single-chart view ran itself (its Execute button, the
     // samples toggle, a scope): a plain range query over the current range.
     const rangeQueryParams = (query, meta, rateMode = 'grid', scope = null) => {
@@ -1572,17 +1605,26 @@ const createDataApi = ({
     };
 
     // The sampling fidelity (dashboard::fidelity) of a query run with
-    // `params` (chartQueryParams, rangeQueryParams), as the backend's
+    // `params` (chartQueryParams, heatmapQueryParams, rangeQueryParams,
+    // narrowed by fidelity_panel.js zoomedParams), as the backend's
     // `{ status, data }` or `{ status: 'error', error }`.
     const fetchFidelity = (params, signal = undefined) => getFidelity(
         params.query, params.start, params.end, params.step,
-        { points: params.points, rateMode: params.rateMode, scope: params.scope, signal },
+        {
+            points: params.points,
+            rateMode: params.rateMode,
+            scope: params.scope,
+            drawnStart: params.drawnStart ?? null,
+            drawnEnd: params.drawnEnd ?? null,
+            signal,
+        },
     );
 
     return {
         executePromQLRangeQuery,
         currentMetadata,
         chartQueryParams,
+        heatmapQueryParams,
         rangeQueryParams,
         fetchFidelity,
         applyResultToPlot,
@@ -1603,6 +1645,7 @@ const {
     executePromQLRangeQuery,
     currentMetadata,
     chartQueryParams,
+    heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
     fetchHeatmapForPlot,
@@ -1629,6 +1672,7 @@ export {
     executePromQLRangeQuery,
     currentMetadata,
     chartQueryParams,
+    heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
     applyResultToPlot,

@@ -3,9 +3,12 @@
 // Viewer::fidelity in the WASM viewer).
 //
 // Closed by default, and closed it sends nothing. Open, it asks once with
-// the parameters of the range query that drew the chart (data.js
-// `chartQueryParams` / `rangeQueryParams`), and once more whenever they
-// change: a zoom, a step, a rerun of the query.
+// the parameters of the query that drew the chart (data.js
+// `chartQueryParams`, `heatmapQueryParams`, `rangeQueryParams`) over the
+// part of it in view (`zoomedParams`), and once more whenever those change:
+// a zoom of the chart (debounced by the view), a rerun of its query, the
+// heatmap toggled. A request that failed is sent again when the panel is
+// closed and opened.
 
 // A duration in seconds, as the viewer writes one (`250ms`, `1.8s`, `1m30s`,
 // `2h5m`): milliseconds below a second, a tenth of a second below ten.
@@ -37,23 +40,66 @@ export const formatInstant = (t) => {
     return ms === 0 ? base : `${base}.${pad(ms, 3)}`;
 };
 
+// How long a chart's zoom must stay still before the panel asks about the
+// new window, as app.js waits before a display-mode drill-down.
+export const ZOOM_SETTLE_MS = 300;
+
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// A counter's read has no point at its first row and a histogram's none at
+// its first two, so their counts are not of samples (dashboard::fidelity
+// `Cadence::samples`).
+const countsRows = (kind) => kind !== 'counter' && kind !== 'histogram';
+
+// The parameters of a chart's query (`params`) over the part of it a zoom
+// shows: `zoom` as ChartsState holds it (`startValue`/`endValue` in ms, or
+// `start`/`end` percentages of the drawn range). The range the data was
+// fetched over is kept as `drawnStart`/`drawnEnd`, since the chart is not
+// fetched again on a zoom and its points keep their bucket width. `params`
+// itself when there is no zoom, or it shows the whole range.
+export const zoomedParams = (params, zoom) => {
+    if (!params || !zoom) return params;
+    let start;
+    let end;
+    if (Number.isFinite(zoom.startValue) && Number.isFinite(zoom.endValue)) {
+        start = zoom.startValue / 1000;
+        end = zoom.endValue / 1000;
+    } else if (Number.isFinite(zoom.start) && Number.isFinite(zoom.end)) {
+        const span = params.end - params.start;
+        start = params.start + (zoom.start / 100) * span;
+        end = params.start + (zoom.end / 100) * span;
+    } else {
+        return params;
+    }
+    start = Math.max(start, params.start);
+    end = Math.min(end, params.end);
+    if (!(end > start) || (start <= params.start && end >= params.end)) return params;
+    return { ...params, start, end, drawnStart: params.start, drawnEnd: params.end };
+};
 
 // One degraded reason (`Fidelity.degraded[i]`) in plain words.
 export const reasonText = (d) => {
     switch (d.reason) {
-    case 'coarse':
+    case 'coarse': {
+        const n = Math.round(d.median_interval / d.plotted_step);
         return `Read every ${formatSpan(d.median_interval)}, drawn every `
-            + `${formatSpan(d.plotted_step)}: most points of ${d.selector} fall between two samples.`;
+            + `${formatSpan(d.plotted_step)}: about one point in ${n} is at a sample of `
+            + `${d.selector}, and the others fall between two.`;
+    }
     case 'few_samples':
+        if (!countsRows(d.kind)) return `Too few samples of ${d.selector} in view to draw a line.`;
         return d.samples === 0
-            ? `No sample of ${d.selector} in view: what is drawn comes from samples outside it.`
+            ? `No sample of ${d.selector} in view: anything drawn comes from samples outside it.`
             : `Only one sample of ${d.selector} in view.`;
     case 'gaps':
         return `${d.selector} misses samples in ${plural(d.count, 'place', 'places')} the chart can show.`;
+    case 'missing_before':
+        return `No sample of ${d.selector} before ${formatInstant(d.first)}.`;
+    case 'missing_after':
+        return `No sample of ${d.selector} after ${formatInstant(d.last)}.`;
     case 'jitter':
-        return `${d.selector} is read at irregular times: intervals vary by up to `
-            + `${formatSpan(d.jitter)} around ${formatSpan(d.median_interval)}.`;
+        return `${d.selector} is read at irregular times: 95% of its intervals, gaps aside, `
+            + `are within ${formatSpan(d.jitter)} of ${formatSpan(d.median_interval)}.`;
     default:
         return `${d.selector || 'The query'}: ${d.reason}.`;
     }
@@ -64,12 +110,23 @@ export const unknownText = (m) => {
     if (m.kind === 'gauge_histogram') {
         return `${m.selector} is a gauge histogram, whose sample times cannot be read.`;
     }
-    if (m.kind === 'unknown') {
+    if (m.kind === 'pattern') {
+        return `${m.selector} is a pattern on the metric name, which cannot be resolved `
+            + 'to the metrics it matches.';
+    }
+    if (m.kind === 'absent') {
         return `The recording holds no metric named ${m.selector}.`;
     }
     if (!m.measured) return `The sample times of ${m.selector} could not be read.`;
+    if (!countsRows(m.kind)) {
+        return `Too few samples of ${m.selector} in or near the view to measure an interval.`;
+    }
     return `No sample of ${m.selector} in or near the view to measure an interval from.`;
 };
+
+// A name the recording does not hold, beside a selector that was measured.
+export const absentText = (s) =>
+    `The recording holds no metric named ${s}, so it draws nothing; the other selectors are judged.`;
 
 const STATISTIC = {
     point: () => 'the query\'s value at one evaluation',
@@ -81,23 +138,28 @@ const STATISTIC = {
 const MAX_GAPS = 5;
 
 // What the panel says for a `Fidelity` (`data`): `{ verdict, headline,
-// reasons, summary, rows }`. `reasons` are the lines under the headline;
-// `summary` is `[label, value]` pairs; `rows` one per selector.
+// reasons, summary, rows }`. `reasons` are the lines under the headline:
+// each degraded reason, then why each unknown selector could not be judged,
+// then each absent name; `summary` is `[label, value]` pairs; `rows` one per
+// selector.
 export const fidelityText = (f) => {
     const bySelector = new Map(f.metrics.map((m) => [m.selector, m]));
+    const unknown = (f.unknown || [])
+        .map((s) => unknownText(bySelector.get(s) || { selector: s, measured: false }));
+    const absent = (f.absent || []).map(absentText);
     let headline;
     let reasons;
     if (f.verdict === 'degraded') {
         headline = 'This chart does not show its samples faithfully.';
-        reasons = f.degraded.map(reasonText);
+        reasons = [...f.degraded.map(reasonText), ...unknown, ...absent];
     } else if (f.verdict === 'unknown') {
         headline = 'How faithful this chart is cannot be told.';
         reasons = f.metrics.length === 0
             ? ['The query reads no recorded metric.']
-            : f.unknown.map((s) => unknownText(bySelector.get(s) || { selector: s, measured: false }));
+            : [...unknown, ...absent];
     } else {
         headline = 'This chart shows its samples faithfully.';
-        reasons = [];
+        reasons = absent;
     }
     const summary = [
         ['A point is', (STATISTIC[f.statistic] || STATISTIC.point)(f)],
@@ -110,9 +172,12 @@ export const fidelityText = (f) => {
         summary.push(['Evaluated at', `the samples of ${f.evaluated_at}: the query reads two cadences`]);
     }
     const rows = f.metrics.map((m) => {
+        const range = (g) => `${formatInstant(g.start)}–${formatInstant(g.end)}`;
         const gaps = m.gaps.slice(0, MAX_GAPS)
-            .map((g) => `${formatInstant(g.start)}–${formatInstant(g.end)} (${formatSpan(g.interval)})`);
+            .map((g) => `${range(g)} (${formatSpan(g.interval)})`);
         if (m.gaps.length > MAX_GAPS) gaps.push(`and ${m.gaps.length - MAX_GAPS} more`);
+        if (m.missing_before) gaps.unshift(`${range(m.missing_before)} (none before)`);
+        if (m.missing_after) gaps.push(`${range(m.missing_after)} (none after)`);
         const span = (v) => (v == null ? '–' : formatSpan(v));
         return {
             selector: m.selector,
@@ -142,7 +207,15 @@ export class FidelityRequests {
     }
 
     update(open, params, onDone = () => {}) {
-        if (!open || !params) return;
+        if (!open) {
+            // Closed after an error: opening again asks again.
+            if (this.status === 'error') {
+                this.key = null;
+                this.status = 'idle';
+            }
+            return;
+        }
+        if (!params) return;
         const key = JSON.stringify(params);
         if (key === this.key) return;
         this.key = key;
@@ -177,8 +250,9 @@ export class FidelityRequests {
 }
 
 // attrs: { open, onToggle(open), requests: FidelityRequests, params: the
-// chart's query parameters or null, recording: a line naming the recording
-// described, or null }.
+// chart's query parameters, null when it has none, undefined while they are
+// not known yet, recording: a line naming the recording described, or
+// null }.
 export const FidelityPanel = {
     view(vnode) {
         const { open, onToggle, requests, params, recording } = vnode.attrs;
@@ -189,7 +263,9 @@ export const FidelityPanel = {
         }, `${open ? '▾' : '▸'} Fidelity`);
         if (!open) return m('section.fidelity-panel.closed', header);
         let body;
-        if (!params) {
+        if (params === undefined) {
+            body = m('p.fidelity-note', 'Measuring…');
+        } else if (!params) {
             body = m('p.fidelity-note', 'This chart has no query to measure.');
         } else if (requests.status === 'error') {
             body = m('p.fidelity-error', `Fidelity could not be measured: ${requests.error}`);
@@ -202,8 +278,8 @@ export const FidelityPanel = {
                 t.reasons.length > 0 && m('ul.fidelity-reasons', t.reasons.map((r) => m('li', r))),
                 m('dl.fidelity-summary', t.summary.flatMap(([k, v]) => [m('dt', k), m('dd', v)])),
                 t.rows.length > 0 && m('table.fidelity-table', [
-                    m('thead', m('tr', ['Selector', 'Kind', 'Samples in view', 'Median interval',
-                        'Shortest', 'Longest', 'Jitter', 'Gaps'].map((h) => m('th', h)))),
+                    m('thead', m('tr', ['Selector', 'Kind', 'Points read in view', 'Median interval',
+                        'Shortest', 'Longest', 'Jitter (p95)', 'Gaps'].map((h) => m('th', h)))),
                     m('tbody', t.rows.map((r) => m('tr', [
                         m('td.selector', r.selector), m('td', r.kind), m('td.num', r.samples),
                         m('td.num', r.median), m('td.num', r.shortest), m('td.num', r.longest),

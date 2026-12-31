@@ -2,9 +2,11 @@ import { ChartsState } from '../charts/chart.js';
 import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
-    currentMetadata, chartQueryParams, rangeQueryParams, fetchFidelity,
+    currentMetadata, chartQueryParams, heatmapQueryParams, rangeQueryParams, fetchFidelity,
 } from '../data.js';
-import { FidelityPanel, FidelityRequests } from './fidelity_panel.js';
+import {
+    FidelityPanel, FidelityRequests, zoomedParams, ZOOM_SETTLE_MS,
+} from './fidelity_panel.js';
 import { runCgroupVariants } from './cgroup_selection.js';
 import { isHistogramPlot, buildHistogramHeatmapSpec } from '../charts/metric_types.js';
 import { collectGroupPlots } from './group_utils.js';
@@ -339,10 +341,34 @@ export const QueryExplorer = {
 // `comparing` is true while an experiment is attached.
 // The Fidelity panel below the chart (fidelity_panel.js) is closed unless
 // the link carries `fidelity=1`; open, it describes the query that drew the
-// chart, with that query's parameters.
+// chart (the section's, the view's own, or the heatmap's), over the part of
+// it the chart's zoom shows once the zoom has settled.
 export const SingleChartView = {
     oninit(vnode) {
         vnode.state.singleChartsState = new ChartsState();
+        // The chart's zoom, as ChartsState last reported it once it settled
+        // (null: the whole chart), for the Fidelity panel.
+        vnode.state.zoom = null;
+        vnode.state.zoomTimer = null;
+        const watchZoom = () => vnode.state.singleChartsState.subscribeZoom((zoom) => {
+            clearTimeout(vnode.state.zoomTimer);
+            vnode.state.zoomTimer = setTimeout(() => {
+                vnode.state.zoomTimer = null;
+                if (vnode.state.removed) return;
+                vnode.state.zoom = zoom;
+                m.redraw();
+            }, ZOOM_SETTLE_MS);
+        });
+        watchZoom();
+        // ChartsState.clear() drops the zoom and its subscribers: the chart
+        // is drawn again from the start.
+        vnode.state.clearCharts = () => {
+            vnode.state.singleChartsState.clear();
+            clearTimeout(vnode.state.zoomTimer);
+            vnode.state.zoomTimer = null;
+            vnode.state.zoom = null;
+            watchZoom();
+        };
         vnode.state.query = '';
         vnode.state.title = '';
         vnode.state.description = '';
@@ -352,6 +378,8 @@ export const SingleChartView = {
         vnode.state.unitOverride = '';
         vnode.state.heatmapMode = false;
         vnode.state.heatmapData = null;
+        // The parameters the heatmap was fetched with, for the panel.
+        vnode.state.heatmapParams = null;
         vnode.state.heatmapLoading = false;
         vnode.state.samples = readViewState().time === 'raw';
         vnode.state.samplesLoaded = false;
@@ -379,6 +407,7 @@ export const SingleChartView = {
     onremove(vnode) {
         vnode.state.removed = true;
         vnode.state.fidelity.abort();
+        clearTimeout(vnode.state.zoomTimer);
         vnode.state.singleChartsState.clear();
     },
 
@@ -450,17 +479,29 @@ export const SingleChartView = {
             return buildEffectiveQueries({ ...plot, promql_query: query }, opts);
         };
 
-        // The parameters of the range query that drew the chart: the
-        // section's fetch until the view runs its own. undefined until the
-        // metadata is in, null when there is no query to measure.
+        // The parameters of the query that drew the chart: the heatmap's
+        // while it is shown, else the section's fetch (as
+        // processDashboardData built it: a histogram chart's quantile
+        // query) until the view runs its own; over the part the zoom shows.
+        // undefined until the metadata is in, null when there is no query
+        // to measure.
         const fidelityParams = () => {
             if (!st.meta) return undefined;
+            if (st.heatmapMode && st.heatmapParams) return zoomedParams(st.heatmapParams, st.zoom);
             if (!st.ranQuery) return null;
-            const queries = effectiveQueries(st.ranQuery);
-            if (!queries) return null;
-            return st.drawnBy === 'section'
-                ? chartQueryParams(plot, queries, st.meta)
-                : rangeQueryParams(queries[0].query, st.meta, st.drawnBy, st.ranScope ?? null);
+            let params;
+            if (st.drawnBy === 'section') {
+                const queries = buildEffectiveQueries({ ...plot, promql_query: st.ranQuery }, {
+                    sectionRoute: vnode.attrs.sectionRoute || null,
+                    activeCgroupPattern: vnode.attrs.activeCgroupPattern || null,
+                    serviceName: data.metadata?.service_name || null,
+                });
+                params = queries && chartQueryParams(plot, queries, st.meta);
+            } else {
+                const queries = effectiveQueries(st.ranQuery);
+                params = queries && rangeQueryParams(queries[0].query, st.meta, st.drawnBy, st.ranScope ?? null);
+            }
+            return params ? zoomedParams(params, st.zoom) : null;
         };
 
         // Resolves to whether the query ran and its result was drawn.
@@ -480,7 +521,7 @@ export const SingleChartView = {
                     if (st.removed) return false;
                     if (response.status === 'success' && response.data && response.data.result) {
                         applyResultToPlot(plot, response);
-                        st.singleChartsState.clear();
+                        st.clearCharts();
                         ok = true;
                         st.ranQuery = st.query;
                         st.ranScope = st.scope;
@@ -574,6 +615,7 @@ export const SingleChartView = {
                 st.scopeText = scopeText(previous);
             } else {
                 st.heatmapData = null;
+                st.heatmapParams = null;
             }
             if (heatmap) await toggleHeatmap();
         };
@@ -583,20 +625,24 @@ export const SingleChartView = {
             if (st.heatmapMode) {
                 st.heatmapMode = false;
                 st.singleChartsState.resetAll();
-                st.singleChartsState.clear();
+                st.clearCharts();
                 m.redraw();
                 return;
             }
             if (!st.heatmapData) {
                 st.heatmapLoading = true;
                 m.redraw();
-                st.heatmapData = await fetchHeatmapForPlot({ ...plot, scope: st.ranScope });
+                const heatmapPlot = { ...plot, scope: st.ranScope };
+                st.heatmapData = await fetchHeatmapForPlot(heatmapPlot);
+                st.heatmapParams = st.heatmapData
+                    ? heatmapQueryParams(heatmapPlot, await currentMetadata())
+                    : null;
                 st.heatmapLoading = false;
             }
             if (st.heatmapData) {
                 st.heatmapMode = true;
                 st.singleChartsState.resetAll();
-                st.singleChartsState.clear();
+                st.clearCharts();
             }
             m.redraw();
         };
@@ -663,7 +709,7 @@ export const SingleChartView = {
                         }, st.loading ? 'Running...' : 'Execute (Ctrl+Enter)'),
                         unitSelector(st.unitOverride, (v) => {
                             st.unitOverride = v;
-                            st.singleChartsState.clear();
+                            st.clearCharts();
                         }),
                     ]),
                 ]),
