@@ -66,8 +66,9 @@
 //!
 //! - a histogram function outside a subquery places them itself, in either
 //!   rate mode (metriken-query's crate docs): an unstrided one
-//!   (`histogram_quantile(0.5, h)`, `histogram_heatmap(h)`, also under
-//!   scalar arithmetic or a function of one value) one per row of the
+//!   (`histogram_quantile(0.5, h)`, `histogram_heatmap(h)`, the grouped
+//!   `histogram_mean by (x) (h)`, also under scalar arithmetic or a
+//!   function of one value) one per row of the
 //!   histogram, a strided one (`histogram_heatmap(h, 4)`) one per stride
 //!   window. This is read from the query's structure
 //!   ([`Fidelity::per_row`], [`Fidelity::stride`]); inside a subquery the
@@ -75,7 +76,10 @@
 //! - in raw mode the engine puts a point at every sample of every series
 //!   the query reads, so the points are as close as the fastest selector's
 //!   samples (its median interval: not the spacing of the union, which two
-//!   samplers stamped apart would make tiny);
+//!   samplers stamped apart would make tiny); a subquery is evaluated on
+//!   the step grid, so a query holding one has a point at every step too,
+//!   and the points are as close as the step or the fastest selector
+//!   outside its subqueries, whichever is closer;
 //! - a query over two cadences may be evaluated at the slower sampler's
 //!   rows ([`Fidelity::evaluated_at`]).
 //!
@@ -143,9 +147,14 @@ pub struct Fidelity {
     pub step: f64,
     /// The spacing of the points the chart draws: the display bucket width
     /// for a display query whose budget is coarser than the evaluation
-    /// spacing, else the evaluation spacing (the step, or the median spacing
-    /// of the engine's points when [`evaluated_at`](Self::evaluated_at) is
-    /// set).
+    /// spacing, else the evaluation spacing. That is the median interval of
+    /// the histogram's rows when [`per_row`](Self::per_row) is set (at most:
+    /// a row without observations draws no point), the stride when
+    /// [`stride`](Self::stride) is, in raw mode the shortest median
+    /// interval of the selectors (with a subquery, of those outside it,
+    /// and at most the step), the median spacing of the engine's points
+    /// when [`evaluated_at`](Self::evaluated_at) is set, and the step
+    /// otherwise.
     pub plotted_step: f64,
     /// What one drawn point is.
     pub statistic: Statistic,
@@ -449,8 +458,22 @@ pub fn fidelity(
         // series the query reads, whatever the step: the points are at
         // least as close as the fastest selector's samples. (Not the
         // spacing of the union: two 1 s samplers stamped 10 ms apart would
-        // read as drawn every 10 ms.)
-        (None, RateMode::Raw) => (None, raw_spacing(&read).unwrap_or(step)),
+        // read as drawn every 10 ms.) A subquery is evaluated on the step
+        // grid, so a query holding one has a point at every step too, and
+        // at every sample of the selectors outside its subqueries.
+        (None, RateMode::Raw) => match outside_subqueries(query) {
+            None => (
+                None,
+                raw_spacing(read.iter().map(|(m, _)| m)).unwrap_or(step),
+            ),
+            Some(outside) => {
+                let plain = read
+                    .iter()
+                    .map(|(m, _)| m)
+                    .filter(|m| outside.contains(&m.selector));
+                (None, raw_spacing(plain).map_or(step, |s| s.min(step)))
+            }
+        },
         (None, RateMode::Grid) => {
             let evaluated = cross_cadence(source, query, start, end, step, opts, &read);
             let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
@@ -605,14 +628,85 @@ pub fn fidelity(
     })
 }
 
-/// The shortest median interval of the measured selectors: the spacing of
-/// a raw query's points, which are at every sample of every series it
-/// reads.
-fn raw_spacing(read: &[(Cadence, Vec<f64>)]) -> Option<f64> {
-    read.iter()
-        .filter_map(|(m, _)| m.median_interval)
+/// The shortest median interval of the measured selectors `metrics`: the
+/// spacing of a raw query's points, which are at every sample of every
+/// series it reads (outside a subquery).
+fn raw_spacing<'a>(metrics: impl Iterator<Item = &'a Cadence>) -> Option<f64> {
+    metrics
+        .filter_map(|m| m.median_interval)
         .filter(|s| *s > 0.0)
         .reduce(f64::min)
+}
+
+/// The selectors of `query` with an occurrence outside every subquery
+/// (`x[5m:]`, `(expr)[5m:10s]`), by their text; `None` when the query
+/// holds no subquery.
+fn outside_subqueries(query: &str) -> Option<std::collections::HashSet<String>> {
+    let targets = subquery_targets(query);
+    if targets.is_empty() {
+        return None;
+    }
+    Some(
+        selector_spans(query)
+            .iter()
+            .map(|s| s.range())
+            .filter(|r| !targets.iter().any(|t| r.start >= t.start && r.end <= t.end))
+            .map(|r| query[r].to_string())
+            .collect(),
+    )
+}
+
+/// The byte ranges of the expressions `query`'s subqueries apply to: for
+/// each bracket holding `:`, the parenthesized group or the selector just
+/// before it.
+fn subquery_targets(query: &str) -> Vec<std::ops::Range<usize>> {
+    use crate::combined::{skip_comment, skip_string, skip_until};
+    let bytes = query.as_bytes();
+    let mut open: Vec<usize> = Vec::new();
+    let mut pairs: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut brackets: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => i = skip_string(bytes, i),
+            b'#' => i = skip_comment(bytes, i),
+            b'{' => i = skip_until(bytes, i + 1, b'}'),
+            b'[' => {
+                let end = skip_until(bytes, i + 1, b']');
+                if query[i..end].contains(':') {
+                    brackets.push(i);
+                }
+                i = end;
+            }
+            b'(' => {
+                open.push(i);
+                i += 1;
+            }
+            b')' => {
+                if let Some(o) = open.pop() {
+                    pairs.insert(o, i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let spans = selector_spans(query);
+    brackets
+        .into_iter()
+        .filter_map(|b| {
+            let before = query[..b].trim_end().len();
+            let last = before.checked_sub(1)?;
+            if bytes[last] == b')' {
+                pairs
+                    .iter()
+                    .find(|(_, c)| **c == last)
+                    .map(|(o, c)| *o..*c + 1)
+            } else {
+                spans.iter().map(|s| s.range()).find(|r| r.end == before)
+            }
+        })
+        .collect()
 }
 
 /// The rows at the start of a recording a read of `kind` has no point for
@@ -1368,6 +1462,27 @@ mod tests {
         assert_eq!(
             call("histogram_count without (x, y)(lat, 30)"),
             ("histogram_count".into(), s("lat"), Some(30.0), false)
+        );
+    }
+
+    #[test]
+    fn selectors_outside_subqueries() {
+        let set = |q: &str| {
+            outside_subqueries(q).map(|s| {
+                let mut v: Vec<String> = s.into_iter().collect();
+                v.sort();
+                v
+            })
+        };
+        assert_eq!(set("rate(x[5m]) + y"), None);
+        assert_eq!(set("max_over_time(x[5m:])"), Some(vec![]));
+        assert_eq!(
+            set("max_over_time(x{a=\"b\"} [5m:10s]) + y"),
+            Some(vec!["y".into()])
+        );
+        assert_eq!(
+            set("max_over_time((x + rate(z[1m]))[5m:]) / y + x"),
+            Some(vec!["x".into(), "y".into()])
         );
     }
 

@@ -559,3 +559,20 @@ test('a per-entity gauge heatmap served from a cached tile keeps the tile\'s col
         reset();
     }
 });
+
+test('a chart drawn per histogram row is drawn at most every row interval', () => {
+    const f = {
+        step: 1, plotted_step: 1, statistic: 'point', evaluations_per_point: 1,
+        evaluated_at: null, coarsest: 'lat', samples_per_point: 1, per_row: 'lat', stride: null,
+        metrics: [{
+            metric: 'lat', selector: 'lat', kind: 'histogram', measured: true, samples: 60,
+            first: 0, last: 60, median_interval: 1, min_interval: 1, max_interval: 1, jitter: 0, gaps: [],
+        }],
+        verdict: 'faithful', degraded: [], unknown: [],
+    };
+    const t = fidelityText(f);
+    assert.deepStrictEqual(t.summary[1], ['Points drawn at most every', '1s']);
+    assert.deepStrictEqual(t.summary.find(([k]) => k === 'Drawn at'),
+        ['Drawn at', 'each row of lat that holds observations, whatever the step']);
+    assert.deepStrictEqual(fidelityText({ ...f, per_row: null }).summary[1], ['Points drawn every', '1s']);
+});

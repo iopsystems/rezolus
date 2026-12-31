@@ -1365,3 +1365,33 @@ fn a_hole_longer_than_the_wide_margin_is_not_a_late_start() {
         assert!(close(g.interval, 150.0 * 60.0 - 3599.0), "{q} {g:?}");
     }
 }
+
+#[test]
+fn raw_mode_with_a_subquery_is_drawn_at_the_step_and_the_plain_selectors_samples() {
+    // A subquery is evaluated on the step grid, so in raw mode a query
+    // holding one has a point at every step, and at every sample of the
+    // selectors outside it. Checked against the engine's points each time.
+    let dir = tempfile::tempdir().unwrap();
+    let r = two_samplers(dir.path());
+    let raw = QueryOptions::with_rate_mode(RateMode::Raw);
+    for (q, step, drawn) in [
+        ("max_over_time(slow_g[5m:])", 1.0, 1.0),
+        ("max_over_time(slow_g[5m:])", 10.0, 10.0),
+        ("max_over_time(slow_g[5m:10s])", 10.0, 10.0),
+        ("max_over_time(slow_g[5m:]) + fast_g", 1.0, 1.0),
+        ("max_over_time(slow_g[5m:]) + fast_g", 10.0, 1.0),
+        ("max_over_time(fast_g[1m:]) + slow_g", 10.0, 10.0),
+        (
+            "max_over_time(slow_g[5m:]) + on() group_left slow_g",
+            10.0,
+            10.0,
+        ),
+    ] {
+        let points = raw_points_of(&r, q, step);
+        assert!(close(spacing(&points), drawn), "{q} at {step}: {points:?}");
+        let f = fidelity(&r, q, t0(), t0() + 600.0, step, None, &raw).unwrap();
+        assert!(close(f.plotted_step, drawn), "{q} at {step}: {f:?}");
+        // The 60 s gauge between two points: coarse, never faithful.
+        assert_eq!(reasons(&f), vec!["coarse"], "{q} at {step}");
+    }
+}

@@ -185,7 +185,9 @@ export const fidelityText = (f) => {
     }
     const summary = [
         ['A point is', (STATISTIC[f.statistic] || STATISTIC.point)(f)],
-        ['Points drawn every', formatSpan(f.plotted_step)],
+        // A histogram row without observations draws no point, so a chart
+        // drawn per row has gaps wider than its rows' interval.
+        [f.per_row ? 'Points drawn at most every' : 'Points drawn every', formatSpan(f.plotted_step)],
     ];
     if (f.samples_per_point != null && f.coarsest) {
         summary.push(['Samples per point', `${Number(f.samples_per_point.toPrecision(2))} (${f.coarsest})`]);

@@ -39,7 +39,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   in view to draw a line, a hole in the samples the chart can show, a series
   that starts after the view does or stops before it ends ("No sample of
   queue_depth before 14:24:23", or for a counter or a histogram, whose first
-  sample is estimated, "The samples of ttft start at about 14:24:22"), or
+  sample is estimated, "The samples of ttft start at about 14:24:21"), or
   irregular sampling; or that it cannot be told,
   for a gauge histogram, a regex on the metric name or a view with no sample
   near it. Below that, what one point is, how often points are drawn, how
