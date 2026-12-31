@@ -616,15 +616,7 @@ impl<T: serde::Serialize> ApiResponse<T> {
     }
 }
 
-pub fn promql_error_type(e: &metriken_query::QueryError) -> &'static str {
-    use metriken_query::QueryError::*;
-    match e {
-        ParseError(_) => "bad_data",
-        EvaluationError(_) => "execution",
-        Unsupported(_) => "unsupported",
-        MetricNotFound(_) => "not_found",
-    }
-}
+pub use ::dashboard::fidelity::error_type as promql_error_type;
 
 #[cfg(test)]
 mod report_marker_tests {
