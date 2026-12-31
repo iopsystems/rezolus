@@ -32,18 +32,6 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
-- The viewer can say how faithful a chart is to the samples under it:
-  `/api/v1/fidelity` (and the same answer from the static site's viewer)
-  takes a chart's range-query parameters and returns, for each metric the
-  query reads, its median interval between samples measured from the
-  samples' timestamps in the range, the gaps (an interval over 1.5 times the
-  median), the jitter (95th percentile of the deviation from the median), and
-  how many samples stand behind each drawn point. It lists what makes the
-  chart degraded: a median interval at least twice the plotted step, a gap in
-  view, or jitter over half the median. A 60 s sampler such as `drivehealth`
-  plotted at a 1 s step reads as coarse. The page does not show these yet;
-  the Fidelity panel and the dashboard marker come later (#1768).
-
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of

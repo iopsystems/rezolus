@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use rez::fixtures::{gauge, snap, write_dendro, Finish, Source, ANCHOR, TICKS};
+use rez::fixtures::{gauge, one_run_at, snap, write_dendro, Finish, Recording, Source, ANCHOR};
 
-use super::combined_test::{two_hosts, uuids_of, view};
+use super::combined_test::{uuids_of, view};
 use super::routes::{fidelity_response, RangeQueryParams};
 
 const SEC: u64 = 1_000_000_000;
@@ -83,29 +83,84 @@ fn both_viewers_give_the_same_fidelity() {
         assert_eq!(wasm, server, "{query} {points:?}");
     }
     // The figures themselves, so equal answers are not equally empty.
+    let reasons = |v: &serde_json::Value| -> Vec<String> {
+        v["data"]["degraded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["reason"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (server, _) = both(&path, params("fast_g", 600, None, None));
+    assert_eq!(reasons(&server), ["gaps"]);
+    // The engine evaluates the ratio at the slow gauge's rows, a minute
+    // apart, so it is not coarse, and the fast one's 6 s hole is listed but
+    // does not show.
     let (server, _) = both(&path, params("fast_g / slow_g", 600, None, None));
-    let reasons: Vec<&str> = server["data"]["degraded"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["reason"].as_str().unwrap())
-        .collect();
-    assert_eq!(reasons, ["coarse", "gaps"]);
+    assert_eq!(reasons(&server), Vec::<String>::new());
     assert_eq!(server["data"]["evaluated_at"], "slow_g");
+    assert_eq!(server["data"]["plotted_step"], 60.0);
+    assert_eq!(server["data"]["metrics"][1]["gaps"][0]["interval"], 6.0);
+}
+
+/// Two hosts of one run over ten minutes, `h1` read every second and `h2`
+/// every 5 s.
+fn two_cadences(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("run.dendro");
+    let recording = |host| Recording {
+        labels: if host == "h1" {
+            &[("source", "rezolus"), ("host", "h1")]
+        } else {
+            &[("source", "rezolus"), ("host", "h2")]
+        },
+        metadata: &[("source", "rezolus")],
+        cpus: 1,
+        busy_ns: 250_000_000,
+        counter: None,
+    };
+    let every_second: Vec<u64> = (0..=600).collect();
+    let every_five: Vec<u64> = (0..=600).step_by(5).collect();
+    one_run_at(
+        &path,
+        &[
+            (recording("h1"), &every_second),
+            (recording("h2"), &every_five),
+        ],
+    );
+    path
 }
 
 #[test]
 fn both_viewers_give_the_same_fidelity_for_a_combined_archive() {
     let dir = tempfile::tempdir().unwrap();
-    let path = two_hosts(dir.path());
-    let h2 = uuids_of(&path, "host", "h2").join(",");
-    for scope in [None, Some(h2)] {
+    let path = two_cadences(dir.path());
+    let median = |v: &serde_json::Value| v["data"]["metrics"][0]["median_interval"].as_f64();
+    let mut medians = Vec::new();
+    for host in ["h1", "h2"] {
+        let scope = Some(uuids_of(&path, "host", host).join(","));
         let (server, wasm) = both(
             &path,
-            params("sum(irate(cpu_usage[5m]))", TICKS, None, scope.clone()),
+            params("sum(irate(cpu_usage[5m]))", 600, None, scope.clone()),
         );
-        assert_eq!(server["status"], "success", "{scope:?}: {server}");
+        assert_eq!(server["status"], "success", "{host}: {server}");
         assert_eq!(server["data"]["metrics"][0]["metric"], "cpu_usage");
-        assert_eq!(wasm, server, "{scope:?}");
+        assert_eq!(wasm, server, "{host}");
+        medians.push(median(&server));
     }
+    // Each scope reads its own host's cadence: a lost scope reads both.
+    assert_eq!(medians, [Some(1.0), Some(5.0)]);
+    // Without a scope the instants of both hosts are joined.
+    let (server, wasm) = both(&path, params("sum(irate(cpu_usage[5m]))", 600, None, None));
+    assert_eq!(wasm, server);
+    assert_eq!(median(&server), Some(1.0));
+}
+
+#[test]
+fn both_viewers_report_a_query_error_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cadences(dir.path());
+    let (server, wasm) = both(&path, params("sum(", 600, None, None));
+    assert_eq!(server["status"], "error");
+    assert_eq!(server["errorType"], "bad_data");
+    assert_eq!(wasm, server);
 }

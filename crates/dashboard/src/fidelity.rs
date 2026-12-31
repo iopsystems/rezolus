@@ -1,7 +1,7 @@
-//! How faithful a chart is to the samples under it: for a query over a
-//! range, each metric it reads, at what interval it was really sampled in
-//! that range, where samples are missing, how regular the sampling was, and
-//! how many samples stand behind each point the chart draws.
+//! Sampling figures for a chart: for a query over a range, each selector it
+//! reads, the interval at which that selector's series were sampled, where
+//! samples are missing, how regular the sampling was, and how many samples
+//! each drawn point covers.
 //!
 //! One function, [`fidelity`], over any [`MetricsSource`], so the server
 //! viewer (`/api/v1/fidelity`) and the WASM viewer (`Viewer::fidelity`)
@@ -12,48 +12,65 @@
 //!
 //! # Where the figures come from
 //!
-//! Intervals are measured from the samples' own timestamps, never from
-//! `MetricsSource::interval()`, which is one nominal value for a whole
-//! archive (a 60 s sampler and a 1 s one both answer 1 s). The timestamps
-//! of a metric are read with a [`RateMode::Raw`] query, which places points
-//! at the real sample times rather than on the step grid:
+//! Intervals are measured from the samples' own timestamps.
+//! `MetricsSource::interval()` is one nominal value for a whole archive (a
+//! 60 s sampler and a 1 s one both answer 1 s), so it is not used. The
+//! timestamps of a selector are read with a [`RateMode::Raw`] query, which
+//! places points at the real sample times rather than on the step grid:
 //!
-//! - a gauge: `count(SEL)`;
-//! - a counter: `count(irate(SEL[1h]))` (a counter is read only through a
-//!   rate; `irate` gives a point at every sample whose predecessor is within
-//!   the hour, so the sample after a hole longer than an hour is not
-//!   counted, and the hole reads one interval longer);
-//! - a histogram: `histogram_count(SEL)`, one series per histogram series,
-//!   whose timestamps are joined.
+//! - a gauge: `count(SEL)`, a point at every sample;
+//! - a counter: `count(rate(SEL[R]))`, a point at every sample with another
+//!   sample in the `R` before it (`R` is the read margin below), so after a
+//!   hole longer than `R` the first sample is not seen and the gap reads
+//!   one interval longer. (A raw `irate` would be worse: it gives no point
+//!   for a pair more than four of the counter's intervals apart.)
+//! - a histogram: `histogram_irate(SEL)`, a point at every row after the
+//!   first two of the recording, whether or not the row holds new
+//!   observations (`histogram_count` gives none for a row without, so an
+//!   idle histogram would read as sampled rarely).
 //!
 //! A gauge histogram has no raw form (its functions evaluate on the grid),
 //! so it is listed with `measured: false` and no figures.
 //!
-//! `SEL` is the selector as the query writes it (`cpu_usage{state="user"}`),
-//! so the timestamps are those of the series the chart reads. The series of
-//! one metric are joined (`count`) into one set of instants: a metric is
-//! read by one sampler, on one schedule, so its series share their rows. A
-//! query over several recordings without a scope joins their instants too,
-//! which reads as jitter; the viewers' per-recording plots carry a scope.
+//! `SEL` is each series selector as the query writes it
+//! (`cpu_usage{state="user"}`, `{__name__="disk", dev="b"}`), found by
+//! [`crate::combined::selector_spans`], so the timestamps are those of the
+//! series the chart reads, and two selectors of one metric are measured
+//! apart. A metric the query reads that no selector names literally (one
+//! selected by `{__name__=~"a|b"}`) is read bare. `offset` and `@` are not
+//! applied. The series of one selector are joined into one set of instants:
+//! they are read by one sampler, on one schedule. A query over several
+//! recordings without a scope joins their instants too, which reads as
+//! jitter; the viewers' per-recording plots carry a scope.
 //!
-//! Nothing here is the nominal interval a sampler was configured with: a
-//! recording does not carry it per sampler (`sampling_interval_ms` is the
-//! stream's interval, the fastest any sampler is read). Nor the width of
-//! each sample's acquisition window: a query result carries the rate band
-//! the windows produce, not the windows. Both would need the archive's
-//! tables, which the viewers reach only through `MetricsSource`.
+//! The instants are read from [`OUTSIDE`] before the range to [`OUTSIDE`]
+//! after it (within the recording), so the median comes from more than the
+//! samples in view and a hole across an edge of the view is seen. When that
+//! leaves no sample on one side of the view, or fewer than three in all, they
+//! are read again with [`MAX_OUTSIDE`]. Counts, the first and last sample,
+//! the spread of intervals, jitter and gaps are of the view; the median is of
+//! the whole read.
+//!
+//! Not given here: the nominal interval a sampler was configured with (a
+//! recording does not carry it per sampler: `sampling_interval_ms` is the
+//! stream's interval, the fastest any sampler is read), and the width of each
+//! sample's acquisition window (a query result carries the rate band the
+//! windows produce, not the windows). Both need the archive's tables, which
+//! the viewers reach only through `MetricsSource`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use metriken_query::{MetricsSource, QueryError, QueryOptions, QueryResult, RateMode};
 use serde::Serialize;
 
-/// An interval longer than this many times the metric's median interval is
-/// a gap: at least one sample is missing there.
+use crate::combined::selector_spans;
+
+/// An interval longer than this many times the selector's median interval
+/// is a gap: at least one sample is missing there.
 pub const GAP_FACTOR: f64 = 1.5;
 
-/// A metric whose median interval is at least this many times the plotted
-/// step is coarser than the chart looks: most points are between samples.
+/// A selector whose median interval is at least this many times the
+/// plotted step has most drawn points between two samples.
 pub const COARSE_FACTOR: f64 = 2.0;
 
 /// The quantile of the intervals' deviation from the median that the
@@ -64,8 +81,21 @@ pub const JITTER_QUANTILE: f64 = 0.95;
 /// fraction of the median interval.
 pub const JITTER_FRACTION: f64 = 0.5;
 
-/// The `irate` range a counter's sample instants are read with.
-const COUNTER_LOOKBACK: &str = "1h";
+/// Seconds read before and after the range on the first read, and the `R`
+/// of a counter's `rate(SEL[R])`.
+pub const OUTSIDE: f64 = 120.0;
+
+/// Seconds read before and after the range on the second read, which is
+/// made only for a selector the first read left without a sample on one
+/// side of the view or with fewer than three samples.
+pub const MAX_OUTSIDE: f64 = 3600.0;
+
+/// The engine moves a query's points off the step grid only when its
+/// samplers differ in cadence by at least 2x (metriken-query's
+/// `cross_cadence`). It measures over each whole table, not the view, so the
+/// query is run to see where its points are when the measured selectors
+/// differ by this much.
+const CROSS_CADENCE_CHECK: f64 = 1.5;
 
 /// The fidelity of one query over one range, as [`fidelity`] gives it.
 /// Times and intervals are in seconds.
@@ -74,31 +104,31 @@ pub struct Fidelity {
     /// The query's step.
     pub step: f64,
     /// The spacing of the points the chart draws: the display bucket width
-    /// for a display query whose budget is coarser than the step, else the
-    /// step.
+    /// for a display query whose budget is coarser than the evaluation
+    /// spacing, else the evaluation spacing (the step, or the median spacing
+    /// of the engine's points when [`evaluated_at`](Self::evaluated_at) is
+    /// set).
     pub plotted_step: f64,
     /// What one drawn point is.
     pub statistic: Statistic,
-    /// How many step-grid evaluations each drawn point summarizes
-    /// (`plotted_step / step`).
-    pub grid_points_per_point: f64,
-    /// The metric whose own sample instants the query is evaluated at
-    /// instead of the step grid, when it reads metrics of materially
-    /// different cadence (the slow one coarser than the step, at least twice
-    /// the fast one's interval: the query engine's cross-cadence rule).
-    /// `None` on the grid.
+    /// How many evaluations of the query each drawn point summarizes, on
+    /// average.
+    pub evaluations_per_point: f64,
+    /// The selector whose cadence the engine evaluated the query at instead
+    /// of the step grid (the slowest measured one), when its points were not
+    /// on the grid. The engine does this for a query over one recording
+    /// reading samplers at least 2x apart in cadence, the slow one coarser
+    /// than the step.
     pub evaluated_at: Option<String>,
-    /// The metric with the longest median interval, which bounds the
-    /// chart's fidelity.
+    /// The selector with the longest median interval.
     pub coarsest: Option<String>,
-    /// Samples of [`coarsest`](Self::coarsest) behind each drawn point, on
-    /// average: `plotted_step / median_interval`. Below 1, most points
-    /// stand between two samples.
+    /// Samples of [`coarsest`](Self::coarsest) per drawn point, on average:
+    /// `plotted_step / median_interval`. Below 1, most points stand between
+    /// two samples.
     pub samples_per_point: Option<f64>,
-    /// Each metric the query reads, coarsest first.
+    /// Each selector the query reads, coarsest first.
     pub metrics: Vec<Cadence>,
-    /// What makes the chart less faithful than it looks; empty when nothing
-    /// does. A dashboard chart shows its marker when this is not empty.
+    /// Each way the chart is degraded; empty when it is not.
     pub degraded: Vec<Degraded>,
 }
 
@@ -106,63 +136,81 @@ pub struct Fidelity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Statistic {
-    /// The query's value at one step-grid instant.
+    /// The query's value at one evaluation.
     Point,
-    /// The median of the step-grid values in one display bucket, drawn with
-    /// the bucket's inner band and min/max envelope.
+    /// The median of the evaluations in one display bucket, drawn with the
+    /// bucket's inner band and min/max envelope.
     Median,
+    /// A column of a `histogram_heatmap`: the observations in one stride
+    /// window, or between two histogram rows.
+    Heatmap,
 }
 
-/// How a metric of the query was sampled within the range.
+/// How one selector of the query was sampled.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cadence {
+    /// The metric the selector reads.
     pub metric: String,
+    /// The selector as the query writes it, or the metric name.
+    pub selector: String,
     /// `counter`, `gauge`, `histogram`, `gauge_histogram`, or `unknown` for
     /// a name the source does not hold.
     pub kind: &'static str,
-    /// Whether the instants could be read; false for a gauge histogram and
-    /// for a name the source does not hold.
+    /// Whether the instants could be read; false for a gauge histogram, for
+    /// a name the source does not hold, and for a read that failed.
     pub measured: bool,
     /// Distinct sample instants in the range.
     pub samples: usize,
     pub first: Option<f64>,
     pub last: Option<f64>,
-    /// The median interval between consecutive samples (at least two
-    /// samples).
+    /// The median interval between consecutive samples, over the range and
+    /// the margin read around it (at least two samples).
     pub median_interval: Option<f64>,
+    /// The shortest and longest interval overlapping the range.
     pub min_interval: Option<f64>,
     pub max_interval: Option<f64>,
     /// The [`JITTER_QUANTILE`] (nearest rank) of `|interval - median|`, over
-    /// every interval, gaps included.
+    /// the intervals overlapping the range that are not gaps (a gap is
+    /// reported as one, not again as jitter).
     pub jitter: Option<f64>,
-    /// Intervals longer than [`GAP_FACTOR`] times the median: from the last
-    /// sample before each to the first after.
+    /// Intervals overlapping the range longer than [`GAP_FACTOR`] times the
+    /// median.
     pub gaps: Vec<Gap>,
 }
 
-/// A run of missing samples: the sample before it and the one after.
+/// A run of missing samples: the interval from the sample before it to the
+/// one after, clipped to the range.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Gap {
     pub start: f64,
     pub end: f64,
+    /// The length of the whole interval, before clipping.
+    pub interval: f64,
 }
 
-/// One way a chart is less faithful than it looks.
+/// One way a chart is degraded.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Degraded {
-    /// `metric`'s median interval is at least [`COARSE_FACTOR`] times the
-    /// plotted step.
+    /// The coarsest selector's median interval is at least
+    /// [`COARSE_FACTOR`] times the plotted step.
     Coarse {
-        metric: String,
+        selector: String,
         median_interval: f64,
         plotted_step: f64,
     },
-    /// `metric` has `count` gaps in the range.
-    Gaps { metric: String, count: usize },
-    /// `metric`'s jitter exceeds [`JITTER_FRACTION`] of its median interval.
+    /// A selector recorded around the range has fewer than two samples in
+    /// it.
+    FewSamples { selector: String, samples: usize },
+    /// A selector has `count` gaps in the range longer than [`GAP_FACTOR`]
+    /// times the larger of its median interval and the plotted step: a hole
+    /// the chart can show. Shorter gaps are only listed in
+    /// [`Cadence::gaps`].
+    Gaps { selector: String, count: usize },
+    /// A selector's jitter exceeds [`JITTER_FRACTION`] of its median
+    /// interval.
     Jitter {
-        metric: String,
+        selector: String,
         jitter: f64,
         median_interval: f64,
     },
@@ -174,8 +222,8 @@ pub enum Degraded {
 /// their scope applies, and the instants are read in raw mode whatever
 /// their rate mode.
 ///
-/// A parse error of `query` is returned; a metric whose instants cannot be
-/// read is listed with `measured: false`.
+/// A parse error of `query` is returned; a selector whose instants cannot
+/// be read is listed with `measured: false`.
 pub fn fidelity(
     source: &dyn MetricsSource,
     query: &str,
@@ -186,58 +234,82 @@ pub fn fidelity(
     opts: &QueryOptions,
 ) -> Result<Fidelity, QueryError> {
     let names = metriken_query::referenced_metrics(query)?;
-    let selectors = selectors_of(query, &names);
     let kinds = Kinds::of(source);
     let mut raw = opts.clone();
     raw.rate_mode = RateMode::Raw;
     raw.eval_timestamps = None;
+    let bounds = source.time_range();
 
-    let mut metrics: Vec<Cadence> = selectors
-        .iter()
-        .map(|(name, sels)| {
-            let kind = kinds.kind(name);
-            let instants = instants(source, kind, sels, start, end, step, &raw);
-            cadence(name, kind, instants)
+    let mut metrics: Vec<Cadence> = selectors_of(query, &names)
+        .into_iter()
+        .map(|(selector, name)| {
+            let kind = kinds.kind(&name);
+            let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
+            cadence(name, selector, kind, read, start, end)
         })
         .collect();
-    // Coarsest first; unmeasured last; ties by name, as `selectors` sorted.
+    // Coarsest first; unmeasured last; ties keep `selectors_of`'s order.
     metrics.sort_by(|a, b| {
         b.median_interval
             .unwrap_or(f64::NEG_INFINITY)
             .total_cmp(&a.median_interval.unwrap_or(f64::NEG_INFINITY))
     });
 
-    let (plotted_step, statistic) =
-        match points.and_then(|b| metriken_query::bucket_width(start, end, step, b)) {
-            Some(width) if width > step => (width, Statistic::Median),
-            _ => (step, Statistic::Point),
-        };
+    let evaluated = match opts.rate_mode {
+        RateMode::Raw => None,
+        RateMode::Grid => cross_cadence(source, query, start, end, step, opts, &metrics),
+    };
+    let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
+    let bucket = points.and_then(|b| metriken_query::bucket_width(start, end, step, b));
+    let heatmap = query.trim_start().starts_with("histogram_heatmap");
+    let (plotted_step, statistic) = match bucket {
+        Some(width) if width > spacing => (
+            width,
+            if heatmap {
+                Statistic::Heatmap
+            } else {
+                Statistic::Median
+            },
+        ),
+        _ if heatmap => (spacing, Statistic::Heatmap),
+        _ => (spacing, Statistic::Point),
+    };
+
     let coarsest = metrics.iter().find(|m| m.median_interval.is_some());
     let samples_per_point = coarsest
         .and_then(|m| m.median_interval)
         .filter(|m| *m > 0.0)
         .map(|m| plotted_step / m);
-    let evaluated_at = match opts.rate_mode {
-        RateMode::Raw => None,
-        RateMode::Grid => cross_cadence(&metrics, step),
-    };
 
     let mut degraded = Vec::new();
     if let Some(m) = coarsest {
         let median = m.median_interval.unwrap_or_default();
         if median >= COARSE_FACTOR * plotted_step {
             degraded.push(Degraded::Coarse {
-                metric: m.metric.clone(),
+                selector: m.selector.clone(),
                 median_interval: median,
                 plotted_step,
             });
         }
     }
     for m in &metrics {
-        if !m.gaps.is_empty() {
+        if m.measured && m.samples < 2 && m.median_interval.is_some() {
+            degraded.push(Degraded::FewSamples {
+                selector: m.selector.clone(),
+                samples: m.samples,
+            });
+        }
+    }
+    for m in &metrics {
+        let Some(median) = m.median_interval else {
+            continue;
+        };
+        let visible = GAP_FACTOR * median.max(plotted_step);
+        let count = m.gaps.iter().filter(|g| g.interval > visible).count();
+        if count > 0 {
             degraded.push(Degraded::Gaps {
-                metric: m.metric.clone(),
-                count: m.gaps.len(),
+                selector: m.selector.clone(),
+                count,
             });
         }
     }
@@ -246,7 +318,7 @@ pub fn fidelity(
             && jitter > JITTER_FRACTION * median
         {
             degraded.push(Degraded::Jitter {
-                metric: m.metric.clone(),
+                selector: m.selector.clone(),
                 jitter,
                 median_interval: median,
             });
@@ -257,13 +329,28 @@ pub fn fidelity(
         step,
         plotted_step,
         statistic,
-        grid_points_per_point: if step > 0.0 { plotted_step / step } else { 1.0 },
-        evaluated_at,
-        coarsest: coarsest.map(|m| m.metric.clone()),
+        evaluations_per_point: if spacing > 0.0 {
+            plotted_step / spacing
+        } else {
+            1.0
+        },
+        evaluated_at: evaluated.map(|(s, _)| s),
+        coarsest: coarsest.map(|m| m.selector.clone()),
         samples_per_point,
         metrics,
         degraded,
     })
+}
+
+/// The error type the viewers' API reports for a query error, as
+/// Prometheus names them.
+pub fn error_type(e: &QueryError) -> &'static str {
+    match e {
+        QueryError::ParseError(_) => "bad_data",
+        QueryError::EvaluationError(_) => "execution",
+        QueryError::Unsupported(_) => "unsupported",
+        QueryError::MetricNotFound(_) => "not_found",
+    }
 }
 
 /// The kind a source holds each name as, from its name listings.
@@ -300,71 +387,130 @@ impl Kinds {
     }
 }
 
-/// The distinct sample instants (seconds, ascending) of `selectors`, one
-/// metric of kind `kind`, in `[start, end]`; `None` when they cannot be
-/// read.
-fn instants(
+/// The instants of `selector` read around `[start, end]`: with [`OUTSIDE`]
+/// on each side, then with [`MAX_OUTSIDE`] when that leaves no sample at or
+/// before `start` (or at or after `end`) and the recording goes on past the
+/// margin, or fewer than three samples. `None` when they cannot be read.
+#[allow(clippy::too_many_arguments)]
+fn read_around(
     source: &dyn MetricsSource,
     kind: &str,
-    selectors: &[String],
+    selector: &str,
     start: f64,
     end: f64,
     step: f64,
+    bounds: Option<(f64, f64)>,
     raw: &QueryOptions,
 ) -> Option<Vec<f64>> {
-    let mut out = Vec::new();
-    for sel in selectors {
-        let expr = match kind {
-            "gauge" => format!("count({sel})"),
-            "counter" => format!("count(irate({sel}[{COUNTER_LOOKBACK}]))"),
-            "histogram" => format!("histogram_count({sel})"),
-            _ => return None,
-        };
-        match source.query_range_opts(&expr, start, end, step, raw).ok()? {
-            QueryResult::Matrix { result, .. } => {
-                for series in result {
-                    out.extend(series.values.iter().map(|(t, _)| *t));
-                }
-            }
-            _ => return None,
-        }
+    let span = |margin: f64| match bounds {
+        Some((first, last)) => ((start - margin).max(first), (end + margin).min(last)),
+        None => (start - margin, end + margin),
+    };
+    let (from, to) = span(OUTSIDE);
+    let near = instants(source, kind, selector, from, to, step, raw)?;
+    let short_before =
+        !near.first().is_some_and(|t| *t <= start) && bounds.is_none_or(|(first, _)| from > first);
+    let short_after =
+        !near.last().is_some_and(|t| *t >= end) && bounds.is_none_or(|(_, last)| to < last);
+    if !(short_before || short_after || near.len() < 3) {
+        return Some(near);
     }
-    out.retain(|t| *t >= start && *t <= end);
+    let (wide_from, wide_to) = span(MAX_OUTSIDE);
+    if wide_from >= from && wide_to <= to {
+        return Some(near);
+    }
+    instants(source, kind, selector, wide_from, wide_to, step, raw).or(Some(near))
+}
+
+/// The distinct sample instants (seconds, ascending) of `selector`, of kind
+/// `kind`, in `[from, to]`; `None` when they cannot be read.
+fn instants(
+    source: &dyn MetricsSource,
+    kind: &str,
+    selector: &str,
+    from: f64,
+    to: f64,
+    step: f64,
+    raw: &QueryOptions,
+) -> Option<Vec<f64>> {
+    let expr = match kind {
+        "gauge" => format!("count({selector})"),
+        "counter" => format!("count(rate({selector}[{}s]))", OUTSIDE as u64),
+        "histogram" => format!("histogram_irate({selector})"),
+        _ => return None,
+    };
+    let QueryResult::Matrix { result, .. } = source
+        .query_range_opts(&expr, from, to, step.max(1e-3), raw)
+        .ok()?
+    else {
+        return None;
+    };
+    let mut out: Vec<f64> = result
+        .iter()
+        .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+        .filter(|t| *t >= from && *t <= to)
+        .collect();
     out.sort_by(f64::total_cmp);
     out.dedup();
     Some(out)
 }
 
-/// The figures of one metric from its instants.
-fn cadence(metric: &str, kind: &'static str, instants: Option<Vec<f64>>) -> Cadence {
-    let measured = instants.is_some();
-    let instants = instants.unwrap_or_default();
-    let intervals: Vec<f64> = instants.windows(2).map(|w| w[1] - w[0]).collect();
+/// The figures of one selector from its instants read around
+/// `[start, end]`.
+fn cadence(
+    metric: String,
+    selector: String,
+    kind: &'static str,
+    read: Option<Vec<f64>>,
+    start: f64,
+    end: f64,
+) -> Cadence {
+    let measured = read.is_some();
+    let all = read.unwrap_or_default();
+    let in_view: Vec<f64> = all
+        .iter()
+        .copied()
+        .filter(|t| *t >= start && *t <= end)
+        .collect();
+    let intervals: Vec<f64> = all.windows(2).map(|w| w[1] - w[0]).collect();
     let median_interval = median(&intervals);
+    // The intervals with a part inside the range.
+    let overlapping: Vec<(f64, f64)> = all
+        .windows(2)
+        .filter(|w| w[1] > start && w[0] < end)
+        .map(|w| (w[0], w[1]))
+        .collect();
+    let lengths: Vec<f64> = overlapping.iter().map(|(a, b)| b - a).collect();
     let (mut jitter, mut gaps) = (None, Vec::new());
     if let Some(m) = median_interval {
-        let mut dev: Vec<f64> = intervals.iter().map(|d| (d - m).abs()).collect();
+        let mut dev: Vec<f64> = lengths
+            .iter()
+            .filter(|d| **d <= GAP_FACTOR * m)
+            .map(|d| (d - m).abs())
+            .collect();
         dev.sort_by(f64::total_cmp);
         jitter = nearest_rank(&dev, JITTER_QUANTILE);
-        gaps = instants
-            .windows(2)
-            .filter(|w| w[1] - w[0] > GAP_FACTOR * m)
-            .map(|w| Gap {
-                start: w[0],
-                end: w[1],
+        gaps = overlapping
+            .iter()
+            .filter(|(a, b)| b - a > GAP_FACTOR * m)
+            .map(|(a, b)| Gap {
+                start: a.max(start),
+                end: b.min(end),
+                interval: b - a,
             })
             .collect();
     }
     Cadence {
-        metric: metric.to_string(),
+        metric,
+        selector,
         kind,
         measured,
-        samples: instants.len(),
-        first: instants.first().copied(),
-        last: instants.last().copied(),
+        samples: in_view.len(),
+        first: in_view.first().copied(),
+        last: in_view.last().copied(),
         median_interval,
-        min_interval: intervals.iter().copied().reduce(f64::min),
-        max_interval: intervals.iter().copied().reduce(f64::max),
+        min_interval: lengths.iter().copied().reduce(f64::min),
+        max_interval: lengths.iter().copied().reduce(f64::max),
         jitter,
         gaps,
     }
@@ -394,141 +540,145 @@ fn nearest_rank(sorted: &[f64], q: f64) -> Option<f64> {
     Some(sorted[rank.clamp(1, sorted.len()) - 1])
 }
 
-/// The metric the engine evaluates the query at, when its metrics are of
-/// materially different cadence: the slowest, when its median interval is
-/// at least twice the fastest's and longer than the step.
+/// The slowest measured selector and the median spacing of the query's
+/// points, when the engine put them off the step grid.
 ///
-/// The engine (`metriken_query::eval_timestamps_for`) measures a cadence
-/// per sampler, from the densest of the sampler's tables, with its own
-/// robust typical gap; here it is per metric, by the median interval. The
-/// two agree when a metric's rows are its sampler's.
-fn cross_cadence(metrics: &[Cadence], step: f64) -> Option<String> {
+/// Whether it does is the engine's decision (metriken-query's
+/// `cross_cadence`: per sampler, from each table's whole row spacing, for a
+/// query over one recording), which is not visible through
+/// `MetricsSource`. So when the measured selectors differ in cadence by
+/// [`CROSS_CADENCE_CHECK`] or more and the slowest is coarser than the step,
+/// the query is run and its points are looked at.
+fn cross_cadence(
+    source: &dyn MetricsSource,
+    query: &str,
+    start: f64,
+    end: f64,
+    step: f64,
+    opts: &QueryOptions,
+    metrics: &[Cadence],
+) -> Option<(String, f64)> {
     let measured: Vec<(&str, f64)> = metrics
         .iter()
-        .filter_map(|m| Some((m.metric.as_str(), m.median_interval?)))
+        .filter_map(|m| Some((m.selector.as_str(), m.median_interval?)))
         .collect();
-    if measured.len() < 2 {
+    let fastest = measured.iter().map(|(_, i)| *i).reduce(f64::min)?;
+    let (slow, slowest) = *measured.first()?;
+    if measured.len() < 2 || slowest < CROSS_CADENCE_CHECK * fastest || slowest <= step {
         return None;
     }
-    let fastest = measured.iter().map(|(_, i)| *i).reduce(f64::min)?;
-    let (slow, slowest) = measured
+    let QueryResult::Matrix { result, .. } = source
+        .query_range_opts(query, start, end, step, opts)
+        .ok()?
+    else {
+        return None;
+    };
+    let mut times: Vec<f64> = result
         .iter()
-        .copied()
-        .reduce(|a, b| if b.1 > a.1 { b } else { a })?;
-    (slowest >= 2.0 * fastest && slowest > step).then(|| slow.to_string())
+        .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    // Points on the slow sampler's rows may fall on the grid too, so the
+    // spacing tells, not the phase.
+    let spacing: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    let spacing = median(&spacing)?;
+    (spacing > CROSS_CADENCE_CHECK * step).then(|| (slow.to_string(), spacing))
 }
 
-/// Each metric `names` holds, with the selectors `query` writes it in
-/// (`m{a="b"}`, or `m` bare), in name order. A name the scan does not find
-/// as written (one selected by `{__name__="m"}`) is read bare.
-fn selectors_of(query: &str, names: &HashSet<String>) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let b = query.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'"' || c == b'\'' || c == b'`' {
-            i = skip_string(b, i);
-        } else if c == b'#' {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if c.is_ascii_digit() {
-            // A number or a duration (`5m`), never a name.
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.') {
-                i += 1;
-            }
-        } else if c.is_ascii_alphabetic() || c == b'_' || c == b':' {
-            let begin = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b':') {
-                i += 1;
-            }
-            let ident = &query[begin..i];
-            if names.contains(ident) {
-                let mut j = i;
-                while j < b.len() && b[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                let sel = if j < b.len() && b[j] == b'{' {
-                    i = skip_braces(b, j);
-                    format!("{ident}{}", &query[j..i])
-                } else {
-                    ident.to_string()
-                };
-                let sels = out.entry(ident.to_string()).or_default();
-                if !sels.contains(&sel) {
-                    sels.push(sel);
-                }
-            }
-        } else {
-            i += 1;
-        }
-    }
-    for name in names {
-        out.entry(name.clone())
-            .or_insert_with(|| vec![name.clone()]);
-    }
-    out
-}
-
-/// The index after the string literal opening at `i`.
-fn skip_string(b: &[u8], i: usize) -> usize {
-    let quote = b[i];
-    let mut j = i + 1;
-    while j < b.len() {
-        if b[j] == b'\\' && quote != b'`' {
-            j += 2;
+/// Each selector of `query` that reads one of `names`, as written, with
+/// the metric it reads, in order of appearance and once each; then each of
+/// `names` no selector names literally, bare, in name order.
+fn selectors_of(query: &str, names: &std::collections::HashSet<String>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for span in selector_spans(query) {
+        let Some(metric) = span.metric(query).filter(|m| names.contains(*m)) else {
             continue;
-        }
-        if b[j] == quote {
-            return j + 1;
-        }
-        j += 1;
-    }
-    b.len()
-}
-
-/// The index after the `}` closing the `{` at `i`.
-fn skip_braces(b: &[u8], i: usize) -> usize {
-    let mut j = i + 1;
-    while j < b.len() {
-        match b[j] {
-            b'"' | b'\'' | b'`' => j = skip_string(b, j),
-            b'}' => return j + 1,
-            _ => j += 1,
+        };
+        let selector = query[span.range()].to_string();
+        if !out.iter().any(|(s, _)| *s == selector) {
+            out.push((selector, metric.to_string()));
         }
     }
-    b.len()
+    let found: BTreeMap<&str, ()> = out.iter().map(|(_, m)| (m.as_str(), ())).collect();
+    let mut rest: Vec<&String> = names
+        .iter()
+        .filter(|n| !found.contains_key(n.as_str()))
+        .collect();
+    rest.sort();
+    let rest: Vec<(String, String)> = rest.into_iter().map(|n| (n.clone(), n.clone())).collect();
+    out.extend(rest);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     fn names(n: &[&str]) -> HashSet<String> {
         n.iter().map(|s| s.to_string()).collect()
     }
 
+    fn sels(q: &str, n: &[&str]) -> Vec<(String, String)> {
+        selectors_of(q, &names(n))
+    }
+
+    fn pair(s: &str, m: &str) -> (String, String) {
+        (s.to_string(), m.to_string())
+    }
+
     #[test]
     fn selectors_keep_their_matchers() {
         let q = r#"sum by (id) (irate(cpu_usage{state="user", x="}"}[5m])) / cpu_cores"#;
-        let s = selectors_of(q, &names(&["cpu_usage", "cpu_cores"]));
-        assert_eq!(s["cpu_usage"], vec![r#"cpu_usage{state="user", x="}"}"#]);
-        assert_eq!(s["cpu_cores"], vec!["cpu_cores"]);
+        assert_eq!(
+            sels(q, &["cpu_usage", "cpu_cores"]),
+            vec![
+                pair(r#"cpu_usage{state="user", x="}"}"#, "cpu_usage"),
+                pair("cpu_cores", "cpu_cores"),
+            ]
+        );
     }
 
     #[test]
     fn a_name_in_a_string_or_duration_is_not_a_selector() {
         let q = r#"m{a="n"} + n_total offset 5m"#;
-        let s = selectors_of(q, &names(&["m", "n_total"]));
-        assert_eq!(s["m"], vec![r#"m{a="n"}"#]);
-        assert_eq!(s["n_total"], vec!["n_total"]);
+        assert_eq!(
+            sels(q, &["m", "n_total"]),
+            vec![pair(r#"m{a="n"}"#, "m"), pair("n_total", "n_total")]
+        );
     }
 
     #[test]
-    fn a_name_selected_by_name_matcher_is_read_bare() {
-        let s = selectors_of(r#"{__name__="m"}"#, &names(&["m"]));
-        assert_eq!(s["m"], vec!["m"]);
+    fn a_name_matcher_selects_its_metric_with_its_other_matchers() {
+        let q = r#"{__name__="disk", dev="b"}"#;
+        assert_eq!(sels(q, &["disk"]), vec![pair(q, "disk")]);
+        // A regex on the name is read bare.
+        assert_eq!(
+            sels(r#"{__name__=~"disk|net"}"#, &["disk", "net"]),
+            vec![pair("disk", "disk"), pair("net", "net")]
+        );
+    }
+
+    #[test]
+    fn a_label_list_is_not_a_selector() {
+        // `disk` is a label name in `by (disk)` and `on (disk)`.
+        let q = r#"sum by (disk) (disk{dev="b"}) / on (disk) disk{dev="a"}"#;
+        assert_eq!(
+            sels(q, &["disk"]),
+            vec![
+                pair(r#"disk{dev="b"}"#, "disk"),
+                pair(r#"disk{dev="a"}"#, "disk"),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_selector_twice_is_measured_once() {
+        assert_eq!(
+            sels("rate(x[1m]) / irate(x[5m])", &["x"]),
+            vec![pair("x", "x")]
+        );
     }
 
     #[test]

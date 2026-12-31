@@ -891,7 +891,12 @@ impl Viewer {
             &qopts,
         ) {
             Ok(f) => serde_json::json!({"status": "success", "data": f}).to_string(),
-            Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+            Err(e) => serde_json::json!({
+                "status": "error",
+                "error": e.to_string(),
+                "errorType": dashboard::fidelity::error_type(&e),
+            })
+            .to_string(),
         }
     }
 

@@ -1,12 +1,14 @@
 //! `dashboard::fidelity` over archives written here: each rule
-//! (`COARSE_FACTOR`, `GAP_FACTOR`, `JITTER_QUANTILE` with `JITTER_FRACTION`,
-//! the coarsest metric of several, the cross-cadence evaluation) has a case
-//! on each side of its threshold, so a changed rule fails a test.
+//! (`COARSE_FACTOR`, `GAP_FACTOR` and the plotted-step bound on a gap that
+//! degrades, `JITTER_QUANTILE` with `JITTER_FRACTION`, too few samples in
+//! view, the coarsest selector of several, the engine's cross-cadence
+//! points) has a case on each side of its threshold, so a changed rule fails
+//! a test.
 
 use std::path::Path;
 
 use dashboard::fidelity::{Degraded, Fidelity, Statistic, fidelity};
-use metriken_query::{QueryOptions, RateMode};
+use metriken_query::{MetricsSource, QueryOptions, QueryResult, RateMode};
 use rez::fixtures::{
     ANCHOR, Finish, Source, counter, gauge, snap, snap_gauge_histogram, snap_histogram,
     write_dendro,
@@ -53,6 +55,14 @@ fn every(every_ns: u64, span_s: u64) -> Vec<u64> {
         .collect()
 }
 
+/// Every second for `span_s` seconds, less the seconds in `hole`.
+fn holed(span_s: u64, hole: std::ops::RangeInclusive<u64>) -> Vec<u64> {
+    (0..=span_s)
+        .filter(|s| !hole.contains(s))
+        .map(|s| s * SEC)
+        .collect()
+}
+
 fn fid(r: &RezReader, q: &str, start: f64, end: f64, step: f64, points: Option<usize>) -> Fidelity {
     fidelity(
         r,
@@ -71,6 +81,7 @@ fn reasons(f: &Fidelity) -> Vec<&'static str> {
         .iter()
         .map(|d| match d {
             Degraded::Coarse { .. } => "coarse",
+            Degraded::FewSamples { .. } => "few_samples",
             Degraded::Gaps { .. } => "gaps",
             Degraded::Jitter { .. } => "jitter",
         })
@@ -81,13 +92,15 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
+const NONE: Vec<&str> = Vec::new();
+
 #[test]
 fn a_one_second_series_at_one_second_is_faithful() {
     let dir = tempfile::tempdir().unwrap();
     let r = at(dir.path(), "fast", &every(SEC, 300));
     for q in ["fast", "irate(fast_total[5m])"] {
         let f = fid(&r, q, 0.0, 300.0, 1.0, None);
-        assert_eq!(reasons(&f), Vec::<&str>::new(), "{q}");
+        assert_eq!(reasons(&f), NONE, "{q}");
         let m = &f.metrics[0];
         assert!(m.measured, "{q}");
         assert!(close(m.median_interval.unwrap(), 1.0), "{q}: {m:?}");
@@ -98,7 +111,7 @@ fn a_one_second_series_at_one_second_is_faithful() {
         assert_eq!(f.evaluated_at, None);
     }
     // The gauge is read at 301 instants; the counter's first sample has no
-    // predecessor for `irate`, so 300.
+    // sample before it for `rate`, so 300.
     assert_eq!(
         fid(&r, "fast", 0.0, 300.0, 1.0, None).metrics[0].samples,
         301
@@ -120,13 +133,13 @@ fn a_sixty_second_series_at_one_second_is_coarse() {
     assert!(close(f.samples_per_point.unwrap(), 1.0 / 60.0));
     // At a 60 s step it is faithful.
     let f = fid(&r, "irate(slow_total[5m])", 0.0, 600.0, 60.0, None);
-    assert_eq!(reasons(&f), Vec::<&str>::new());
+    assert_eq!(reasons(&f), NONE);
     // Displayed with a 75-point budget, a point is the median of a 10 s
     // bucket's grid points, which is still coarser than a minute.
     let f = fid(&r, "slow", 0.0, 600.0, 1.0, Some(75));
     assert_eq!(f.statistic, Statistic::Median);
     assert!(close(f.plotted_step, 10.0));
-    assert!(close(f.grid_points_per_point, 10.0));
+    assert!(close(f.evaluations_per_point, 10.0));
     assert_eq!(reasons(&f), vec!["coarse"]);
 }
 
@@ -139,31 +152,61 @@ fn coarse_starts_at_twice_the_plotted_step() {
         vec!["coarse"]
     );
     let under = at(dir.path(), "under", &every(1_900_000_000, 120));
-    assert_eq!(
-        reasons(&fid(&under, "under", 0.0, 120.0, 1.0, None)),
-        Vec::<&str>::new()
-    );
+    assert_eq!(reasons(&fid(&under, "under", 0.0, 120.0, 1.0, None)), NONE);
 }
 
 #[test]
 fn a_missing_run_of_samples_is_a_gap() {
     let dir = tempfile::tempdir().unwrap();
-    let offsets: Vec<u64> = every(SEC, 300)
-        .into_iter()
-        .filter(|o| !(100 * SEC..=104 * SEC).contains(o))
-        .collect();
-    let r = at(dir.path(), "holed", &offsets);
+    let r = at(dir.path(), "holed", &holed(300, 100..=104));
     let f = fid(&r, "holed", 0.0, 300.0, 1.0, None);
     assert_eq!(reasons(&f), vec!["gaps"]);
     let gaps = &f.metrics[0].gaps;
     assert_eq!(gaps.len(), 1);
     assert!(close(gaps[0].start - t0(), 99.0));
     assert!(close(gaps[0].end - t0(), 105.0));
+    assert!(close(gaps[0].interval, 6.0));
     // Out of view, the gap is not reported.
-    assert_eq!(
-        reasons(&fid(&r, "holed", 150.0, 300.0, 1.0, None)),
-        Vec::<&str>::new()
-    );
+    assert_eq!(reasons(&fid(&r, "holed", 150.0, 300.0, 1.0, None)), NONE);
+}
+
+#[test]
+fn a_counters_gap_ends_at_the_first_sample_after_it() {
+    // A raw `irate` gives no point for a pair more than four intervals
+    // apart, so the first sample after a longer hole would be missed and
+    // the gap end a second late (111 for 110).
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "c", &holed(300, 100..=109));
+    let f = fid(&r, "irate(c_total[5m])", 0.0, 300.0, 1.0, None);
+    let gaps = &f.metrics[0].gaps;
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(close(gaps[0].start - t0(), 99.0));
+    assert!(close(gaps[0].end - t0(), 110.0), "{gaps:?}");
+    // The gauge beside it agrees.
+    let g = &fid(&r, "c", 0.0, 300.0, 1.0, None).metrics[0].gaps;
+    assert_eq!(g, gaps);
+}
+
+#[test]
+fn a_gap_degrades_only_when_the_chart_can_show_it() {
+    // One missed second is listed as a gap whatever the step; it degrades
+    // a chart at a 1 s step and not one drawing 10 s buckets.
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "missed", &holed(1000, 500..=500));
+    let f = fid(&r, "missed", 0.0, 1000.0, 1.0, None);
+    assert_eq!(reasons(&f), vec!["gaps"]);
+    let f = fid(&r, "missed", 0.0, 1000.0, 1.0, Some(100));
+    assert!(close(f.plotted_step, 10.0));
+    assert_eq!(f.metrics[0].gaps.len(), 1);
+    assert_eq!(reasons(&f), NONE);
+    // A 20 s hole degrades it: longer than 1.5 buckets.
+    let r = at(dir.path(), "hole", &holed(1000, 500..=519));
+    let f = fid(&r, "hole", 0.0, 1000.0, 1.0, Some(100));
+    assert_eq!(reasons(&f), vec!["gaps"]);
+    // A 14 s one does not: 15 s is not over 1.5 buckets.
+    let r = at(dir.path(), "short", &holed(1000, 500..=513));
+    let f = fid(&r, "short", 0.0, 1000.0, 1.0, Some(100));
+    assert_eq!(reasons(&f), NONE);
 }
 
 #[test]
@@ -182,10 +225,77 @@ fn a_gap_is_longer_than_one_and_a_half_median_intervals() {
     let mut less: Vec<u64> = every(SEC, 120);
     less[60] += 400_000_000;
     let r = at(dir.path(), "less", &less);
+    assert_eq!(reasons(&fid(&r, "less", 0.0, 120.0, 1.0, None)), NONE);
+}
+
+#[test]
+fn a_hole_across_an_edge_of_the_view_is_seen_and_clipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "edge", &holed(300, 100..=109));
+    for q in ["edge", "irate(edge_total[5m])"] {
+        // Across the start: from 99 to 110, clipped at 105.
+        let f = fid(&r, q, 105.0, 200.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["gaps"], "{q}");
+        let g = f.metrics[0].gaps[0];
+        assert!(close(g.start - t0(), 105.0), "{q}: {g:?}");
+        assert!(close(g.end - t0(), 110.0), "{q}: {g:?}");
+        assert!(close(g.interval, 11.0), "{q}: {g:?}");
+        // Across the end: clipped at 105.
+        let f = fid(&r, q, 0.0, 105.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["gaps"], "{q}");
+        let g = f.metrics[0].gaps[0];
+        assert!(close(g.start - t0(), 99.0), "{q}: {g:?}");
+        assert!(close(g.end - t0(), 105.0), "{q}: {g:?}");
+        // Inside the hole, no sample in view: one gap over the whole view,
+        // and too few samples.
+        let f = fid(&r, q, 102.0, 107.0, 1.0, None);
+        assert_eq!(reasons(&f), vec!["few_samples", "gaps"], "{q}");
+    }
+}
+
+#[test]
+fn a_slow_series_zoomed_in_is_not_faithful() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = at(dir.path(), "zoom", &every(60 * SEC, 1200));
+    // No sample in view (65 to 115): the median comes from around it.
+    let f = fid(&r, "zoom", 65.0, 115.0, 1.0, None);
+    let m = &f.metrics[0];
+    assert_eq!(m.samples, 0);
+    assert!(close(m.median_interval.unwrap(), 60.0), "{m:?}");
     assert_eq!(
-        reasons(&fid(&r, "less", 0.0, 120.0, 1.0, None)),
-        Vec::<&str>::new()
+        f.degraded[1],
+        Degraded::FewSamples {
+            selector: "zoom".into(),
+            samples: 0
+        }
     );
+    assert_eq!(reasons(&f), vec!["coarse", "few_samples"]);
+    // One sample in view (at 120).
+    let f = fid(&r, "irate(zoom_total[5m])", 100.0, 150.0, 1.0, None);
+    assert_eq!(f.metrics[0].samples, 1);
+    assert_eq!(reasons(&f), vec!["coarse", "few_samples"]);
+    // Two samples in view, at a step coarse enough: faithful.
+    let f = fid(&r, "zoom", 100.0, 200.0, 31.0, None);
+    assert_eq!(f.metrics[0].samples, 2);
+    assert_eq!(reasons(&f), NONE);
+}
+
+#[test]
+fn a_series_slower_than_the_first_margin_is_read_again_wider() {
+    let dir = tempfile::tempdir().unwrap();
+    // Every ten minutes: the first read (two minutes each side of a view
+    // of 100 s) finds no sample, the second (an hour each side) does.
+    let r = at(dir.path(), "rare", &every(600 * SEC, 7200));
+    let f = fid(&r, "rare", 1000.0, 1100.0, 1.0, None);
+    let m = &f.metrics[0];
+    assert!(close(m.median_interval.unwrap(), 600.0), "{m:?}");
+    assert_eq!(reasons(&f), vec!["coarse", "few_samples"]);
+    // Beyond the second margin there is nothing to measure, and nothing is
+    // reported: every three hours, seen from the middle of a gap.
+    let r = at(dir.path(), "rarer", &every(10800 * SEC, 21600));
+    let f = fid(&r, "rarer", 4000.0, 5000.0, 1.0, None);
+    assert_eq!(f.metrics[0].median_interval, None);
+    assert_eq!(reasons(&f), NONE);
 }
 
 /// Samples every second, with an extra sample 0.3 s into every `nth`
@@ -219,10 +329,10 @@ fn irregular_intervals_are_jitter() {
 fn jitter_is_the_ninety_fifth_percentile() {
     let dir = tempfile::tempdir().unwrap();
     // One interval in 41 is off by 0.7 s: under 5%, so the 95th
-    // percentile is the 0.3 s deviation, under half the median.
+    // percentile is a deviation of 0, under half the median.
     let r = at(dir.path(), "steady", &split_every(40, 400));
     let f = fid(&r, "steady", 0.0, 400.0, 1.0, None);
-    assert_eq!(reasons(&f), Vec::<&str>::new());
+    assert_eq!(reasons(&f), NONE);
     assert!(
         close(f.metrics[0].jitter.unwrap(), 0.0),
         "{:?}",
@@ -230,9 +340,9 @@ fn jitter_is_the_ninety_fifth_percentile() {
     );
 }
 
-#[test]
-fn two_samplers_take_the_coarsest() {
-    let dir = tempfile::tempdir().unwrap();
+/// A 1 s gauge `fast_g` (sampler `fast`) and a 60 s gauge `slow_g` (sampler
+/// `slow`) over ten minutes.
+fn two_samplers(dir: &Path) -> RezReader {
     let rows = every(SEC, 600)
         .into_iter()
         .map(|o| {
@@ -244,29 +354,92 @@ fn two_samplers_take_the_coarsest() {
             (snap(ts, vec![], g), ts)
         })
         .collect();
-    let r = open(dir.path(), "two", vec![Source::rezolus(rows)]);
+    open(dir, "two", vec![Source::rezolus(rows)])
+}
+
+/// The distinct timestamps of the points the engine returns.
+fn points_of(r: &RezReader, q: &str, step: f64) -> Vec<f64> {
+    let QueryResult::Matrix { result, .. } = r
+        .query_range_opts(q, t0(), t0() + 600.0, step, &QueryOptions::default())
+        .unwrap()
+    else {
+        panic!("a matrix");
+    };
+    let mut t: Vec<f64> = result
+        .iter()
+        .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+        .collect();
+    t.sort_by(f64::total_cmp);
+    t.dedup();
+    t
+}
+
+#[test]
+fn two_samplers_are_evaluated_at_the_slow_ones_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = two_samplers(dir.path());
+    let names =
+        |f: &Fidelity| -> Vec<String> { f.metrics.iter().map(|m| m.metric.clone()).collect() };
+
+    // The engine puts the points of `fast_g / slow_g` at a 1 s step on the
+    // slow sampler's rows, a minute apart...
+    let points = points_of(&r, "fast_g / slow_g", 1.0);
+    assert_eq!(points.len(), 11, "{points:?}");
     let f = fid(&r, "fast_g / slow_g", 0.0, 600.0, 1.0, None);
+    assert_eq!(names(&f), ["slow_g", "fast_g"]);
     assert_eq!(f.coarsest.as_deref(), Some("slow_g"));
-    let names: Vec<&str> = f.metrics.iter().map(|m| m.metric.as_str()).collect();
-    assert_eq!(names, vec!["slow_g", "fast_g"]);
+    assert_eq!(f.evaluated_at.as_deref(), Some("slow_g"));
+    // ...so a point is one reading of each, not a point between readings.
+    assert!(close(f.plotted_step, 60.0), "{f:?}");
+    assert!(close(f.samples_per_point.unwrap(), 1.0));
+    assert_eq!(reasons(&f), NONE);
+
+    // At a 60 s step the grid is kept, and is no finer than the slow one.
+    let points = points_of(&r, "fast_g / slow_g", 60.0);
+    assert_eq!(points.len(), 10, "{points:?}");
+    assert!(points.iter().all(|t| close(t % 60.0, 0.0)), "{points:?}");
+    let f = fid(&r, "fast_g / slow_g", 0.0, 600.0, 60.0, None);
+    assert_eq!(f.evaluated_at, None);
+    assert_eq!(reasons(&f), NONE);
+
+    // In raw mode nothing is moved, and the slow one is coarse.
+    let raw = QueryOptions::with_rate_mode(RateMode::Raw);
+    let f = fidelity(&r, "fast_g / slow_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
+    assert_eq!(f.evaluated_at, None);
     assert_eq!(
         f.degraded,
         vec![Degraded::Coarse {
-            metric: "slow_g".into(),
+            selector: "slow_g".into(),
             median_interval: 60.0,
             plotted_step: 1.0,
         }]
     );
-    // The engine evaluates it at the slow sampler's rows...
-    assert_eq!(f.evaluated_at.as_deref(), Some("slow_g"));
-    // ...unless the step is at least the slow interval, or in raw mode.
-    assert_eq!(
-        fid(&r, "fast_g / slow_g", 0.0, 600.0, 60.0, None).evaluated_at,
-        None
-    );
-    let raw = QueryOptions::with_rate_mode(RateMode::Raw);
-    let f = fidelity(&r, "fast_g / slow_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
+
+    // A query of one sampler stays on the grid, and the slow one alone is
+    // coarse.
+    assert_eq!(points_of(&r, "slow_g", 1.0).len(), 601);
+    let f = fid(&r, "slow_g", 0.0, 600.0, 1.0, None);
     assert_eq!(f.evaluated_at, None);
+    assert_eq!(reasons(&f), vec!["coarse"]);
+}
+
+#[test]
+fn an_idle_histogram_is_read_at_every_row() {
+    // The same histogram at every row: no row holds new observations, so
+    // `histogram_count` would give no point at all.
+    let dir = tempfile::tempdir().unwrap();
+    let rows = every(SEC, 300)
+        .into_iter()
+        .map(|o| (snap_histogram(ANCHOR + o, "lat", "lat", 5), ANCHOR + o))
+        .collect();
+    let r = open(dir.path(), "idle", vec![Source::rezolus(rows)]);
+    let f = fid(&r, "histogram_quantile(0.5, lat)", 0.0, 300.0, 1.0, None);
+    let m = &f.metrics[0];
+    assert_eq!(m.kind, "histogram");
+    assert!(close(m.median_interval.unwrap(), 1.0), "{m:?}");
+    // The first two rows of the recording give no point.
+    assert_eq!(m.samples, 299);
+    assert_eq!(reasons(&f), NONE);
 }
 
 #[test]
@@ -287,6 +460,8 @@ fn histograms_are_measured_and_gauge_histograms_are_not() {
     assert_eq!(f.metrics[0].kind, "histogram");
     assert!(close(f.metrics[0].median_interval.unwrap(), 10.0));
     assert_eq!(reasons(&f), vec!["coarse"]);
+    let f = fid(&r, "histogram_heatmap(lat)", 0.0, 300.0, 1.0, None);
+    assert_eq!(f.statistic, Statistic::Heatmap);
 
     let rows = every(10 * SEC, 300)
         .into_iter()
@@ -305,17 +480,15 @@ fn histograms_are_measured_and_gauge_histograms_are_not() {
     assert!(f.degraded.is_empty());
 }
 
-#[test]
-fn a_selector_reads_only_its_series() {
-    // Two series of one gauge, one of them read only every 10 s: the
-    // selector picking the dense one is not coarse.
+/// Two series of gauge `disk`, `dev="a"` read every second and `dev="b"`
+/// every 10 s.
+fn two_devices(dir: &Path) -> RezReader {
     let labelled = |name: &str, dev: &str| {
         let mut g = gauge(name, name, 1, None);
         g.metadata.insert("dev".to_string(), dev.to_string());
         g.name = format!("{name}/{dev}");
         g
     };
-    let dir = tempfile::tempdir().unwrap();
     let rows = every(SEC, 120)
         .into_iter()
         .map(|o| {
@@ -327,9 +500,43 @@ fn a_selector_reads_only_its_series() {
             (snap(ts, vec![], g), ts)
         })
         .collect();
-    let r = open(dir.path(), "sel", vec![Source::rezolus(rows)]);
-    let dense = fid(&r, r#"disk{dev="a"}"#, 0.0, 120.0, 1.0, None);
-    assert!(close(dense.metrics[0].median_interval.unwrap(), 1.0));
-    let sparse = fid(&r, r#"disk{dev="b"}"#, 0.0, 120.0, 1.0, None);
-    assert!(close(sparse.metrics[0].median_interval.unwrap(), 10.0));
+    open(dir, "sel", vec![Source::rezolus(rows)])
+}
+
+#[test]
+fn a_selector_reads_only_its_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = two_devices(dir.path());
+    let median = |q: &str| fid(&r, q, 0.0, 120.0, 1.0, None).metrics[0].median_interval;
+    assert!(close(median(r#"disk{dev="a"}"#).unwrap(), 1.0));
+    assert!(close(median(r#"disk{dev="b"}"#).unwrap(), 10.0));
+    assert!(close(
+        median(r#"{__name__="disk", dev="b"}"#).unwrap(),
+        10.0
+    ));
+    assert!(close(
+        median(r#"sum by (disk) (disk{dev="b"})"#).unwrap(),
+        10.0
+    ));
+}
+
+#[test]
+fn two_selectors_of_one_metric_are_measured_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = two_devices(dir.path());
+    let q = r#"disk{dev="a"} / on (disk) disk{dev="b"}"#;
+    let f = fid(&r, q, 0.0, 120.0, 1.0, None);
+    let sels: Vec<(&str, Option<f64>)> = f
+        .metrics
+        .iter()
+        .map(|m| (m.selector.as_str(), m.median_interval))
+        .collect();
+    assert_eq!(
+        sels,
+        [
+            (r#"disk{dev="b"}"#, Some(10.0)),
+            (r#"disk{dev="a"}"#, Some(1.0))
+        ]
+    );
+    assert_eq!(f.coarsest.as_deref(), Some(r#"disk{dev="b"}"#));
 }
