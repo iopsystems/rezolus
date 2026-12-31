@@ -1350,6 +1350,52 @@
       ]
     },
     {
+      "name": "Errors",
+      "id": "errors",
+      "subgroups": [
+        {
+          "name": "Memory Errors",
+          "description": "Memory errors the EDAC driver reported in the 5 minutes to each point, per memory controller. A corrected count that keeps rising is the usual early sign of a failing DIMM. Uncorrected errors (including deferred and fatal) were not corrected by ECC; the kernel notes that some are in memory not in use or are recovered by a retry. Absent where no EDAC driver is bound, and blind to errors firmware handles without forwarding them to EDAC and, on x86, to corrected errors the kernel's Corrected Errors Collector holds back.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Corrected",
+                "id": "memory-errors-corrected",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (controller) (increase(memory_errors_corrected[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Uncorrected",
+                "id": "memory-errors-uncorrected",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (controller) (increase(memory_errors_uncorrected[5m]))"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "NUMA",
       "id": "numa",
       "subgroups": [
