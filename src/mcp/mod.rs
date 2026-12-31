@@ -1283,6 +1283,7 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
     let mut total_anomalies = 0;
     let mut by_kind = KindCounts::default();
     let mut metrics_with_anomalies = Vec::new();
+    let mut judged_in_bounds = 0;
 
     for (metric_name, metric_type, custom_query) in &metrics_to_analyze {
         let query = if let Some(q) = custom_query {
@@ -1300,6 +1301,9 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
 
         match anomaly_detection::detect_anomalies(reader.as_ref(), &query) {
             Ok(result) => {
+                if result.le_bounds_reached.is_some() {
+                    judged_in_bounds += 1;
+                }
                 if !result.anomalies.is_empty() {
                     total_anomalies += result.anomalies.len();
                     by_kind.add(&result.anomalies);
@@ -1324,7 +1328,14 @@ fn run_exhaustive_detection(reader: Arc<dyn MetricsSource>) {
         metrics_with_anomalies.len()
     );
     println!("Total anomalies detected: {}", total_anomalies);
-    println!("By kind: {}\n", by_kind);
+    println!("By kind: {}", by_kind);
+    if judged_in_bounds > 0 {
+        println!(
+            "{judged_in_bounds} quantiles of histograms scraped from Prometheus: {}",
+            anomaly_detection::le_bounds_rule()
+        );
+    }
+    println!();
 
     if !metrics_with_anomalies.is_empty() {
         println!("Metrics with Anomalies:");

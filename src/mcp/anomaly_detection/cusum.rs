@@ -483,6 +483,21 @@ pub(super) fn local_deviation(values: &[f64], index: usize, split: Option<usize>
     (values[index] - trimmed_mean(&neighbours)).abs()
 }
 
+/// The floor of the neighbourhood of `values[index]` (`neighbourhood`): its
+/// 20th percentile, the lowest sample left after `trimmed_mean`'s trim.
+/// Unlike the trimmed mean, a burst does not raise it while at least a fifth
+/// of the neighbourhood (plus one) is outside the burst: a burst of up to 16
+/// samples at an end of the series or beside a split, and up to 32 with at
+/// least 8 samples between it and either.
+/// `None` when the neighbourhood is empty.
+pub(super) fn local_floor(values: &[f64], index: usize, split: Option<usize>) -> Option<f64> {
+    let mut neighbours: Vec<f64> = neighbourhood(values.len(), index, split)
+        .map(|i| values[i])
+        .collect();
+    neighbours.sort_by(f64::total_cmp);
+    neighbours.get(neighbours.len() / 5).copied()
+}
+
 /// The largest magnitude in the neighbourhood of `values[index]`
 /// (`neighbourhood`): the scale against which `local_deviation` is rounding.
 /// The sample itself is left out: it would raise the bound only by a rounding

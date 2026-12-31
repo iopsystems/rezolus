@@ -2848,7 +2848,7 @@ and so on). glibc's `stat()` and `lstat()` call `newfstatat` on aarch64, and
 on x86_64 since glibc 2.33. Its `readlink()` calls `readlinkat` on aarch64 and
 `readlink` on x86_64.
 
-Agents before 6.0.0-alpha.236 count `unlink`, `rename`, `renameat`, `link`,
+Agents before 6.0.0-alpha.244 count `unlink`, `rename`, `renameat`, `link`,
 `symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
 `chown`, `fchown`, `lchown`, `utime`, `utimes` and `utimensat` as
 `filesystem`. They count these calls of the two classes as `other`: `openat2`,
@@ -2859,7 +2859,7 @@ Agents before 6.0.0-alpha.236 count `unlink`, `rename`, `renameat`, `link`,
 alone.
 
 To compare the counts with a recording from an agent from 6.0.0-alpha.224 up
-to 6.0.0-alpha.235, compare the sum of `filesystem`, `metadata` and `other`
+to 6.0.0-alpha.243, compare the sum of `filesystem`, `metadata` and `other`
 with its sum of `filesystem` and `other`. Calls moved between more classes
 after older agents, so for one of those compare the sum of `filesystem`,
 `metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
