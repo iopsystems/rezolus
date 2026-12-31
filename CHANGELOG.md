@@ -515,6 +515,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The Rezolus section's BPF Per-Sampler Execution Time, Clock Maximum
+  Error and Clock Estimated Error show the right time.** Their queries
+  divided a value in nanoseconds by 1e9 and the chart then read it as
+  nanoseconds, so each showed a time 1e9 too small: a 16 s maximum error
+  read 16 ns. Releases from 5.3.0 through 5.33.2 and the 6.0 prereleases have
+  this for BPF Per-Sampler Execution Time; the two clock plots are in no
+  tagged release. A recording from an agent that predates this change and sends
+  its section template (6.0.0-alpha.62 on) keeps the old queries, and shows
+  the values 1e9 too small unless viewed with `rezolus view
+  --registry-templates`.
 - **A disabled PMU sampler no longer takes hardware counters, and is no longer
   listed as `pmu-starved` in `rezolus status`.** The agent shared out the
   core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
