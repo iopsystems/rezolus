@@ -32,6 +32,21 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `rezolus_bpf_recursion_misses`: for each BPF program a sampler loads
+  (`program` label, beside `sampler`), the runs the kernel skipped because a
+  recursion guard was already held on that CPU. Each skipped run is an event
+  missing from the sampler's metrics. From Linux 7.0 a `tp_btf` or `raw_tp`
+  program at a preemptible hook can skip events while a run of it is
+  preempted (`sys_enter` and `sys_exit` from 7.2), and `fentry`/`fexit`
+  programs can on any preemptible kernel. The kernel counts misses without
+  `bpf_stats`, so the series is there by default; it is read from the
+  `bpf_prog_get_info_by_fd` call the agent already makes, and costs nothing
+  per event. It adds one acquisition group per BPF sampler: with every sampler
+  on, a recording grew by about 10%. A program that is not loaded or whose information cannot be
+  read, every program on a kernel older than 5.12, and `kprobe` and
+  `tracepoint` programs on a kernel older than 6.7 have no series rather than
+  a zero. The Rezolus section plots it as BPF Recursion Misses. See "BPF
+  program statistics" in `docs/metrics.md`.
 - `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
   histogram of how long CPU bandwidth throttles lasted. One value is the time
   one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on

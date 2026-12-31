@@ -179,6 +179,12 @@ fn release_version(release: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+/// The running kernel's `(major, minor)`, from `/proc/sys/kernel/osrelease`,
+/// or `None` when it cannot be read or parsed.
+pub(crate) fn kernel_release() -> Option<(u32, u32)> {
+    release_version(&std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?)
+}
+
 /// The number of parameters kernel function `name` takes, from its BTF
 /// prototype in vmlinux or a module, or `None` when no BTF describes it.
 ///
