@@ -117,7 +117,10 @@ fn both_viewers_give_the_same_fidelity() {
     assert_eq!(server["data"]["plotted_step"], 60.0);
     assert_eq!(server["data"]["metrics"][1]["gaps"][0]["interval"], 6.0);
     // A histogram's quantile is drawn once per row.
-    let (server, _) = both(&path, params("histogram_quantile(0.5, lat)", 600, None, None));
+    let (server, _) = both(
+        &path,
+        params("histogram_quantile(0.5, lat)", 600, None, None),
+    );
     assert_eq!(server["data"]["per_row"], "lat");
     assert_eq!(server["data"]["plotted_step"], 60.0);
     assert_eq!(server["data"]["verdict"], "faithful");

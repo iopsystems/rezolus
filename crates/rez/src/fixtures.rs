@@ -216,7 +216,13 @@ pub fn snap_histogram(ts: u64, name: &str, sampler: &str, value: u64) -> Snapsho
 /// `snap` (a V2 snapshot) with one more cumulative histogram named `name`
 /// in `sampler`, holding `count` observations of `value`: a test with a
 /// histogram beside counters or gauges, whose counts grow row by row.
-pub fn with_histogram(snap: Snapshot, name: &str, sampler: &str, value: u64, count: u64) -> Snapshot {
+pub fn with_histogram(
+    snap: Snapshot,
+    name: &str,
+    sampler: &str,
+    value: u64,
+    count: u64,
+) -> Snapshot {
     let Snapshot::V2(mut s) = snap else {
         panic!("with_histogram takes a V2 snapshot");
     };

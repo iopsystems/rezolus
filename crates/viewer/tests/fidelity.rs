@@ -1178,20 +1178,19 @@ fn slow_hist(dir: &Path) -> RezReader {
 }
 
 fn any_points(r: &RezReader, q: &str, start: f64, end: f64, step: f64) -> Vec<f64> {
-    let mut t: Vec<f64> = match r
-        .query_range_opts(q, t0() + start, t0() + end, step, &QueryOptions::default())
-    {
-        Ok(QueryResult::Matrix { result, .. }) => result
-            .iter()
-            .flat_map(|s| s.values.iter().map(|(t, _)| *t))
-            .collect(),
-        Ok(QueryResult::HistogramHeatmap { result, .. }) => result.timestamps.clone(),
-        Ok(other) => panic!("{q}: {other:?}"),
-        Err(e) => {
-            eprintln!("{q}: ERR {e:?}");
-            return vec![];
-        }
-    };
+    let mut t: Vec<f64> =
+        match r.query_range_opts(q, t0() + start, t0() + end, step, &QueryOptions::default()) {
+            Ok(QueryResult::Matrix { result, .. }) => result
+                .iter()
+                .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+                .collect(),
+            Ok(QueryResult::HistogramHeatmap { result, .. }) => result.timestamps.clone(),
+            Ok(other) => panic!("{q}: {other:?}"),
+            Err(e) => {
+                eprintln!("{q}: ERR {e:?}");
+                return vec![];
+            }
+        };
     t.sort_by(f64::total_cmp);
     t.dedup();
     t.iter().map(|x| x - t0()).collect()
@@ -1239,7 +1238,10 @@ fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
     }
     // A strided one gives one point per stride window: at a 4 s stride over
     // 60 s rows, a row's observations are spread over 15 columns: coarse.
-    for q in ["histogram_heatmap(lat, 4)", "histogram_quantiles([0.5], lat, 4)"] {
+    for q in [
+        "histogram_heatmap(lat, 4)",
+        "histogram_quantiles([0.5], lat, 4)",
+    ] {
         let points = any_points(&r, q, 0.0, 1200.0, 1.0);
         assert!(close(spacing(&points), 4.0), "{q}");
         let f = fid(&r, q, 0.0, 1200.0, 1.0, None);
@@ -1250,7 +1252,13 @@ fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
     // At a stride of the rows' interval, not.
     let f = fid(&r, "histogram_heatmap(lat, 60)", 0.0, 1200.0, 1.0, None);
     assert!(close(
-        spacing(&any_points(&r, "histogram_heatmap(lat, 60)", 0.0, 1200.0, 1.0)),
+        spacing(&any_points(
+            &r,
+            "histogram_heatmap(lat, 60)",
+            0.0,
+            1200.0,
+            1.0
+        )),
         60.0
     ));
     assert_eq!(reasons(&f), NONE, "{f:?}");

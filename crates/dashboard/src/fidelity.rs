@@ -417,7 +417,10 @@ pub fn fidelity(
         .map(|(selector, name)| {
             let kind = kinds.kind(&name);
             let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
-            let instants = read.as_ref().map(|r| r.instants.clone()).unwrap_or_default();
+            let instants = read
+                .as_ref()
+                .map(|r| r.instants.clone())
+                .unwrap_or_default();
             (
                 cadence(name, selector, kind, read, start, end, bounds),
                 instants,
@@ -458,7 +461,12 @@ pub fn fidelity(
     // starts and an early one stops, which may be outside the view.
     let edges: Vec<(Option<f64>, Option<f64>)> = read
         .iter()
-        .map(|(m, t)| (first_sample(m.kind, t, m.median_interval), t.last().copied()))
+        .map(|(m, t)| {
+            (
+                first_sample(m.kind, t, m.median_interval),
+                t.last().copied(),
+            )
+        })
         .collect();
     let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
     let bucket = display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
@@ -1092,7 +1100,10 @@ fn histogram_calls(query: &str) -> Vec<HistogramCall> {
         .filter_map(|&b| {
             let close = query[..b].trim_end().len().checked_sub(1)?;
             (bytes[close] == b')').then_some(())?;
-            pairs.iter().find(|(_, c)| **c == close).map(|(o, c)| (*o, *c))
+            pairs
+                .iter()
+                .find(|(_, c)| **c == close)
+                .map(|(o, c)| (*o, *c))
         })
         .collect();
     let spans = selector_spans(query);
@@ -1116,9 +1127,7 @@ fn histogram_calls(query: &str) -> Vec<HistogramCall> {
                 .get(index + 1)
                 .and_then(|arg| query[arg.clone()].trim().parse::<f64>().ok())
                 .filter(|s| s.is_finite() && *s > 0.0);
-            let in_subquery = subqueried
-                .iter()
-                .any(|(o, c)| paren >= *o && close <= *c);
+            let in_subquery = subqueried.iter().any(|(o, c)| paren >= *o && close <= *c);
             HistogramCall {
                 function,
                 selector,
@@ -1318,7 +1327,12 @@ mod tests {
         );
         assert_eq!(
             call(r#"histogram_quantiles([0.5, 0.95], lat{a="b,c"}, 4)"#),
-            ("histogram_quantiles".into(), s(r#"lat{a="b,c"}"#), Some(4.0), false)
+            (
+                "histogram_quantiles".into(),
+                s(r#"lat{a="b,c"}"#),
+                Some(4.0),
+                false
+            )
         );
         assert_eq!(
             call("HISTOGRAM_HEATMAP( lat , 15 )"),
