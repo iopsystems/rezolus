@@ -188,16 +188,16 @@ pub fn run(config: PathBuf) {
     // its `init`, so it cannot open anything either way.
     let available = crate::agent::pmu::probe_available();
     let reserved = config.general().reserved_pmu_counters();
-    let order = crate::agent::pmu::resolve_order(config.general().pmu_priority());
     // Which CPUs give up counters. Unset means all of them, which is what the
     // agent did before the mask existed.
     let cpu_split = crate::agent::pmu::cpu_split(config.general().reserved_pmu_cpus());
-    let pmu_plan = crate::agent::pmu::plan(&order, available, reserved, &cpu_split);
+    // Plans over the enabled samplers. A disabled one has no grant, so the
+    // loop below calls its `init`, which returns `Ok(None)`, and records it as
+    // disabled. `demand` counts core counters only; uncore and MSR samplers
+    // use separate hardware.
+    let (pmu_plan, demand) = crate::agent::pmu::budget(&config, available, reserved, &cpu_split);
     crate::agent::pmu::publish_allocation(&pmu_plan);
 
-    // Core counters only: uncore and MSR samplers draw on separate hardware, so
-    // counting their events here would report a shortage that does not exist.
-    let demand = crate::agent::pmu::core_demand(&order);
     if demand > available.saturating_sub(reserved) {
         info!(
             "core PMU budget {available}/cpu ({reserved} reserved), core demand {demand}/cpu — not every PMU sampler can run; see /samplers"

@@ -32,6 +32,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
+  section when a recording's row timestamps and its host's wall clock disagree
+  by 100 ms or more, for example because the clock was stepped after the agent
+  started. It gives the offset and says how to correct for it before comparing
+  the recording with another host's by time. It works on existing recordings,
+  except those upgraded from parquet or a v2 `.rez`, which hold no offsets.
+  (#1058)
 - New `clock_sync` sampler (Linux, on by default): `clock_synchronized`,
   `clock_maximum_error` and `clock_estimated_error`, from one read-only
   `adjtimex` call every 10 s (`interval`), so a recording shows the state of
@@ -488,6 +495,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   The scheduler and cgroups dashboards plot them. (#1589)
 
 ### Fixed
+
+- **A disabled PMU sampler no longer takes hardware counters, and is no longer
+  listed as `pmu-starved` in `rezolus status`.** The agent shared out the
+  core PMU counters among `cpu_perf`, `cpu_branch` and `cpu_dtlb` before it
+  checked which were enabled, so a disabled sampler could be granted counters
+  an enabled one then went without, and one that was not granted was reported
+  `pmu-starved` (counted as unsupported) instead of `disabled`. `/samplers`
+  and `rezolus status --json` now report it as `disabled`; the text of
+  `rezolus status` leaves it out, as it does every disabled sampler. With three
+  free counters, enabling only `cpu_branch` refused it, because the disabled
+  `cpu_perf` had been given two of the three. The `core PMU budget ... core
+  demand` log line now counts enabled samplers only.
 
 - **A second stop of `hindsight` leaves nothing behind.** A second SIGTERM
   or SIGINT exits at once with status 2, and could leave the buffer
