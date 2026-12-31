@@ -2898,8 +2898,8 @@ system call usage.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `id`: the CPU the syscall entered on |
-| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}`, `name`: the name of the cgroup | |
+| `syscall` | The number of syscalls by operation type on a per-CPU basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}`, `id`: the CPU the syscall entered on |
+| `cgroup_syscall` | The number of syscalls by operation type on a per-cgroup basis | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}`, `name`: the name of the cgroup | |
 
 The latency distributions track how long system calls take to complete,
 which can reveal performance issues in the kernel or resource contention.
@@ -2907,12 +2907,12 @@ High system call latencies may indicate system-level bottlenecks.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone}` |
+| `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}` |
 
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
-`filesystem` (metadata calls that usually complete from cache) and `memory`
-so that their latency, a device round trip, is visible on its own. The class
+`filesystem` (lookups that usually complete from cache), `metadata` and
+`memory` so that their latency, a device round trip, is visible on its own. The class
 table is `syscall_lut()` in `src/agent/samplers/syscall/linux/mod.rs`.
 
 The `transfer` class is the calls that move or duplicate data without a `read`
@@ -2980,18 +2980,58 @@ aarch64 kernels do not trace it.
 
 Agents before 6.0.0-alpha.224 count `execve`, `execveat`, `clone`, `fork` and
 `vfork` as `process`, and `clone3` as `other`, so `process` and `other` are
-lower than in a recording from an earlier agent. To compare the counts with
-such a recording, compare the sum of `process`, `exec`, `clone` and `other`
-with its sum of `process` and `other` (and `transfer` with its `other`, for a
-5.x agent or one before 6.0.0-alpha.217); `clone3` cannot be told apart from
-the other task-creation calls. For `syscall_latency`, merge the histograms the
-same way before taking a quantile, since quantiles do not add. On x86_64,
-earlier agents also recorded the new task's return from a task-creation call,
-under `process` for `clone`, `fork` and `vfork` and under `other` for
-`clone3`, timed from whatever entry its thread id last left unmatched (often
-the `exit` of the previous thread with that id), so their `process` and
-`other` latencies can hold values of any length that this agent does not
-record. aarch64 kernels do not trace that return.
+lower than in a recording from an earlier agent. How to compare the two is at
+the end of this section. `clone3` cannot be told apart from the other
+task-creation calls. On x86_64, earlier agents also recorded the new task's
+return from a task-creation call, under `process` for `clone`, `fork` and
+`vfork` and under `other` for `clone3`, timed from whatever entry its thread
+id last left unmatched (often the `exit` of the previous thread with that id),
+so their `process` and `other` latencies can hold values of any length that
+this agent does not record. aarch64 kernels do not trace that return.
+
+The `filesystem` and `metadata` classes split the filesystem calls by what
+they cost. `filesystem` is the calls that open, close or look up a path, move
+a descriptor's position, or read an inode's attributes, without changing a
+directory or an inode: `open`, `openat`, `openat2`, `creat`, `close`, `lseek`,
+`stat`, `fstat`, `lstat`, `newfstatat`, `statx`, `access`, `faccessat`,
+`faccessat2`, `readlink`, `readlinkat`, `getdents`, `getdents64`, `getcwd`,
+`chdir`, `fchdir`, the calls that read extended attributes (`getxattr`,
+`lgetxattr`, `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`,
+`flistxattr`, `listxattrat`) and `file_getattr`. On a cached path most
+complete in a path walk. `metadata` is the calls that change a directory or an
+inode, which take the directory's or the inode's lock and, on a journaling
+filesystem, a transaction: `unlink`, `unlinkat`, `rename`, `renameat`,
+`renameat2`, `link`, `linkat`, `symlink`, `symlinkat`, `mkdir`, `mkdirat`,
+`rmdir`, `mknod`, `mknodat`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`fchmodat`, `fchmodat2`, `chown`, `fchown`, `lchown`, `fchownat`, `utime`,
+`utimes`, `utimensat`, `futimesat`, the calls that set or remove extended
+attributes (`setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`, `removexattr`,
+`lremovexattr`, `fremovexattr`, `removexattrat`) and `file_setattr`. `creat`,
+and an `open` that creates a file, are in `filesystem`: the class is by call,
+not by flags. aarch64 has no `open`, `stat`, `readlink`, `access`, `unlink`,
+`rename`, `mkdir` or `chmod`, only their `*at` forms (`openat`, `newfstatat`,
+and so on). glibc's `stat()` and `lstat()` call `newfstatat` on aarch64, and
+on x86_64 since glibc 2.33. Its `readlink()` calls `readlinkat` on aarch64 and
+`readlink` on x86_64.
+
+Agents before 6.0.0-alpha.245 count `unlink`, `rename`, `renameat`, `link`,
+`symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`, `chmod`, `fchmod`,
+`chown`, `fchown`, `lchown`, `utime`, `utimes` and `utimensat` as
+`filesystem`. They count these calls of the two classes as `other`: `openat2`,
+`newfstatat`, `readlinkat`, `faccessat2`, the extended-attribute calls,
+`file_getattr`, `unlinkat`, `renameat2`, `linkat`, `symlinkat`, `mkdirat`,
+`mknod`, `mknodat`, `fchmodat`, `fchmodat2`, `fchownat`, `futimesat` and
+`file_setattr`. No class of an earlier agent can be compared with `metadata`
+alone.
+
+To compare the counts with a recording from an agent from 6.0.0-alpha.224 up
+to 6.0.0-alpha.244, compare the sum of `filesystem`, `metadata` and `other`
+with its sum of `filesystem` and `other`. Calls moved between more classes
+after older agents, so for one of those compare the sum of `filesystem`,
+`metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+`other` in each recording, leaving out the classes it does not have. For
+`syscall_latency`, merge the histograms of the same classes before taking a
+quantile, since quantiles do not add.
 
 ## TCP
 

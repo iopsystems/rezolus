@@ -632,6 +632,68 @@
           ]
         },
         {
+          "name": "Metadata",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Rate",
+                "id": "syscall-metadata-rate",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(syscall{op=\"metadata\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Mean/Total",
+                "id": "syscall-metadata-mean",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "Mean",
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "histogram_mean(syscall_latency{op=\"metadata\"})",
+              "promql_query_total": "histogram_sum(syscall_latency{op=\"metadata\"})"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Metadata Latency",
+                "id": "syscall-Metadata-latency",
+                "type": "histogram",
+                "subtype": "percentiles",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": true,
+                  "range": {
+                    "min": 0.0,
+                    "max": 100000000000.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "syscall_latency{op=\"metadata\"}"
+            }
+          ]
+        },
+        {
           "name": "Sync",
           "plots": [
             {

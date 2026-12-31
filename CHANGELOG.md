@@ -1546,25 +1546,45 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Calls that change a directory or an inode are counted as `op="metadata"`
+  instead of `op="filesystem"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`. They take a lock and, on a journaling filesystem, a
+  transaction, where a path lookup usually completes from the dentry cache, so
+  a move in `filesystem` latency could come from either and a flat reading
+  could hide a large move in a rare call. `metadata` is `unlink`, `rename`,
+  `renameat`, `link`, `symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`,
+  `chmod`, `fchmod`, `chown`, `fchown`, `lchown`, `utime`, `utimes` and
+  `utimensat`, which were `filesystem`, and `unlinkat`, `renameat2`, `linkat`,
+  `symlinkat`, `mkdirat`, `mknod`, `mknodat`, `fchmodat`, `fchmodat2`,
+  `fchownat`, `futimesat`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
+  `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat` and
+  `file_setattr`, which were `other`. `filesystem` gains `openat2`,
+  `newfstatat`, `readlinkat`, `faccessat2`, `getxattr`, `lgetxattr`,
+  `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`, `flistxattr`,
+  `listxattrat` and `file_getattr`, which were `other`. glibc's `stat()` calls
+  `newfstatat` on aarch64, and on x86_64 since glibc 2.33, so there `stat()`
+  calls move from `other` to `filesystem`. To compare with a recording from a
+  5.x agent, or any before 6.0.0-alpha.224, compare the sum of `filesystem`,
+  `metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+  `other` in each recording, leaving out the classes it does not have; for
+  `syscall_latency`, merge the histograms of those classes before taking a
+  quantile. For a later agent, `filesystem`, `metadata` and `other` are
+  enough. The Syscall and cgroups sections chart the new class. (#1533)
+
 - `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
   `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
   `syscall_latency`, so a rate of exec attempts or of task creation can be
   read. `op="process"` falls by the calls that moved, and `op="other"` by
-  `clone3`, which `pthread_create()` tries first in recent glibc. To compare
-  with a recording from an earlier agent, compare the sum of `process`,
-  `exec`, `clone` and `other` (and `transfer`, for a 5.x agent or one
-  before 6.0.0-alpha.217) with its sum of `process` and `other`; for
-  `syscall_latency`, merge the histograms before taking a quantile. The
+  `clone3`, which `pthread_create()` tries first in recent glibc. The entry
+  for `op="metadata"` says how to compare with an earlier recording. The
   Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
   what their latencies hold. (#1585)
 
-- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
-  as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`
-  and `syscall_latency`, so `op="other"` falls on hosts that make these
-  calls. To compare `other` with an earlier recording, add the `transfer`
-  counts to it; for `syscall_latency`, merge the two histograms before taking
-  a quantile, since quantiles do not add. The Syscall and cgroups sections
-  chart the new class. (#1143)
+- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted as
+  `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so `op="other"` falls on hosts that make these calls. The
+  entry for `op="metadata"` says how to compare with an earlier recording. The
+  Syscall and cgroups sections chart the new class. (#1143)
 
 - **The MCP `query` tool returns at most 200 points or buckets per matrix
   series by default.** A series of more than `points` points (default 200) comes back
