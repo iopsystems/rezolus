@@ -2383,35 +2383,51 @@ host-wide counters with no labels. Linux only.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|
-| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
+| `network_drop` | Packets freed with a drop reason that marks a device, resource, checksum, size or routing problem: `DEV_HDR`, `DEV_READY`, `FULL_RING`, `NOMEM`, `SOCKET_RCVBUFF`, `PROTO_MEM`, `CPU_BACKLOG`, `QDISC_DROP`, `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT`, `QDISC_BURST_DROP`, the `*_CSUM` reasons, `PKT_TOO_BIG`, `PKT_TOO_SMALL`, `HDR_TRUNC`, `IP_INHDR`, `NEIGH_CREATEFAIL`, `NEIGH_FAILED`, `NEIGH_QUEUEFULL`, `NEIGH_DEAD`, `IP_OUTNOROUTES` and `IP_INNOROUTES`. See below for how the reasons are matched | |
 | `network_transmit_complete` | Calls to a network device's transmit function that it accepted, one per buffer (a TSO buffer is counted once), summed over every device a packet passes through | |
 | `network_transmit_busy` | Calls to a network device's transmit function that returned non-zero: busy (the buffer is requeued and counted again when accepted), dropped, or an error; one per buffer, summed over every device a packet passes through | |
 | `network_transmit_timeout` | Transmit timeouts: the kernel's watchdog found a transmit queue stopped for longer than the device's timeout and called the driver's timeout handler | |
 
 `network_drop` comes from the `skb:kfree_skb` tracepoint and needs Linux 5.17
 or later, where the tracepoint carries a drop reason; on an older kernel it
-stays at zero. The reasons are matched by name against the running kernel; one
-the kernel does not define is not counted (5.17 defines only `PKT_TOO_SMALL`,
-`TCP_CSUM` and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and
-`IP_INNOROUTES`; 7.4 removed `HDR_TRUNC`). Other reasons, such as a packet with
-no socket to receive it, TCP sequence checks and netfilter drops, are not
-counted. `QDISC_DROP` includes packets dropped by a tc filter on a classful
-qdisc such as `htb`, but not by one on `clsact` or `ingress`, whose reasons are
-`TC_INGRESS` and `TC_EGRESS`.
+stays at zero. The reasons are matched by name: at start the agent reads the
+value of each from `enum skb_drop_reason` in the kernel's BTF (or the
+`btf_path` file) into a table the BPF program indexes. A reason the kernel
+does not define is not counted (5.17 defines only `PKT_TOO_SMALL`, `TCP_CSUM`
+and `UDP_CSUM`; 5.18 lacks `ICMP_CSUM`, `PKT_TOO_BIG` and `IP_INNOROUTES`;
+`QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT` exist from 6.14 to
+7.0, `QDISC_BURST_DROP` from 6.19; 7.4 removed `HDR_TRUNC`), and neither is a
+reason whose value is 256 or more, which the agent logs. Other reasons, such
+as a packet with no socket to receive it, TCP sequence checks and netfilter
+drops, are not counted. `QDISC_DROP` includes packets dropped by a tc filter
+on a classful qdisc such as `htb`, but not by one on `clsact` or `ingress`,
+whose reasons are `TC_INGRESS` and `TC_EGRESS`.
 
-Which qdisc drops are counted depends on the kernel:
+A qdisc drop is counted when the queue is out of room, and not when the qdisc
+drops a packet to signal congestion (active queue management), as far as the
+kernel's reasons tell the two apart. Which qdisc drops are counted depends on
+the kernel:
 
-| Linux | Counted, as `QDISC_DROP` | Not counted |
-|-------|--------------------------|-------------|
+| Linux | Counted | Not counted |
+|-------|---------|-------------|
 | 5.17 | None | All: they carry no reason |
-| 5.18 to 6.13 | Drops at enqueue, such as a full queue | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
-| 6.14 to 7.0 | Drops at enqueue by qdiscs that give no reason of their own: `pfifo`, `htb`, `tbf`, `sfq` and others, and `pfifo_fast` up to 6.16 | Drops with the qdisc's own reason: queue limit and congestion drops by `fq`, `fq_codel`, `codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`, and a full `pfifo_fast` queue from 6.17 |
-| 7.1 and later | Drops at enqueue, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`) | Drops at dequeue by those four under a software parent such as `htb` or `prio` |
+| 5.18 to 6.13 | Drops at enqueue, as `QDISC_DROP`: a full queue, and congestion drops at enqueue by `pie`, `fq_pie`, `red`, `sfb`, `gred`, `choke` and `sfq` (with its RED options) | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
+| 6.14 to 7.0 | `QDISC_DROP`: drops at enqueue by qdiscs that give no reason of their own, such as `pfifo`, `bfifo`, `htb`, `tbf` and `sfq`, and `pfifo_fast` up to 6.16. This includes the congestion drops of `choke` and of `sfq` with its RED options, which give no reason of their own. `QDISC_OVERLIMIT`: a full queue or memory limit of `pfifo_fast` (from 6.17), `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `gred` and `dualpi2`, and the drops by `red` and `sfb` listed below. `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`: `fq`'s per-band and per-flow packet limits. `QDISC_BURST_DROP` (from 6.19) | `QDISC_CONGESTED`: congestion drops by `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`. `CAKE_FLOOD`: `cake`'s drops of an unresponsive flow. `DUALPI2_STEP_DROP` (from 6.17). `FQ_HORIZON_LIMIT`: `fq` refusing a packet timestamped beyond its horizon, which is a limit on how far ahead a sender may schedule, not on room in the queue |
+| 7.1 and later | `QDISC_DROP`: every drop at enqueue, full queue and congestion alike, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`). `QDISC_BURST_DROP` | Drops at dequeue by those four under a software parent such as `htb` or `prio`, which carry a qdisc reason (`QDISC_DROP_CONGESTED`, `QDISC_DROP_FLOOD_PROTECTION`, `QDISC_DROP_L4S_STEP_NON_ECN`) |
 
-The reasons not counted on 6.14 to 7.0 are `QDISC_OVERLIMIT`,
-`QDISC_CONGESTED`, `CAKE_FLOOD`, `FQ_BAND_LIMIT`, `FQ_FLOW_LIMIT`,
-`FQ_HORIZON_LIMIT` and, from 6.17, `DUALPI2_STEP_DROP`. `QDISC_BURST_DROP`
-(from 6.19, the `net.core.qdisc_max_burst` limit) is never counted.
+On 6.14 to 7.0 `QDISC_OVERLIMIT` is not only a full queue: `red` gives it to a
+packet it drops because the average queue is above its maximum threshold (with
+`harddrop`, without `ecn`, or with `ecn` but not `nodrop` when the packet is
+not ECN-capable), and `sfb` to a packet dropped because the flow's bins are full or because it is over `sfb`'s rate limit for an
+unresponsive flow; these are counted. `gred` gives the same drop as `red`'s
+`QDISC_CONGESTED`, which is not.
+
+From 7.1 the kernel reports every qdisc drop that goes through the qdisc's
+free list as `QDISC_DROP`, and gives the qdisc's own reason only on the
+`qdisc:qdisc_drop` tracepoint. `network_drop` therefore counts congestion
+drops at enqueue, and congestion drops at dequeue by a qdisc attached directly
+to a device queue. They cannot be told apart from a full queue on the
+`skb:kfree_skb` tracepoint.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a

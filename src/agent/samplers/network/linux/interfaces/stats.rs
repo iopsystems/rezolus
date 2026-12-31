@@ -62,7 +62,7 @@ pub static BPF_RECURSION_MISSES: CounterGroup =
 
 #[metric(
     name = "network_drop",
-    description = "Packets freed with a drop reason that indicates a device error, resource exhaustion, a checksum error, a malformed packet, or a neighbour or route failure (23 reasons). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
+    description = "Packets freed with a drop reason that indicates a device error, resource exhaustion (including a full qdisc queue, and a qdisc's congestion drops on kernels that report them with the same reason), a checksum error, a malformed packet, or a neighbour or route failure (27 reasons). A reason the running kernel does not define is not counted. Linux 5.17 and later.",
     metadata = { unit = "packets", acq_group = "network_interfaces_counters" }
 )]
 pub static NETWORK_DROP: LazyCounter = LazyCounter::new(Counter::default);
