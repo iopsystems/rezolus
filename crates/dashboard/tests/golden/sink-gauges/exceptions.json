@@ -12,7 +12,7 @@
       "subgroups": [
         {
           "name": "Throttle Duration",
-          "description": "How long each throttle lasted, host-wide: one value per throttle of one cgroup's runqueue on one CPU, so a cgroup throttled on four CPUs adds four values. A throttle is recorded when it ends, so one still in progress is not shown. The Throttle Events and Throttled Time plots and the Cgroups page say which cgroup was throttled; this says whether the time came from a few long throttles or many short ones.",
+          "description": "How long each throttle lasted, host-wide: one value per throttle of one cgroup's runqueue on one CPU, added when the throttle ends. The per-cgroup Throttled Time plots and the Cgroups page show which cgroup was throttled.",
           "plots": [
             {
               "data": [],

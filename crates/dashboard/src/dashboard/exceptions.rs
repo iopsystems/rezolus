@@ -193,11 +193,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         let duration = throttle.subgroup("Throttle Duration");
         duration.describe(
             "How long each throttle lasted, host-wide: one value per throttle of one \
-             cgroup's runqueue on one CPU, so a cgroup throttled on four CPUs adds four \
-             values. A throttle is recorded when it ends, so one still in progress is not \
-             shown. The Throttle Events and Throttled Time plots and the Cgroups page say \
-             which cgroup was throttled; this says whether the time came from a few long \
-             throttles or many short ones.",
+             cgroup's runqueue on one CPU, added when the throttle ends. The per-cgroup \
+             Throttled Time plots and the Cgroups page show which cgroup was throttled.",
         );
         duration.plot_promql_full(
             Plot::histogram_latency("Throttle Duration", "cpu-throttle-duration")

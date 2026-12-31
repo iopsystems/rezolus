@@ -123,11 +123,8 @@ struct {
     __uint(max_entries, MAX_CGROUPS);
 } bandwidth_throttled_time SEC(".maps");
 
-// Host-wide histogram of throttle durations: one value per throttle of one
-// cgroup's runqueue on one CPU, from throttle to unthrottle, in nanoseconds,
-// added when the throttle ends. Per-CPU sliced (HISTOGRAM_SLICES), as every
-// histogram is, so CPUs unthrottling at once (distribute_cfs_runtime, the
-// period timer) do not share a cache line.
+// Host-wide throttle durations in nanoseconds, one value per throttle of one
+// cgroup's runqueue on one CPU.
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(map_flags, BPF_F_MMAPABLE);
@@ -355,15 +352,9 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     if (!start_ts || *start_ts == 0)
         return 0;
 
-    // One unthrottle per throttle that took effect, so the count, the time
-    // and the histogram are all added here, when the throttle ends.
-    //
-    // The histogram shares the early returns above. The cgroup id check is
-    // needed anyway: an id at or above MAX_CGROUPS has no throttle_start slot,
-    // and handle_throttle_cfs_rq stamps none. The serial-number check is not
-    // needed for a host-wide value, but sharing it keeps the histogram's count
-    // equal to the sum of throttled_count over cgroups, and its sum to the sum
-    // of throttled_time, so the two can be checked against each other.
+    // The count, the time and the histogram are added here, when the throttle
+    // ends. From v6.18 unthrottle_cfs_rq can return with the runqueue still
+    // throttled; the throttle is then recorded up to this first call only.
     u64 now = bpf_ktime_get_ns();
     u64 duration = now - *start_ts;
     array_add(&throttled_time, cgroup_id, duration);

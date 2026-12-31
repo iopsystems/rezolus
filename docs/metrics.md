@@ -27,7 +27,8 @@ host-level series are unchanged.
 | `xfs_log` | off | `cgroup_xfs_log_waits`, `cgroup_xfs_log_wait_time` |
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
 
-`cpu_bandwidth` has no option: all of its series are per cgroup.
+`cpu_bandwidth` has no option: all of its series but
+`cpu_throttle_duration` are per cgroup.
 
 What the path costs, per run of each hook, measured with
 `kernel.bpf_stats_enabled` under `perf bench sched pipe`, `perf bench syscall
@@ -377,23 +378,15 @@ not account for a CPU quota (`cgroup_cpu_bandwidth_quota`), which limits CPU
 time on those CPUs.
 
 `cpu_throttle_duration` is one histogram for the whole host. The bandwidth
-controller throttles a cgroup per CPU: each CPU's runqueue of the cgroup is
-throttled and unthrottled on its own, so one value is the time one CPU's
-runqueue of one cgroup stayed throttled, and a cgroup throttled on four CPUs in
-one period adds four values. A value is recorded when the throttle ends, so a
-throttle still in progress is not in the histogram until it ends, and one that
-lasts across several reads appears all at once. It records the same throttles
-as `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time`, at the same moment:
-its count rises with the sum of `cgroup_cpu_throttled` over cgroups, and its
-sum, within the bucket error, with the sum of `cgroup_cpu_throttled_time`
-(they are read separately, so one read can differ by the throttles that ended
-between them).
-The per-cgroup totals tell which cgroup was throttled; the histogram tells how
-long the throttles were, so a few long throttles can be told from many short
-ones with the same total. It has no cgroup label, so it does not say which
-cgroup the long ones came from. Like the per-cgroup totals, it leaves out
-cgroups whose id is 4096 or higher, and a throttle that began before the agent
-started.
+controller throttles each CPU's runqueue of a cgroup separately, so a cgroup
+throttled on four CPUs adds four values. A value is added when the throttle
+ends. Each throttle also adds one to `cgroup_cpu_throttled` and its length to
+`cgroup_cpu_throttled_time`; those are zeroed when a cgroup id is reused, and
+the histogram is not. Values are bucketed to within 6.25%. Cgroups whose id is
+4096 or higher, and throttles that began before the agent started, are left
+out. From kernel 6.18 the kernel can try to end a throttle and leave it in
+place, when a task still running in the kernel has used the new runtime; the
+value then stops at the first attempt, here and in `cgroup_cpu_throttled_time`.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from

@@ -39,8 +39,7 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   The per-cgroup `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time` say
   which cgroup was throttled; this says whether the time came from a few long
   throttles or many short ones. Charted as Throttle Duration under CPU
-  Throttling on the Exceptions page. No probe is added: it is recorded where
-  the sampler already ends a throttle. (#1740)
+  Throttling on the Exceptions page. (#1740)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent
