@@ -32,6 +32,19 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The viewer's expanded chart of a host-wide counter that is also recorded
+  per cgroup (CPU usage, runqueue wait, uninterruptible wait, context
+  switches, migrations in one direction, syscalls, cycles, instructions,
+  page cache reads and pages added, ext4 operations, XFS log waits of space
+  or force) has a Top cgroups panel, closed by default
+  (`contributors=1` in the link opens it). It lists the ten cgroups that
+  counted the most over the range in view, each with its value and its share
+  of the host's value, the rest summed, and the part no cgroup accounts for,
+  or by how much the cgroups exceed the host. The chart's query must be a
+  plain sum of the counter, filtered only on labels both sides carry; other
+  charts, histogram charts and recordings without per-cgroup series show
+  nothing new. In a combined view it names the recording it reads, and in a
+  comparison it reads the baseline, which the expanded chart draws.
 - The viewer's expanded chart has a Fidelity panel, closed by default
   (`fidelity=1` in the link opens it). It says whether the chart shows its
   samples faithfully, and if not why, in words: a sampler read less often
