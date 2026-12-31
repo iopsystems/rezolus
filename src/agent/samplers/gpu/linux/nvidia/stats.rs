@@ -185,8 +185,8 @@ pub static GPU_TENSOR_UTILIZATION_DFMA: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 // Video engines: NVENC, NVDEC, NVJPG and OFA. Each utilization is the percent
 // of NVML's own sampling period the engine was busy; that period is recorded
-// beside it as `gpu_utilization_sampling_period`, because it is NVML's choice
-// and need not match the agent's sampling interval.
+// beside it as `gpu_video_utilization_sampling_period`. NVML chooses the
+// period.
 
 #[metric(
     name = "gpu_encoder_utilization",
@@ -217,28 +217,28 @@ pub static GPU_JPG_UTILIZATION: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 pub static GPU_OFA_UTILIZATION: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
-    name = "gpu_utilization_sampling_period",
+    name = "gpu_video_utilization_sampling_period",
     description = "The period, in nanoseconds, over which NVML computed the encoder utilization.",
     metadata = { vendor = "nvidia", engine = "encoder", unit = "nanoseconds", acq_group = "gpu_nvidia_devices" }
 )]
 pub static GPU_ENCODER_SAMPLING_PERIOD: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
-    name = "gpu_utilization_sampling_period",
+    name = "gpu_video_utilization_sampling_period",
     description = "The period, in nanoseconds, over which NVML computed the decoder utilization.",
     metadata = { vendor = "nvidia", engine = "decoder", unit = "nanoseconds", acq_group = "gpu_nvidia_devices" }
 )]
 pub static GPU_DECODER_SAMPLING_PERIOD: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
-    name = "gpu_utilization_sampling_period",
+    name = "gpu_video_utilization_sampling_period",
     description = "The period, in nanoseconds, over which NVML computed the JPEG engine utilization.",
     metadata = { vendor = "nvidia", engine = "jpg", unit = "nanoseconds", acq_group = "gpu_nvidia_devices" }
 )]
 pub static GPU_JPG_SAMPLING_PERIOD: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
-    name = "gpu_utilization_sampling_period",
+    name = "gpu_video_utilization_sampling_period",
     description = "The period, in nanoseconds, over which NVML computed the optical flow accelerator utilization.",
     metadata = { vendor = "nvidia", engine = "ofa", unit = "nanoseconds", acq_group = "gpu_nvidia_devices" }
 )]
@@ -253,14 +253,14 @@ pub static GPU_ENCODER_SESSIONS: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
     name = "gpu_encoder_fps_average",
-    description = "The trailing average frames per second across active encoder sessions. Absent with no session.",
+    description = "The trailing average frames per second of all active encoder sessions. Absent when the session count is 0.",
     metadata = { vendor = "nvidia", unit = "frames/second", acq_group = "gpu_nvidia_devices" }
 )]
 pub static GPU_ENCODER_FPS_AVERAGE: GaugeGroup = GaugeGroup::new(MAX_GPUS);
 
 #[metric(
     name = "gpu_encoder_latency_average",
-    description = "The average encode latency, in nanoseconds, across active encoder sessions. Absent with no session.",
+    description = "The average encode latency, in nanoseconds. Absent when the session count is 0.",
     metadata = { vendor = "nvidia", unit = "nanoseconds", acq_group = "gpu_nvidia_devices" }
 )]
 pub static GPU_ENCODER_LATENCY_AVERAGE: GaugeGroup = GaugeGroup::new(MAX_GPUS);

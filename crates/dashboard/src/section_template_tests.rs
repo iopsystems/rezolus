@@ -773,7 +773,7 @@ const NVIDIA_VIDEO: [&str; 8] = [
     "gpu_encoder_sessions",
     "gpu_encoder_fps_average",
     "gpu_encoder_latency_average",
-    "gpu_utilization_sampling_period",
+    "gpu_video_utilization_sampling_period",
 ];
 
 /// One NVIDIA GPU recording every video-engine metric.
@@ -782,7 +782,7 @@ fn nvidia_video() -> Catalog {
     let mut out = Catalog::default();
     out.gauges.insert("gpu_utilization".into(), vec![gpu()]);
     for name in NVIDIA_VIDEO {
-        if name == "gpu_utilization_sampling_period" {
+        if name == "gpu_video_utilization_sampling_period" {
             out.gauges.insert(
                 name.into(),
                 ["encoder", "decoder", "jpg", "ofa"]

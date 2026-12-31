@@ -660,7 +660,7 @@
         },
         {
           "name": "Encoder Sessions",
-          "description": "Active encoder sessions, and their average frame rate and encode latency. The averages are absent while there is no session.",
+          "description": "Active encoder sessions, their average frame rate, and the average encode latency NVML reports. The averages are absent while the session count is 0.",
           "plots": [
             {
               "data": [],
@@ -734,7 +734,7 @@
                   "value_label": null
                 }
               },
-              "promql_query": "sum by (id, vendor, engine) (gpu_utilization_sampling_period) / 1000000000"
+              "promql_query": "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period) / 1000000000"
             }
           ]
         }

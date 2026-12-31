@@ -488,8 +488,8 @@ fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
 
     let sessions = video.subgroup("Encoder Sessions");
     sessions.describe(
-        "Active encoder sessions, and their average frame rate and encode latency. The \
-         averages are absent while there is no session.",
+        "Active encoder sessions, their average frame rate, and the average encode latency \
+         NVML reports. The averages are absent while the session count is 0.",
     );
     sessions.plot_promql(
         Plot::gauge("Sessions", "video-encoder-sessions", Unit::Count),
@@ -511,7 +511,8 @@ fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
     );
     period.plot_promql(
         Plot::gauge("Sampling Period", "video-sampling-period", Unit::Time),
-        "sum by (id, vendor, engine) (gpu_utilization_sampling_period) / 1000000000".to_string(),
+        "sum by (id, vendor, engine) (gpu_video_utilization_sampling_period) / 1000000000"
+            .to_string(),
     );
 
     view.group(video);

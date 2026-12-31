@@ -20,7 +20,11 @@ pub const JPG_UTILIZATION: &str = "jpg_utilization";
 pub const OFA_UTILIZATION: &str = "ofa_utilization";
 pub const ENCODER_STATS: &str = "encoder_stats";
 
-/// How an NVML query answered, as far as the startup line cares.
+/// What the startup line names in place of the encoder queries on a GPU whose
+/// startup probe found no encoder (see [`encoder_absent`]).
+pub const NO_ENCODER: &str = "encoder (no H.264 or HEVC encoder)";
+
+/// How an NVML query answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// The query returned a value.
@@ -48,6 +52,33 @@ pub fn unsupported_names(answers: &[(&'static str, Answer)]) -> Vec<String> {
             Answer::Value | Answer::Failed => None,
         })
         .collect()
+}
+
+/// Whether the startup probe found no encoder: every encoder type
+/// `nvmlDeviceGetEncoderCapacity` was asked about answered `NOT_SUPPORTED`,
+/// which `nvml.h` documents as the device not supporting that type. Any
+/// other answer (a value, including a capacity of 0, or an error) does not
+/// count as absent, and no answers at all is not absent either.
+pub fn encoder_absent(capacities: &[Answer]) -> bool {
+    !capacities.is_empty() && capacities.iter().all(|a| *a == Answer::NotSupported)
+}
+
+/// The names the startup line gives for the video queries: those of
+/// [`unsupported_names`], except that on a GPU without an encoder the two
+/// encoder queries, which the sampler does not make, are named once as
+/// [`NO_ENCODER`].
+pub fn startup_names(no_encoder: bool, answers: &[(&'static str, Answer)]) -> Vec<String> {
+    if !no_encoder {
+        return unsupported_names(answers);
+    }
+    let rest: Vec<(&'static str, Answer)> = answers
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name != ENCODER_UTILIZATION && *name != ENCODER_STATS)
+        .collect();
+    let mut names = vec![NO_ENCODER.to_string()];
+    names.extend(unsupported_names(&rest));
+    names
 }
 
 /// One answer of a utilization query (`nvmlDeviceGet{Encoder,Decoder,Jpg,
@@ -83,10 +114,9 @@ pub struct EncoderStats {
 /// The gauge values for `nvmlDeviceGetEncoderStats`: the session count, the
 /// average FPS, and the average latency in nanoseconds.
 ///
-/// NVML defines both averages over the active sessions and says nothing of
-/// their value when there is none. With no session there is nothing to
-/// average, so they are absent then, rather than a 0 that would read as a
-/// measured stall; the session count of 0 is recorded and says why.
+/// NVML defines the average FPS over all active sessions, and does not say
+/// what the average latency covers or what either reads with no session.
+/// Both are absent when the session count is 0.
 pub fn encoder_stats_gauges(reading: Option<EncoderStats>) -> [Option<i64>; 3] {
     match reading {
         None => [None, None, None],
@@ -99,8 +129,86 @@ pub fn encoder_stats_gauges(reading: Option<EncoderStats>) -> [Option<i64>; 3] {
     }
 }
 
+/// What the video queries of one refresh gave for one GPU. `None` is a query
+/// that gave no value, was not made, or a GPU that could not be opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Readings {
+    pub encoder: Option<Utilization>,
+    pub decoder: Option<Utilization>,
+    pub jpg: Option<Utilization>,
+    pub ofa: Option<Utilization>,
+    pub encoder_stats: Option<EncoderStats>,
+}
+
+impl Readings {
+    /// Every query without a value: what a GPU that cannot be opened gives.
+    pub const NONE: Readings = Readings {
+        encoder: None,
+        decoder: None,
+        jpg: None,
+        ofa: None,
+        encoder_stats: None,
+    };
+}
+
+/// A per-GPU gauge: set slot `id` to a value, or leave it unpublished.
+pub trait Slot {
+    fn set_or_unset(&self, id: usize, value: Option<i64>);
+}
+
+/// The eleven gauges the video queries write, by what each holds.
+pub struct Gauges<'a, G> {
+    pub encoder_utilization: &'a G,
+    pub encoder_sampling_period: &'a G,
+    pub decoder_utilization: &'a G,
+    pub decoder_sampling_period: &'a G,
+    pub jpg_utilization: &'a G,
+    pub jpg_sampling_period: &'a G,
+    pub ofa_utilization: &'a G,
+    pub ofa_sampling_period: &'a G,
+    pub encoder_sessions: &'a G,
+    pub encoder_fps_average: &'a G,
+    pub encoder_latency_average: &'a G,
+}
+
+/// Write one GPU's readings to every one of `gauges`' slot `id`: a value
+/// where its query gave one, unset everywhere else, so that nothing from an
+/// earlier refresh is left standing.
+pub fn write<G: Slot>(gauges: &Gauges<'_, G>, id: usize, readings: &Readings) {
+    for (reading, percent, period) in [
+        (
+            readings.encoder,
+            gauges.encoder_utilization,
+            gauges.encoder_sampling_period,
+        ),
+        (
+            readings.decoder,
+            gauges.decoder_utilization,
+            gauges.decoder_sampling_period,
+        ),
+        (
+            readings.jpg,
+            gauges.jpg_utilization,
+            gauges.jpg_sampling_period,
+        ),
+        (
+            readings.ofa,
+            gauges.ofa_utilization,
+            gauges.ofa_sampling_period,
+        ),
+    ] {
+        let (p, s) = utilization_gauges(reading);
+        percent.set_or_unset(id, p);
+        period.set_or_unset(id, s);
+    }
+    let [sessions, fps, latency] = encoder_stats_gauges(readings.encoder_stats);
+    gauges.encoder_sessions.set_or_unset(id, sessions);
+    gauges.encoder_fps_average.set_or_unset(id, fps);
+    gauges.encoder_latency_average.set_or_unset(id, latency);
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -169,5 +277,122 @@ mod tests {
             [Some(0), None, None]
         );
         assert_eq!(encoder_stats_gauges(None), [None, None, None]);
+    }
+
+    #[test]
+    fn the_encoder_is_absent_only_when_every_type_is_not_supported() {
+        use Answer::*;
+        assert!(encoder_absent(&[NotSupported, NotSupported]));
+        // A capacity of 0 is a value, not an absent encoder.
+        assert!(!encoder_absent(&[NotSupported, Value]));
+        assert!(!encoder_absent(&[Value, Value]));
+        // An error is not documented as absence.
+        assert!(!encoder_absent(&[NotSupported, Failed]));
+        assert!(!encoder_absent(&[NotSupported, NoSymbol]));
+        assert!(!encoder_absent(&[]));
+    }
+
+    #[test]
+    fn without_an_encoder_the_startup_line_names_it_once() {
+        let answers = [
+            (ENCODER_UTILIZATION, Answer::NotSupported),
+            (DECODER_UTILIZATION, Answer::Value),
+            (JPG_UTILIZATION, Answer::NotSupported),
+            (OFA_UTILIZATION, Answer::Value),
+            (ENCODER_STATS, Answer::Value),
+        ];
+        assert_eq!(
+            startup_names(true, &answers),
+            vec![NO_ENCODER.to_string(), "jpg_utilization".to_string()]
+        );
+        assert_eq!(
+            startup_names(false, &answers),
+            vec![
+                "encoder_utilization".to_string(),
+                "jpg_utilization".to_string()
+            ]
+        );
+    }
+
+    /// Eleven per-GPU slots with a distinct sentinel each, so a test can tell
+    /// which gauge got which value.
+    struct Fake(std::cell::RefCell<[Option<i64>; 2]>);
+
+    impl Slot for Fake {
+        fn set_or_unset(&self, id: usize, value: Option<i64>) {
+            self.0.borrow_mut()[id] = value;
+        }
+    }
+
+    fn fakes() -> [Fake; 11] {
+        std::array::from_fn(|_| Fake(std::cell::RefCell::new([None; 2])))
+    }
+
+    fn gauges(f: &[Fake; 11]) -> Gauges<'_, Fake> {
+        Gauges {
+            encoder_utilization: &f[0],
+            encoder_sampling_period: &f[1],
+            decoder_utilization: &f[2],
+            decoder_sampling_period: &f[3],
+            jpg_utilization: &f[4],
+            jpg_sampling_period: &f[5],
+            ofa_utilization: &f[6],
+            ofa_sampling_period: &f[7],
+            encoder_sessions: &f[8],
+            encoder_fps_average: &f[9],
+            encoder_latency_average: &f[10],
+        }
+    }
+
+    /// Readings with a distinct value in every field.
+    pub(crate) fn distinct() -> Readings {
+        Readings {
+            encoder: Some(Utilization {
+                percent: 11,
+                period_us: 1_001,
+            }),
+            decoder: Some(Utilization {
+                percent: 22,
+                period_us: 2_002,
+            }),
+            jpg: Some(Utilization {
+                percent: 33,
+                period_us: 3_003,
+            }),
+            ofa: Some(Utilization {
+                percent: 44,
+                period_us: 4_004,
+            }),
+            encoder_stats: Some(EncoderStats {
+                sessions: 5,
+                average_fps: 66,
+                average_latency_us: 7_007,
+            }),
+        }
+    }
+
+    /// What [`distinct`] writes, in the order of [`fakes`].
+    pub(crate) const DISTINCT: [i64; 11] = [
+        11, 1_001_000, 22, 2_002_000, 33, 3_003_000, 44, 4_004_000, 5, 66, 7_007_000,
+    ];
+
+    fn slot(f: &[Fake; 11], id: usize) -> Vec<Option<i64>> {
+        f.iter().map(|g| g.0.borrow()[id]).collect()
+    }
+
+    #[test]
+    fn write_sets_each_gauge_of_one_gpu_and_unsets_them_without_readings() {
+        let f = fakes();
+        let g = gauges(&f);
+        write(&g, 1, &distinct());
+        assert_eq!(slot(&f, 1), DISTINCT.map(Some).to_vec());
+        assert_eq!(slot(&f, 0), vec![None; 11]);
+
+        // A GPU that could not be opened keeps nothing from before.
+        write(&g, 1, &Readings::NONE);
+        assert_eq!(slot(&f, 1), vec![None; 11]);
+
+        write(&g, 1, &distinct());
+        assert_eq!(slot(&f, 1), DISTINCT.map(Some).to_vec());
     }
 }

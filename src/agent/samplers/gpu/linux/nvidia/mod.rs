@@ -23,11 +23,64 @@ const MHZ: i64 = 1_000_000;
 /// GaugeGroup's unset sentinel: a slot holding it is not published.
 const UNSET: i64 = i64::MIN;
 
-/// Set `metric`'s slot `id` to `value`, or leave it unpublished when there
-/// is none, so that a query which gave no value this time is absent from
-/// the snapshot rather than holding an earlier value.
-fn set_or_unset(metric: &GaugeGroup, id: usize, value: Option<i64>) {
-    metric.set(id, value.unwrap_or(UNSET));
+impl video::Slot for GaugeGroup {
+    /// Set slot `id` to `value`, or leave it unpublished when there is none,
+    /// so that a query which gave no value this time is absent from the
+    /// snapshot rather than holding an earlier value.
+    fn set_or_unset(&self, id: usize, value: Option<i64>) {
+        self.set(id, value.unwrap_or(UNSET));
+    }
+}
+
+/// The video-engine gauges, by what each holds.
+static VIDEO_GAUGES: video::Gauges<'static, GaugeGroup> = video::Gauges {
+    encoder_utilization: &GPU_ENCODER_UTILIZATION,
+    encoder_sampling_period: &GPU_ENCODER_SAMPLING_PERIOD,
+    decoder_utilization: &GPU_DECODER_UTILIZATION,
+    decoder_sampling_period: &GPU_DECODER_SAMPLING_PERIOD,
+    jpg_utilization: &GPU_JPG_UTILIZATION,
+    jpg_sampling_period: &GPU_JPG_SAMPLING_PERIOD,
+    ofa_utilization: &GPU_OFA_UTILIZATION,
+    ofa_sampling_period: &GPU_OFA_SAMPLING_PERIOD,
+    encoder_sessions: &GPU_ENCODER_SESSIONS,
+    encoder_fps_average: &GPU_ENCODER_FPS_AVERAGE,
+    encoder_latency_average: &GPU_ENCODER_LATENCY_AVERAGE,
+};
+
+/// Write GPU `id`'s video readings to every video gauge, unsetting each one
+/// without a reading.
+fn write_video(id: usize, readings: &video::Readings) {
+    video::write(&VIDEO_GAUGES, id, readings);
+}
+
+/// Make the video queries for one GPU. The encoder queries are not made on
+/// a GPU whose startup probe found no encoder.
+fn read_video(nvml: &Nvml, device: &nvml_wrapper::Device<'_>, encoder: bool) -> video::Readings {
+    video::Readings {
+        encoder: if encoder {
+            device.encoder_utilization().map(utilization).ok()
+        } else {
+            None
+        },
+        decoder: device.decoder_utilization().map(utilization).ok(),
+        jpg: jpg_utilization(nvml, device).ok(),
+        ofa: ofa_utilization(nvml, device).ok(),
+        encoder_stats: if encoder {
+            device.encoder_stats().map(encoder_stats).ok()
+        } else {
+            None
+        },
+    }
+}
+
+/// Whether the startup probe finds no encoder on `device`: every encoder
+/// type `nvml-wrapper` knows (H.264 and HEVC) answers `NOT_SUPPORTED` to
+/// `nvmlDeviceGetEncoderCapacity`.
+fn no_encoder(device: &nvml_wrapper::Device<'_>) -> bool {
+    video::encoder_absent(&[
+        answer(&device.encoder_capacity(EncoderType::H264)),
+        answer(&device.encoder_capacity(EncoderType::HEVC)),
+    ])
 }
 
 fn utilization(info: nvml_wrapper::structs::device::UtilizationInfo) -> video::Utilization {
@@ -155,6 +208,7 @@ fn unsupported_queries(
     nvml: &Nvml,
     device: &nvml_wrapper::Device<'_>,
     tegra_soc: bool,
+    no_encoder: bool,
 ) -> Vec<String> {
     fn check<T>(name: &'static str, result: Result<T, NvmlError>, out: &mut Vec<&'static str>) {
         if matches!(result, Err(NvmlError::NotSupported)) {
@@ -214,25 +268,41 @@ fn unsupported_queries(
     );
     check("utilization_rates", device.utilization_rates(), &mut out);
     let mut out: Vec<String> = out.into_iter().map(String::from).collect();
-    out.extend(video::unsupported_names(&[
-        (
-            video::ENCODER_UTILIZATION,
-            answer(&device.encoder_utilization()),
-        ),
-        (
-            video::DECODER_UTILIZATION,
-            answer(&device.decoder_utilization()),
-        ),
-        (
-            video::JPG_UTILIZATION,
-            answer(&jpg_utilization(nvml, device)),
-        ),
-        (
-            video::OFA_UTILIZATION,
-            answer(&ofa_utilization(nvml, device)),
-        ),
-        (video::ENCODER_STATS, answer(&device.encoder_stats())),
-    ]));
+    // Without an encoder the two encoder queries are not made; `startup_names`
+    // names the encoder in their place, so the answer given here is unused.
+    out.extend(video::startup_names(
+        no_encoder,
+        &[
+            (
+                video::ENCODER_UTILIZATION,
+                if no_encoder {
+                    Answer::Value
+                } else {
+                    answer(&device.encoder_utilization())
+                },
+            ),
+            (
+                video::DECODER_UTILIZATION,
+                answer(&device.decoder_utilization()),
+            ),
+            (
+                video::JPG_UTILIZATION,
+                answer(&jpg_utilization(nvml, device)),
+            ),
+            (
+                video::OFA_UTILIZATION,
+                answer(&ofa_utilization(nvml, device)),
+            ),
+            (
+                video::ENCODER_STATS,
+                if no_encoder {
+                    Answer::Value
+                } else {
+                    answer(&device.encoder_stats())
+                },
+            ),
+        ],
+    ));
     out
 }
 
@@ -265,6 +335,9 @@ struct NvidiaInner {
     /// but only partly describes. Probed once at init — the device tree is
     /// fixed for the life of the process.
     tegra_soc: bool,
+    /// Per GPU, whether the startup probe found an encoder (see
+    /// `no_encoder`). Probed once at init.
+    encoder: Vec<bool>,
 }
 
 impl NvidiaInner {
@@ -294,6 +367,16 @@ impl NvidiaInner {
 
         let tegra_soc = crate::common::is_tegra_soc();
 
+        // A GPU that cannot be opened here is probed as having an encoder, so
+        // its encoder queries are still made if it can be opened later.
+        let encoder: Vec<bool> = (0..devices)
+            .map(|id| {
+                nvml.device_by_index(id as _)
+                    .map(|device| !no_encoder(&device))
+                    .unwrap_or(true)
+            })
+            .collect();
+
         // Name, once, the queries each device reports as NOT_SUPPORTED. The
         // refresh skips a failed query, so its metric has no value either
         // way; this line names the ones NVML reported as unsupported when the
@@ -302,7 +385,7 @@ impl NvidiaInner {
         // that error, not as unsupported.
         for id in 0..devices {
             if let Ok(device) = nvml.device_by_index(id as _) {
-                let unsupported = unsupported_queries(&nvml, &device, tegra_soc);
+                let unsupported = unsupported_queries(&nvml, &device, tegra_soc, !encoder[id]);
                 let gpm = device.gpm_support();
                 let gpm_unsupported = matches!(gpm, Ok(false) | Err(NvmlError::NotSupported));
                 if let Err(e) = &gpm {
@@ -322,6 +405,7 @@ impl NvidiaInner {
             devices,
             gpm_supported,
             tegra_soc,
+            encoder,
         })
     }
 
@@ -485,45 +569,13 @@ impl NvidiaInner {
                  * video engines
                  */
 
-                // Five NVML calls per GPU. Each query that gives no value
-                // (NOT_SUPPORTED, a driver without the JPEG or optical-flow
-                // symbol, any other error) leaves its metrics absent for this
-                // sample; an engine that answered 0 is recorded as 0. See
-                // `video.rs` for the mapping and docs/metrics.md for what NVML
-                // cannot tell apart (an engine that does not exist but
-                // answers 0 looks idle).
-                for (reading, percent, period) in [
-                    (
-                        device.encoder_utilization().map(utilization),
-                        &GPU_ENCODER_UTILIZATION,
-                        &GPU_ENCODER_SAMPLING_PERIOD,
-                    ),
-                    (
-                        device.decoder_utilization().map(utilization),
-                        &GPU_DECODER_UTILIZATION,
-                        &GPU_DECODER_SAMPLING_PERIOD,
-                    ),
-                    (
-                        jpg_utilization(&self.nvml, &device),
-                        &GPU_JPG_UTILIZATION,
-                        &GPU_JPG_SAMPLING_PERIOD,
-                    ),
-                    (
-                        ofa_utilization(&self.nvml, &device),
-                        &GPU_OFA_UTILIZATION,
-                        &GPU_OFA_SAMPLING_PERIOD,
-                    ),
-                ] {
-                    let (p, s) = video::utilization_gauges(reading.ok());
-                    set_or_unset(percent, id, p);
-                    set_or_unset(period, id, s);
-                }
-
-                let [sessions, fps, latency] =
-                    video::encoder_stats_gauges(device.encoder_stats().map(encoder_stats).ok());
-                set_or_unset(&GPU_ENCODER_SESSIONS, id, sessions);
-                set_or_unset(&GPU_ENCODER_FPS_AVERAGE, id, fps);
-                set_or_unset(&GPU_ENCODER_LATENCY_AVERAGE, id, latency);
+                // Five NVML calls per GPU, three on a GPU without an encoder.
+                // Each query that gives no value (NOT_SUPPORTED, a driver
+                // without the JPEG or optical-flow symbol, any other error)
+                // leaves its metrics absent for this sample; an engine that
+                // answered 0 is recorded as 0. See `video.rs` for the mapping
+                // and docs/metrics.md for what NVML cannot tell apart.
+                write_video(id, &read_video(&self.nvml, &device, self.encoder[id]));
 
                 /*
                  * GPM metrics (Hopper+)
@@ -591,6 +643,12 @@ impl NvidiaInner {
                         self.gpm_samples[id] = Some(new_sample);
                     }
                 }
+            } else {
+                // The GPU could not be opened (fallen off the bus, reset):
+                // its video gauges are unset rather than repeating the last
+                // reading under this refresh's window. The older metrics
+                // above keep their last value, as they did before.
+                write_video(id, &video::Readings::NONE);
             }
         }
 
@@ -600,7 +658,43 @@ impl NvidiaInner {
 
 #[cfg(test)]
 mod tests {
-    use super::unsupported_summary;
+    use super::stats::*;
+    use super::{unsupported_summary, video, write_video};
+
+    /// Every video gauge's slot `id`, read from the statics by name, in the
+    /// order of `video::tests::DISTINCT`.
+    fn video_slot(id: usize) -> Vec<Option<i64>> {
+        [
+            &GPU_ENCODER_UTILIZATION,
+            &GPU_ENCODER_SAMPLING_PERIOD,
+            &GPU_DECODER_UTILIZATION,
+            &GPU_DECODER_SAMPLING_PERIOD,
+            &GPU_JPG_UTILIZATION,
+            &GPU_JPG_SAMPLING_PERIOD,
+            &GPU_OFA_UTILIZATION,
+            &GPU_OFA_SAMPLING_PERIOD,
+            &GPU_ENCODER_SESSIONS,
+            &GPU_ENCODER_FPS_AVERAGE,
+            &GPU_ENCODER_LATENCY_AVERAGE,
+        ]
+        .iter()
+        .map(|g| g.value(id))
+        .collect()
+    }
+
+    // The only test that writes these statics, so it owns their slots.
+    #[test]
+    fn nvidia_video_readings_reach_their_gauges_and_a_lost_gpu_unsets_them() {
+        write_video(1, &video::tests::distinct());
+        assert_eq!(video_slot(1), video::tests::DISTINCT.map(Some).to_vec());
+        assert_eq!(video_slot(0), vec![None; 11]);
+
+        write_video(1, &video::Readings::NONE);
+        assert_eq!(video_slot(1), vec![None; 11]);
+
+        write_video(1, &video::tests::distinct());
+        assert_eq!(video_slot(1), video::tests::DISTINCT.map(Some).to_vec());
+    }
 
     #[test]
     fn the_startup_line_names_each_unsupported_query_and_gpm() {

@@ -276,7 +276,7 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("gpu_sm_utilization", "gpu_nvidia"),
     ("gpu_tensor_utilization", "gpu_nvidia"),
     ("gpu_throttle_status", "gpu_amd_sysfs"),
-    ("gpu_utilization_sampling_period", "gpu_nvidia"),
+    ("gpu_video_utilization_sampling_period", "gpu_nvidia"),
     ("memory_active", "memory_meminfo"),
     ("memory_anon", "memory_meminfo"),
     ("memory_available", "memory_meminfo"),
