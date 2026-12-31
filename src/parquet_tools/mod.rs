@@ -293,6 +293,9 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+mod clock_test;
+
+#[cfg(test)]
 mod command_name_tests {
     /// The rename is the point — these subcommands stopped being
     /// parquet-specific once `.rez` arrived — but every existing script and
