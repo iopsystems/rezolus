@@ -38,7 +38,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   than points are drawn ("Read every 1m, drawn every 1.8s"), too few samples
   in view to draw a line, a hole in the samples the chart can show, a series
   that starts after the view does or stops before it ends ("No sample of
-  ttft before 14:24:23"), or irregular sampling; or that it cannot be told,
+  queue_depth before 14:24:23", or for a counter or a histogram, whose first
+  sample is estimated, "The samples of ttft start at about 14:24:22"), or
+  irregular sampling; or that it cannot be told,
   for a gauge histogram, a regex on the metric name or a view with no sample
   near it. Below that, what one point is, how often points are drawn, how
   many samples each covers, and per metric the query reads, its points in
@@ -46,9 +48,14 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   times. Intervals are measured from the samples' own timestamps. It
   describes what the chart draws: the section's query (a histogram chart's
   quantiles), the query the view ran itself, raw with SHOW SAMPLES, or the
-  heatmap; and the part of the chart a zoom shows. Closed, it sends nothing;
-  open, one request, and one more each time the chart's query is run again,
-  the heatmap is switched, or a zoom has settled. The figures are also
+  heatmap; and the part of the chart a zoom shows. A histogram's quantiles
+  and heatmap, drawn once per histogram row whatever the step, are judged
+  at the rows' interval, and a strided heatmap at its stride. The expanded
+  chart's time axis now spans the range its query was run over, not just
+  the data, so a stretch with no sample is blank at its place. Closed, the
+  panel sends nothing; open, one request, and one more each time a rerun,
+  the heatmap switch or a settled zoom changes what is measured. The
+  figures are also
   `/api/v1/fidelity`, which takes a range query's parameters; both viewers
   answer it alike. (#1768)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
