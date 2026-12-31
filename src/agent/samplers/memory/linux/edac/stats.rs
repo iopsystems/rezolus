@@ -289,6 +289,7 @@ mod edac_tests {
             + handler.len();
         let list = &flat[at..at + flat[at..].find(')').unwrap()];
         assert_eq!(param_names(list), ["type", "error_count", "mc_index"]);
+        assert!(BPF.contains("u32 idx = mc_index;"), "the slot is mc_index");
 
         for prog in ["mc_event_btf", "mc_event_raw"] {
             let head = format!("int BPF_PROG({prog}, ");

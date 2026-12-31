@@ -9,16 +9,16 @@
 //! `controller_name` (`mcN/mc_name`). mod.bpf.c says how each error type is
 //! counted; an event adds its `error_count`, as the kernel does.
 //!
-//! The program runs only when an error is reported, so the sampler costs
-//! nothing on a healthy host. It is on by default.
+//! The program runs only when an error is reported. Each refresh also checks
+//! the counter slots, and the rescan below reads sysfs. It is on by default.
 //!
 //! Where it reports nothing: a host with no EDAC driver bound (no
 //! `/sys/devices/system/edac/mc/mcN`, the usual case in a VM) reports the
 //! sampler unsupported and publishes no series; and a server whose firmware
-//! handles memory errors first (GHES) without forwarding them to an EDAC
-//! driver reports them through other tracepoints (`ras:arm_event`,
-//! `ras:non_standard_event`, `mce:mce_record`), which this sampler does not
-//! read. With `ghes_edac` bound, firmware-reported errors do arrive here.
+//! handles memory errors first (GHES) with no `ghes_edac` bound never fires
+//! `mc_event` for them (on x86 the kernel passes those with a physical
+//! address to `mce:mce_record`, which this sampler does not read). With
+//! `ghes_edac` bound, firmware-reported errors do arrive here.
 //! On x86, the kernel's Corrected Errors Collector (`CONFIG_RAS_CEC`, unless
 //! booted with `ras=cec_disable`) takes corrected DRAM errors off the
 //! machine-check chain before the EDAC drivers see them and passes on only

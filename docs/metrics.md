@@ -1735,16 +1735,19 @@ BPF sampler on the kernel's `ras:mc_event` tracepoint, which the EDAC core
 fires for every memory error a memory controller's EDAC driver reports.
 Counts errors per memory controller. Corrected-error counts that keep rising
 are the usual early sign of a failing DIMM, and a burst of them costs CPU time
-in the error handler. The program runs only when an error is reported, so the
-sampler costs nothing on a healthy host; it is on by default.
+in the error handler. The BPF program runs only when an error is reported.
+Each refresh also checks the 512 counter slots, and at most once per
+`interval` rescans sysfs; that cost has not been measured. The sampler is on by
+default.
 
 Each report carries an error type and an error count; the sampler adds the
 count, as the kernel adds it to the controller's `ce_count` or `ue_count`.
 Types: `corrected` counts as corrected; `uncorrected`, `deferred` (AMD's
 poisoned-but-not-yet-consumed) and `fatal` count as uncorrected; `info`
 (a firmware informational record) is not counted, though the kernel's
-`ue_count` includes it. A fatal error may panic the host right after the
-event (`edac_mc_panic_on_ue`), in which case no recording sees it.
+`ue_count` includes it. With the EDAC core's `edac_mc_panic_on_ue` set, an
+error of any type but corrected panics the host right after the event, and no
+recording sees it.
 
 The sampler has not been checked against a real memory error: its counting
 follows the kernel source (`edac_raw_mc_handle_error()` in
@@ -1772,35 +1775,42 @@ What these metrics do not cover:
   An EDAC driver is often a module udev loads after the agent starts, so the
   sampler waits for a controller to register and starts when one does.
 - **Firmware-first servers.** Where firmware handles memory errors first
-  (GHES) without forwarding them to an EDAC driver, errors arrive through
-  other tracepoints (`ras:arm_event`, `ras:non_standard_event`, and on x86
-  `mce:mce_record`), which this sampler does not read. With `ghes_edac`
-  bound, firmware-reported errors do reach `ras:mc_event` and are counted.
+  (GHES) and `ghes_edac` is not bound, they do not reach `ras:mc_event`, the
+  only tracepoint this sampler reads. On x86 the kernel passes an error that
+  has a physical address to the machine-check log (`mce:mce_record`).
+  `ras:arm_event` and `ras:non_standard_event` do not carry standard memory
+  error records. With `ghes_edac` bound, firmware-reported errors do reach
+  `ras:mc_event` and are counted.
 - **Corrected errors the kernel's collector holds back (x86).** A kernel
   built with `CONFIG_RAS_CEC` runs the Corrected Errors Collector on the
   machine-check decode chain ahead of the EDAC drivers. It takes each
   corrected DRAM error that has a usable address, counts it against its
-  4 KiB page, and marks it handled; the Intel EDAC drivers (`skx_edac`,
-  `i10nm_edac`, `sb_edac`) and AMD's decoder (`edac_mce_amd`, which feeds
+  4 KiB page, and marks it handled; Intel EDAC drivers that decode
+  machine checks (`skx_edac`, `i10nm_edac` and `sb_edac` among them) and AMD's
+  decoder (`edac_mce_amd`, which feeds
   `amd64_edac`) then skip it, so `ras:mc_event` never fires for it. Only the
   error that takes a page to the collector's action threshold is passed on,
-  and that page is soft-offlined. The threshold is 2 on Intel, so a page's
-  first corrected error is held back and its second counted (the page then
-  goes offline), and 1023 elsewhere, so on AMD almost none is counted. The
-  collector ages its per-page counts every 24 hours. Such a host
+  and that page is soft-offlined. The threshold is 1023, so almost none is
+  counted, except on Intel since Linux 6.1, where it is 2: a page's first
+  corrected error is held back and its second counted (the page then goes
+  offline). `/sys/kernel/debug/ras/cec/action_threshold` has the running
+  kernel's value, and exists only where the collector runs. The collector ages its per-page counts every 24 hours. Such a host
   shows an active sampler with few or no corrected errors while its DIMMs
   correct errors; uncorrected errors, errors with no usable address, and
   EDAC drivers that are not on the machine-check chain (chipset polling
   drivers, `ghes_edac`, non-x86) are not affected. Boot with
-  `ras=cec_disable` to send every corrected error to the EDAC driver; the
-  collector's own count is `CEs entered` in
+  `ras=cec_disable` to send every corrected error to the EDAC driver; on a
+  kernel also built with `CONFIG_RAS_CEC_DEBUG` (off by default), the
+  collector's own count is the `CEs:` line of
   `/sys/kernel/debug/ras/cec/array`.
 - **Errors before the agent started.** The counters start at zero; the
   kernel's sysfs `ce_count`/`ue_count` cover the time since the driver loaded.
 - **Controllers registered later.** The sampler rescans sysfs at most once per
   `interval` (default 60s), and at once when a controller it has not labelled
   reports an error, so such a controller's series appear within a minute, or
-  with its first error.
+  with its first error. In the second case the series starts at that error's
+  count, so the chart, which plots increases, does not show that error; the
+  counter does.
 - **Drivers unbound after the start.** A controller's series stay, flat,
   and the sampler stays active when its driver is unloaded; it does not go
   back to unsupported. A slot's labels are set once, so a different

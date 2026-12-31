@@ -90,10 +90,12 @@ enum hw_event_mc_err_type___rezolus {
 //   by a retry). memory_errors_uncorrected.
 // - DEFERRED: uncorrectable, handling deferred until the poisoned data is
 //   consumed (AMD). memory_errors_uncorrected.
-// - FATAL: uncorrected and unrecoverable. memory_errors_uncorrected; the
-//   kernel may panic right after the event (edac_mc_panic_on_ue).
+// - FATAL: uncorrected and unrecoverable. memory_errors_uncorrected.
 // - INFO: a CPER informational record (ghes_edac's GHES_SEV_NO and unknown
 //   severities). Not an error: not counted. The kernel's ue_count counts it.
+//
+// With edac_mc_panic_on_ue set, the kernel panics right after the event for
+// every type but CORRECTED.
 //
 // So memory_errors_corrected is the kernel's ce_count, and
 // memory_errors_uncorrected is its ue_count less INFO records.
