@@ -1416,6 +1416,51 @@ consumption, and thermal conditions.
 | `gpu_clock` | The current clock speed for different GPU domains | `clock={compute,graphics,memory,video}` |
 | `gpu_utilization` | The running average percentage of time the GPU was executing one or more kernels (0-100) | |
 | `gpu_memory_utilization` | The running average percentage of time that GPU memory was being read from or written to (0-100) | |
+| `gpu_encoder_utilization` | The percentage of NVML's sampling period the video encoder (NVENC) was busy (0-100) | |
+| `gpu_decoder_utilization` | The percentage of NVML's sampling period the video decoder (NVDEC) was busy (0-100) | |
+| `gpu_jpg_utilization` | The percentage of NVML's sampling period the JPEG engine (NVJPG) was busy (0-100) | |
+| `gpu_ofa_utilization` | The percentage of NVML's sampling period the optical flow accelerator (OFA) was busy (0-100) | |
+| `gpu_utilization_sampling_period` | The period NVML computed that engine's utilization over, in nanoseconds | `engine={encoder,decoder,jpg,ofa}` |
+| `gpu_encoder_sessions` | The number of active encoder sessions | |
+| `gpu_encoder_fps_average` | The trailing average frames per second across active encoder sessions; absent with no session | |
+| `gpu_encoder_latency_average` | The average encode latency across active encoder sessions, in nanoseconds; absent with no session | |
+
+#### Video engines
+
+The video engines (NVENC, NVDEC, NVJPG and OFA) are separate hardware from the
+SMs, so their work does not show in `gpu_utilization`, which counts the time a
+kernel was resident: a GPU busy only encoding or decoding reads close to 0
+there. Each refresh makes five NVML calls per GPU for them:
+`nvmlDeviceGetEncoderUtilization`, `nvmlDeviceGetDecoderUtilization`,
+`nvmlDeviceGetJpgUtilization`, `nvmlDeviceGetOfaUtilization` and
+`nvmlDeviceGetEncoderStats`.
+
+A query that gives no value (NVML returns `NOT_SUPPORTED`, the driver's NVML
+library lacks the JPEG or optical-flow function, or any other error) leaves
+its metrics absent for that sample; it is never recorded as 0. The startup
+line `GPU N does not support: ...` names each video query NVML reported as
+unsupported, and a JPEG or optical-flow query the driver lacks as
+`jpg_utilization (not in this driver)` or `ofa_utilization (not in this
+driver)`.
+
+A 0 is what the engine answered, and NVML gives no way to tell a GPU that has
+no such engine but answers 0 from an idle one. `nvmlDeviceGetEncoderCapacity`
+reports the encoder's remaining capacity as a percentage, so it does not say
+whether an encoder exists either. Read a flat 0 on a part without the engine
+(for example a data-center GPU without NVENC) as unknown, not as idle.
+
+Each utilization is the percentage of NVML's own sampling period, which NVML
+chooses and reports with the value; it is recorded as
+`gpu_utilization_sampling_period`. It need not equal the sampling interval.
+When it is shorter, the reading covers only the end of each interval and a
+burst between two readings is missed; when it is longer, consecutive readings
+overlap and can repeat a value.
+
+NVML defines the encoder averages over the active sessions. With no session
+there is nothing to average, so `gpu_encoder_fps_average` and
+`gpu_encoder_latency_average` are absent while `gpu_encoder_sessions` is 0.
+`nvmlDeviceGetEncoderStats` covers NVENC only; NVML has no decoder
+equivalent.
 
 ### gpu_intel_pmu
 
