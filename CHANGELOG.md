@@ -686,22 +686,26 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   one series, the recorder's bucket is about 1% wide around each `le`
   bound, so the floor counts bounds instead: a sample must be at least 2
   bounds from its neighbours, or rise to at least 10 times their 20th
-  percentile and above the median of the series, so a quantile that hops
-  between two adjacent bounds less than 10 times apart is not listed, nor
-  is a sample at the series' usual level beside a dip. The 20th percentile
-  is the level outside a burst of up to 16 samples at an end of the series
-  or beside a trend change, and up to 32 with at least 8 samples between it
-  and either (fewer in a series shorter than about 60 samples); in a longer
-  burst the 20th percentile rises with the burst. The 2-bound test compares
-  with the neighbours' trimmed mean, which a long burst raises: a burst of
-  less than 10 times the level that fills much of the 20 samples either
-  side can be listed only in part, or not at all. Only the bounds that the histogram's observations reached
-  somewhere in the recording count: a jump is not counted as crossing a
-  bound that no observation reached. A fall to the next reached bound below
-  is not listed however far it falls, nor is a rise to the next reached
-  bound above to less than 10 times the level, nor a rise one bound up from
-  a level of 0 (an `le="0"` bound). When the selector matches
-  several histograms, such as two services exposing one name with
+  percentile and above a median: the lower of the whole series' median and
+  the median of the sample's stretch between trend changes. So a quantile
+  that hops between two adjacent bounds less than 10 times apart is not
+  listed, nor is a sample at or below that median beside a dip. Beside a
+  dip to a tenth of the level or less, a hop above the median can still be
+  listed. The 20th percentile is the level outside a burst of up to 16
+  samples at an end of the series or beside a trend change, and up to 32
+  with at least 8 samples between it and either; in a longer burst the 20th
+  percentile rises with the burst. Samples that make up half of the series
+  or of their stretch, or more, are not above the median, and are listed
+  only by the 2-bound test, however short each burst of them is. The
+  2-bound test compares with the neighbours' trimmed mean, which a long
+  burst raises: a burst of less than 10 times the level that fills much of
+  the 20 samples either side can be listed only in part, or not at all.
+  Only the bounds that the histogram's observations reached somewhere in
+  the recording count: a jump is not counted as crossing a bound that no
+  observation reached. A fall to the next reached bound below is not listed
+  however far it falls, nor is a rise to the next reached bound above to
+  less than 10 times the level, nor a rise one bound up from a level of 0
+  (an `le="0"` bound). When the selector matches several histograms, such as two services exposing one name with
   different bounds, the quantile is of their summed buckets, and the
   bounds counted are those that either reached. The output says when a
   quantile was judged in bounds. A quantile inside a larger expression

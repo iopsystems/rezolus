@@ -114,11 +114,12 @@ impl AnomalySeverity {
         //   histogram quantile, at least QUANTIZATION_MIN_STEPS bucket widths,
         //   or on one of a histogram scraped from Prometheus LADDER_MIN_RUNGS
         //   `le` bounds or LADDER_SPIKE_FACTOR times its neighbourhood's
-        //   floor and above the series' median (`stands_out`), so no point scores 0. When its own raw sample
-        //   does not stand out, the raw samples in its smoothing window that
-        //   do are compared, and the one that deviates most is listed
-        //   instead. It is listed once, however many smoothed outliers name
-        //   it.
+        //   floor and above the lower of the series' median and its
+        //   stretch's between TrendChanges (`stands_out`), so no point
+        //   scores 0. When its own raw sample does not stand out, the raw
+        //   samples in its smoothing window that do are compared, and the
+        //   one that deviates most is listed instead. It is listed once,
+        //   however many smoothed outliers name it.
         // - Combined: max(point, shift), or the point score alone within M of
         //   a TrendChange, whose step the shift score would repeat.
         match score {
@@ -1119,16 +1120,20 @@ const LADDER_MIN_RUNGS: f64 = 2.0;
 /// How many times its neighbourhood's floor (`cusum::local_floor`, the 20th
 /// percentile) a sample of a series with a ladder must be to be a point
 /// outlier however few rungs it is from its neighbours: a rise to a bound
-/// with no reached bound between. The sample must also be above the median
-/// of the whole series: beside a dip that fills a fifth of the
-/// neighbourhood, the floor is the dip, and a sample at the series' usual
-/// level is not a spike. A rise between two adjacent rungs passes only when
-/// the rungs are at least this far apart. The floor is not raised by a burst
-/// of up to 16 samples at an end of the series or beside a TrendChange, and
-/// up to 32 with at least 8 samples between it and either (fewer in a series
-/// shorter than about 60 samples), so each sample of such a burst is judged
-/// against the level outside it. A floor of 0 (the quantile at an `le="0"`
-/// bound) is no level to be a multiple of: there, only rungs count.
+/// with no reached bound between. The sample must also be above the lower
+/// of the whole series' median and the median of its own stretch between
+/// TrendChanges (`ladder_medians`): beside a dip that fills a fifth of the
+/// neighbourhood, the floor is the dip, and a sample at or below that median
+/// is not a spike. Beside a dip to a tenth of the level or less, a hop above
+/// the median can still pass. A rise between two adjacent rungs passes only
+/// when the rungs are at least this far apart. The floor is not raised by a
+/// burst of up to 16 samples at an end of the series or beside a
+/// TrendChange, and up to 32 with at least 8 samples between it and either,
+/// so each sample of such a burst is judged against the level outside it.
+/// Samples that make up half of the series or of their stretch, or more, are
+/// not above the median, so they pass only by rungs, however short each
+/// burst of them is. A floor of 0 (the quantile at an `le="0"` bound) is no
+/// level to be a multiple of: there, only rungs count.
 const LADDER_SPIKE_FACTOR: f64 = 10.0;
 
 /// Combine analyses to identify high-confidence anomalies
@@ -1629,7 +1634,8 @@ pub fn le_bounds_rule() -> String {
     format!(
         "point outliers are judged in le bounds: a sample must be at least {LADDER_MIN_RUNGS} \
          reached bounds from its neighbours, or, rising, at least {LADDER_SPIKE_FACTOR} times \
-         their 20th percentile and above the series' median"
+         their 20th percentile and above the median of the series or, if lower, of the \
+         sample's stretch between trend changes"
     )
 }
 
@@ -3522,6 +3528,24 @@ mod tests {
         assert_eq!(distinct.len(), 3, "{distinct:?}");
         for spike in SPIKES {
             assert!(listed.contains(&spike), "{spike}: {listed:?}");
+        }
+    }
+
+    #[test]
+    fn samples_making_up_half_the_series_pass_only_by_rungs() {
+        // Single samples at 10 times the level, one rung up, each with a
+        // floor at the level: one in three is above the median, one in two
+        // is not.
+        for (every, expected) in [(3usize, true), (2, false)] {
+            let raw: Vec<f64> = (0..100)
+                .map(|i| if i % every == 0 { 10_000.0 } else { 1000.0 })
+                .collect();
+            let ladder: Vec<f64> = raw.iter().map(|&v| (v > 1000.0) as u8 as f64).collect();
+            assert_eq!(
+                stands_out(&raw, (&[], &ladder, &ladder_medians(&raw, &[])), 48, None),
+                expected,
+                "{every}"
+            );
         }
     }
 
