@@ -240,6 +240,14 @@ class="lg:hidden border-t border-slate-200 dark:border-slate-800 bg-white/95 dar
 <div class="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
 <div class="flex items-center gap-4 px-5 py-3 bg-slate-50 dark:bg-slate-900/50">
 <span class="px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 text-xs font-bold rounded uppercase">GET</span>
+<code class="text-base font-bold">/api/v1/fidelity</code>
+</div>
+<div class="px-5 py-4"><p class="text-base text-slate-500">How a chart's query was sampled over a range: takes the parameters of <code>/api/v1/query_range</code> and, for a display query, <code>points</code>. For each selector the query reads: samples in the range, median interval between samples measured from their timestamps, gaps, and jitter. Also how many samples each drawn point covers, and the reasons the chart is degraded (<code>coarse</code>, <code>few_samples</code>, <code>gaps</code>, <code>jitter</code>), if any.</p></div>
+</div>
+
+<div class="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+<div class="flex items-center gap-4 px-5 py-3 bg-slate-50 dark:bg-slate-900/50">
+<span class="px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 text-xs font-bold rounded uppercase">GET</span>
 <code class="text-base font-bold">/api/v1/labels</code>
 </div>
 <div class="px-5 py-4"><p class="text-base text-slate-500">All available label names.</p></div>
