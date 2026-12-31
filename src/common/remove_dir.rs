@@ -225,7 +225,10 @@ mod tests {
             drop(child.stderr.take());
             let out = child.wait_with_output().expect("the child's exit");
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(stdout.contains("1 passed") || stdout.contains("1 failed"), "{stdout}");
+            assert!(
+                stdout.contains("1 passed") || stdout.contains("1 failed"),
+                "{stdout}"
+            );
             out.status.success()
         };
         assert!(!run("eprintln"), "the control: eprintln! did not panic");
