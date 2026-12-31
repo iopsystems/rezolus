@@ -29,7 +29,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use std::sync::atomic::Ordering;
 
 use dashboard::display_wire;
-use metriken_query::{QueryError, QueryResult};
+use metriken_query::QueryError;
 
 use super::actions;
 use super::capture_registry::{self};
@@ -1047,7 +1047,7 @@ mod follow_tests {
 #[cfg(test)]
 mod query_slot_tests {
     use super::*;
-    use metriken_query::MetricsSource;
+    use metriken_query::{MetricsSource, QueryResult};
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
