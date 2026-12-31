@@ -1379,6 +1379,8 @@ fn raw_mode_with_a_subquery_is_drawn_at_the_step_and_the_plain_selectors_samples
         ("max_over_time(slow_g[5m:])", 10.0, 10.0),
         ("max_over_time(slow_g[5m:10s])", 10.0, 10.0),
         ("max_over_time(slow_g offset 1m [5m:])", 10.0, 10.0),
+        ("max_over_time(slow_g OFFSET 1m [5m:])", 10.0, 10.0),
+        ("max_over_time(slow_g @ 1700000000 [5m:])", 10.0, 10.0),
         ("max_over_time(slow_g # comment\n[5m:])", 10.0, 10.0),
         ("max_over_time(slow_g[5m:]) + fast_g", 1.0, 1.0),
         ("max_over_time(slow_g[5m:]) + fast_g", 10.0, 1.0),

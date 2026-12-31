@@ -703,16 +703,16 @@ fn subquery_targets(query: &str) -> Vec<std::ops::Range<usize>> {
                     .find(|(_, c)| **c == last)
                     .map(|(o, c)| *o..*c + 1)
             } else {
-                // Only an `offset` or a comment may stand between a selector
-                // and its bracket.
+                // An `offset`, an `@` or a comment may stand between a
+                // selector and its bracket.
                 spans
                     .iter()
                     .map(|s| s.range())
                     .rfind(|r| r.end <= before)
                     .filter(|r| {
-                        let between = query[r.end..b].trim_start();
+                        let between = query[r.end..b].trim_start().to_ascii_lowercase();
                         between.is_empty()
-                            || between.starts_with('#')
+                            || between.starts_with(['#', '@'])
                             || between.starts_with("offset")
                     })
             }
