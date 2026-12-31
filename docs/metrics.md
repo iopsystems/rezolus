@@ -2411,24 +2411,23 @@ the kernel:
 | Linux | Counted | Not counted |
 |-------|---------|-------------|
 | 5.17 | None | All: they carry no reason |
-| 5.18 to 6.13 | Drops at enqueue, as `QDISC_DROP`: a full queue, and congestion drops at enqueue by `pie`, `fq_pie`, `red`, `sfb` and `gred` | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
-| 6.14 to 7.0 | `QDISC_DROP`: drops at enqueue by qdiscs that give no reason of their own, such as `pfifo`, `bfifo`, `htb`, `tbf` and `sfq`, and `pfifo_fast` up to 6.16. `QDISC_OVERLIMIT`: a full queue or memory limit of `pfifo_fast` (from 6.17), `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `gred` and `dualpi2`, and the drops by `red` and `sfb` listed below. `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`: `fq`'s per-band and per-flow packet limits. `QDISC_BURST_DROP` (from 6.19) | `QDISC_CONGESTED`: congestion drops by `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`. `CAKE_FLOOD`: `cake`'s drops of an unresponsive flow. `DUALPI2_STEP_DROP` (from 6.17). `FQ_HORIZON_LIMIT`: `fq` refusing a packet timestamped beyond its horizon, which is a limit on how far ahead a sender may schedule, not on room in the queue |
+| 5.18 to 6.13 | Drops at enqueue, as `QDISC_DROP`: a full queue, and congestion drops at enqueue by `pie`, `fq_pie`, `red`, `sfb`, `gred`, `choke` and `sfq` (with its RED options) | Congestion drops at dequeue by `codel`, `fq_codel` and `cake`, which carry no reason |
+| 6.14 to 7.0 | `QDISC_DROP`: drops at enqueue by qdiscs that give no reason of their own, such as `pfifo`, `bfifo`, `htb`, `tbf` and `sfq`, and `pfifo_fast` up to 6.16. This includes the congestion drops of `choke` and of `sfq` with its RED options, which give no reason of their own. `QDISC_OVERLIMIT`: a full queue or memory limit of `pfifo_fast` (from 6.17), `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `gred` and `dualpi2`, and the drops by `red` and `sfb` listed below. `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`: `fq`'s per-band and per-flow packet limits. `QDISC_BURST_DROP` (from 6.19) | `QDISC_CONGESTED`: congestion drops by `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` and `dualpi2`. `CAKE_FLOOD`: `cake`'s drops of an unresponsive flow. `DUALPI2_STEP_DROP` (from 6.17). `FQ_HORIZON_LIMIT`: `fq` refusing a packet timestamped beyond its horizon, which is a limit on how far ahead a sender may schedule, not on room in the queue |
 | 7.1 and later | `QDISC_DROP`: every drop at enqueue, full queue and congestion alike, and drops at dequeue by `codel`, `fq_codel`, `cake` and `dualpi2` attached directly to a device queue (as the root, or under `mq` or `mqprio`). `QDISC_BURST_DROP` | Drops at dequeue by those four under a software parent such as `htb` or `prio`, which carry a qdisc reason (`QDISC_DROP_CONGESTED`, `QDISC_DROP_FLOOD_PROTECTION`, `QDISC_DROP_L4S_STEP_NON_ECN`) |
 
 On 6.14 to 7.0 `QDISC_OVERLIMIT` is not only a full queue: `red` gives it to a
 packet it drops because the average queue is above its maximum threshold (with
-`harddrop`, or without ECN), and `sfb` to a packet dropped because the
-flow's bins are full or because it is over `sfb`'s rate limit for an
+`harddrop`, without `ecn`, or with `ecn` but not `nodrop` when the packet is
+not ECN-capable), and `sfb` to a packet dropped because the flow's bins are full or because it is over `sfb`'s rate limit for an
 unresponsive flow; these are counted. `gred` gives the same drop as `red`'s
 `QDISC_CONGESTED`, which is not.
 
 From 7.1 the kernel reports every qdisc drop that goes through the qdisc's
-free list as `QDISC_DROP` and the qdisc's own reason only on the
-`qdisc:qdisc_drop` tracepoint, so `network_drop` again counts the congestion
-drops at enqueue, and the congestion drops at dequeue by a qdisc attached
-directly to a device queue, as it did on 5.18 to 6.13 (except dequeue drops,
-which carried no reason then). They cannot be told apart from a full queue on
-the `skb:kfree_skb` tracepoint.
+free list as `QDISC_DROP`, and gives the qdisc's own reason only on the
+`qdisc:qdisc_drop` tracepoint. `network_drop` therefore counts congestion
+drops at enqueue, and congestion drops at dequeue by a qdisc attached directly
+to a device queue. They cannot be told apart from a full queue on the
+`skb:kfree_skb` tracepoint.
 
 `network_transmit_complete` and `network_transmit_busy` come from the
 `net:net_dev_xmit` tracepoint, on its return code. A packet sent through a

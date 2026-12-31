@@ -26,9 +26,9 @@ pub const COUNTED: &[&str] = &[
     "SKB_DROP_REASON_SOCKET_RCVBUFF",
     "SKB_DROP_REASON_PROTO_MEM",
     "SKB_DROP_REASON_CPU_BACKLOG",
-    // A qdisc dropped the packet at enqueue (5.18 to 6.13, and from 7.1 any
-    // qdisc drop that reaches the free list), or a tc filter on a classful
-    // qdisc did.
+    // A qdisc dropped the packet at enqueue (5.18 to 6.13; on 6.14 to 7.0
+    // only a qdisc that gives no reason of its own; from 7.1 any qdisc drop
+    // that reaches the free list), or a tc filter on a classful qdisc did.
     "SKB_DROP_REASON_QDISC_DROP",
     // 6.14 to 7.0, where qdiscs report their own reasons: a full queue. Set
     // by pfifo_fast (from 6.17), codel, fq_codel, cake, pie, fq_pie, red,
