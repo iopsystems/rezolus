@@ -57,10 +57,9 @@ static __always_inline void cgroup_incr(void* map, u32 cgroup_id) {
 }
 
 // Zero `cgroup_id`'s counter in every copy, for a new cgroup that reuses the
-// id. A CPU adding to the old cgroup at the same moment can leave its add in
-// place, as with a single copy. Adds from other CPUs between the serial
-// update and the last copy's zero are lost, and a refresh in that window can
-// read the old cgroup's counts under the new cgroup's labels.
+// id. Called after handle_new_cgroup_read() returns 0, which has already
+// stored the new serial number, so adds made before this reaches their copy
+// are erased; see the comment on handle_new_cgroup_read().
 static __always_inline void cgroup_zero(void* map, u32 cgroup_id) {
     u64 zero = 0;
 
@@ -96,6 +95,15 @@ struct cgroup_info {
  * current_task_group(), directly from a BTF pointer where it can, and passes
  * them here, so the common case (a known cgroup) is one array lookup and a
  * compare.
+ *
+ * On 0 the caller zeroes the id's counters (cgroup_zero()), because a css id
+ * is reused and they still hold the old cgroup's counts. The serial number is
+ * stored before that zeroing, so a new cgroup can lose its first counts: adds
+ * made before the zeroing reaches their slot are erased, and two runs can both
+ * zero. While the ringbuf is full this returns -1, and the retry that succeeds
+ * erases what callers counted in between (cpu_bandwidth skips instead). A
+ * refresh during the zeroing can read the old counts under the new labels.
+ * See docs/journal/2026-12-30-cgroup-id-reuse-zeroing.md.
  *
  * Returns:
  *  - 0 on success (a new cgroup, sent to userspace)
