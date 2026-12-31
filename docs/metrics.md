@@ -9,9 +9,10 @@ This guide walks you through all the available metrics, organized by category.
 
 The `cgroup_*` series of the BPF samplers come from a path in each sampler's
 hook that reads the task's cgroup, checks whether the cgroup is new, and adds
-to a per-cgroup counter. That path runs on every event the hook sees, so it
-is a share of the sampler's cost, and the config option `cgroup_attribution`
-removes it. With `cgroup_attribution = false` in a sampler's section (or in
+to a per-cgroup counter. That path is a share of the sampler's cost: in most
+of these samplers it runs on every event the hook sees, and in
+`memory_writeback` only when a writer is made to sleep. The config option
+`cgroup_attribution` removes it. With `cgroup_attribution = false` in a sampler's section (or in
 `[defaults]`, which reaches every sampler that has the option), the path is
 folded out of the loaded program, the `cgroup_*` series are absent, and the
 host-level series are unchanged.
@@ -2036,7 +2037,12 @@ series, not the memory cgroup, if any, whose dirty limits made it sleep: the
 limit that throttled it is often the host's. A cgroup's slot gets its `name`
 at its first throttle sleep, so a cgroup that was never throttled has no
 series rather than a zero one, and with the option on and no writer
-throttled a recording looks as it does with the option off.
+throttled a recording looks as it does with the option off. The first value of
+a cgroup's series already includes the sleeps up to that reading, so `rate()`
+and `irate()` do not show them: a cgroup throttled in only one interval has a
+non-zero counter and a zero rate, and in that interval the per-cgroup rates sum
+to less than the machine-wide rate. Read the counter's value to see those
+sleeps.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|

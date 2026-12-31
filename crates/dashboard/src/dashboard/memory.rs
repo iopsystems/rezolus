@@ -782,6 +782,6 @@ mod tests {
              sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
         ));
         // Time over events is already in nanoseconds, the base of `Unit::Time`.
-        assert!(!j.contains("(irate(cgroup_writeback_throttle_events[5m]))) / 1000000000"));
+        assert!(!j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m])) /"));
     }
 }

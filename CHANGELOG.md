@@ -42,7 +42,8 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   Memory section's Writeback Throttle group plots both when a recording has
   them. There is no per-cgroup count of throttle evaluations and no
   per-cgroup sleep histogram, and a cgroup that was never throttled has no
-  series rather than a zero one. `[defaults] cgroup_attribution = true` also
+  series rather than a zero one. The sleeps before a series' first point are
+  in its value but not in its rate, so the plots do not show them. `[defaults] cgroup_attribution = true` also
   turns this on, so a configuration that sets it gains these series on
   upgrade. (#1532)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
