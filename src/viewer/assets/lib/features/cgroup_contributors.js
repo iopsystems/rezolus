@@ -37,12 +37,16 @@ import { formatInstant } from './fidelity_panel.js';
 // for cycles and instructions, what a task has counted since its CPU last
 // switched tasks (`lags`); what a cgroup counted before its first sample or
 // after its last, or after the last subquery step before its last sample
-// (`subqueryStep`); counts in a scheduler autogroup (a session in the root CPU
-// cgroup, while kernel.sched_autogroup_enabled is 1), whose id is 0 and which
-// never gets a name; counts in a cgroup the agent had no name for yet (the
-// current agent does not publish a slot with no name; older ones did, and it
-// is a "(no name)" row), in cgroups whose id is past the sampler's MAX_CGROUPS
-// (4096), and counts lost when a removed cgroup's slot was reused.
+// (`subqueryStep`); in a recording from an agent that did not publish or
+// count it, what tasks counted in a scheduler autogroup (a session in the
+// root CPU cgroup, while kernel.sched_autogroup_enabled is 1), whose id is 0
+// (the current agent names that slot `autogroups`, one row for every
+// autogroup; older agents published it with no name, a "(no name)" row, and
+// left it out of cgroup_cpu_usage_exited_tasks); counts in a cgroup the agent
+// had no name for yet (the current agent does not publish a slot with no
+// name; older ones did, and it is a "(no name)" row), in cgroups whose id is
+// past the sampler's MAX_CGROUPS (4096), and counts lost when a removed
+// cgroup's slot was reused.
 //
 // `hostOnlyTime`: a part of the host's value no cgroup is charged, `{ text,
 // label, value }`: it is in the host's series whose `label` is `value`
@@ -70,7 +74,7 @@ export const CGROUP_PAIRS = [
     {
         host: 'cpu_usage_exited_tasks', cgroup: 'cgroup_cpu_usage_exited_tasks',
         unit: 'nanoseconds',
-        note: 'cpu/linux/usage: both are folded from one task_cpu_usage value at exit; the cgroup side skips id 0 (a scheduler autogroup).',
+        note: 'cpu/linux/usage: both are folded from one task_cpu_usage value at exit; id 0 (every scheduler autogroup) is counted on the cgroup side too, as `autogroups`.',
     },
     {
         host: 'cpu_cycles', cgroup: 'cgroup_cpu_cycles', lags: true,
@@ -455,8 +459,9 @@ export const unaccountedNote = (table, pair, step, hostMatchers = []) => {
             'what a cgroup counted before its first sample or after its last',
             `what a cgroup counted in the last ${formatStep(step)} before its last sample (the table is `
                 + 'read in steps of that length, and a cgroup that lived only between two steps is not counted)',
-            'what tasks counted in a scheduler autogroup, which has no cgroup name (a session in the '
-                + 'root CPU cgroup, while kernel.sched_autogroup_enabled is 1)',
+            'what tasks counted in a scheduler autogroup (a session in the root CPU cgroup, while '
+                + 'kernel.sched_autogroup_enabled is 1), in a recording from an earlier agent; a current agent '
+                + 'counts every autogroup in one row, autogroups',
             'counts in cgroups the agent had no name for yet',
             'counts in cgroups with an id of 4096 or above',
             'counts lost when a removed cgroup\'s slot was reused',
