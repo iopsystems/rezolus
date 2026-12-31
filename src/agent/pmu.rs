@@ -281,12 +281,10 @@ pub fn resolve_order(configured: &[String]) -> Vec<(&'static str, PmuKind, usize
 /// The claim order the agent plans over: [`resolve_order`], less every PMU
 /// sampler the config does not enable.
 ///
-/// A disabled sampler never opens an event, so it must not take counters from
-/// one that will, count towards the demand, or be refused (and reported as
-/// starved) for want of counters it was never going to use. "Enabled" is
-/// [`Config::enabled`](crate::agent::config::Config::enabled), the rule every
-/// PMU sampler's `init` applies before anything else; none of them has another
-/// switch that keeps it from opening its events.
+/// A disabled sampler opens no events, so it has no grant and does not count
+/// towards the demand. Enabled is
+/// [`Config::enabled`](crate::agent::config::Config::enabled), which every PMU
+/// sampler's `init` checks first.
 pub fn enabled_order(config: &crate::agent::config::Config) -> Vec<(&'static str, PmuKind, usize)> {
     resolve_order(config.general().pmu_priority())
         .into_iter()
@@ -297,8 +295,7 @@ pub fn enabled_order(config: &crate::agent::config::Config) -> Vec<(&'static str
 /// The agent's PMU decision for a config: the [`plan`] over
 /// [`enabled_order`], and that order's [`core_demand`].
 ///
-/// One function so that the plan, the allocation published from it and the
-/// demand logged against the budget all see the same samplers.
+/// The plan and the demand cover the same samplers.
 pub fn budget(
     config: &crate::agent::config::Config,
     available: usize,
@@ -686,9 +683,7 @@ mod tests {
     }
 
     /// With every other PMU sampler disabled, `cpu_branch` has the whole budget
-    /// to itself: three free counters cover its pair. Planning over the
-    /// disabled `cpu_perf` too would hand it two of the three first and refuse
-    /// `cpu_branch` with one left.
+    /// to itself: three free counters cover its pair.
     #[test]
     fn only_enabled_samplers_take_counters() {
         let config = config(
@@ -734,7 +729,7 @@ mod tests {
         assert_eq!(demand, 0);
     }
 
-    /// The configured order still applies among the enabled samplers.
+    /// The configured order applies among the enabled samplers.
     #[test]
     fn enabled_order_keeps_the_configured_rank() {
         let config = config(

@@ -191,12 +191,10 @@ pub fn run(config: PathBuf) {
     // Which CPUs give up counters. Unset means all of them, which is what the
     // agent did before the mask existed.
     let cpu_split = crate::agent::pmu::cpu_split(config.general().reserved_pmu_cpus());
-    // Over the enabled samplers only: a disabled one opens nothing, so it must
-    // neither take counters from an enabled one nor be reported as starved
-    // instead of disabled (it gets no grant, and its `init` says disabled).
-    // The demand counts core counters only: uncore and MSR samplers draw on
-    // separate hardware, so counting their events would report a shortage that
-    // does not exist.
+    // Plans over the enabled samplers. A disabled one has no grant, so the
+    // loop below calls its `init`, which returns `Ok(None)`, and records it as
+    // disabled. `demand` counts core counters only; uncore and MSR samplers
+    // use separate hardware.
     let (pmu_plan, demand) = crate::agent::pmu::budget(&config, available, reserved, &cpu_split);
     crate::agent::pmu::publish_allocation(&pmu_plan);
 
