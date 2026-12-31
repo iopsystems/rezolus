@@ -440,11 +440,81 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
 
     view.group(clocks);
 
+    nvidia_video(&mut view, data);
     amd_pmu(&mut view);
     amd_apu(&mut view, data);
     intel_pmu(&mut view, data);
 
     view
+}
+
+/// The metrics of the NVIDIA video engines (NVENC, NVDEC, NVJPG, OFA), from
+/// the `gpu_nvidia` sampler. Absent on a host that records none of them.
+const NVIDIA_VIDEO_METRICS: &[&str] = &[
+    "gpu_encoder_utilization",
+    "gpu_decoder_utilization",
+    "gpu_jpg_utilization",
+    "gpu_ofa_utilization",
+    "gpu_encoder_sessions",
+];
+
+/// Video engine utilization and encoder sessions from the `gpu_nvidia`
+/// sampler. The engines are separate hardware from the SMs, so their work
+/// does not show in GPU Utilization.
+fn nvidia_video(view: &mut View, data: &dyn MetricsSource) {
+    if !NVIDIA_VIDEO_METRICS.iter().any(|m| has_metric(data, m)) {
+        return;
+    }
+
+    let mut video = Group::new("Video Engines", "video");
+
+    let engines = video.subgroup("Engine Utilization");
+    engines.describe(
+        "Percent of NVML's sampling period each video engine was busy. These engines are \
+         separate from the SMs, so a GPU busy encoding or decoding can show 0% GPU \
+         utilization. A GPU without an engine may still report 0% for it.",
+    );
+    for (title, id, metric) in [
+        ("Encoder %", "video-encoder-pct", "gpu_encoder_utilization"),
+        ("Decoder %", "video-decoder-pct", "gpu_decoder_utilization"),
+        ("JPEG %", "video-jpg-pct", "gpu_jpg_utilization"),
+        ("Optical Flow %", "video-ofa-pct", "gpu_ofa_utilization"),
+    ] {
+        engines.plot_promql(
+            Plot::gauge(title, id, Unit::Percentage).percentage_range(),
+            format!("sum by (id, vendor) ({metric}) / 100"),
+        );
+    }
+
+    let sessions = video.subgroup("Encoder Sessions");
+    sessions.describe(
+        "Active encoder sessions, and their average frame rate and encode latency. The \
+         averages are absent while there is no session.",
+    );
+    sessions.plot_promql(
+        Plot::gauge("Sessions", "video-encoder-sessions", Unit::Count),
+        "sum by (id, vendor) (gpu_encoder_sessions)".to_string(),
+    );
+    sessions.plot_promql(
+        Plot::gauge("Average FPS", "video-encoder-fps", Unit::Count).with_axis_label("frames/s"),
+        "sum by (id, vendor) (gpu_encoder_fps_average)".to_string(),
+    );
+    sessions.plot_promql(
+        Plot::gauge("Average Latency", "video-encoder-latency", Unit::Time),
+        "sum by (id, vendor) (gpu_encoder_latency_average) / 1000000000".to_string(),
+    );
+
+    let period = video.subgroup("NVML Sampling Period");
+    period.describe(
+        "The period NVML computed each engine's utilization over. A period shorter than the \
+         sampling interval leaves part of each interval unseen; a longer one repeats a reading.",
+    );
+    period.plot_promql(
+        Plot::gauge("Sampling Period", "video-sampling-period", Unit::Time),
+        "sum by (id, vendor, engine) (gpu_utilization_sampling_period) / 1000000000".to_string(),
+    );
+
+    view.group(video);
 }
 
 /// Rail power and throttle status from the `gpu_amd_sysfs` sampler. Absent on

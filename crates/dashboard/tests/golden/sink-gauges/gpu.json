@@ -777,6 +777,182 @@
       ]
     },
     {
+      "name": "Video Engines",
+      "id": "video",
+      "subgroups": [
+        {
+          "name": "Engine Utilization",
+          "description": "Percent of NVML's sampling period each video engine was busy. These engines are separate from the SMs, so a GPU busy encoding or decoding can show 0% GPU utilization. A GPU without an engine may still report 0% for it.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Encoder %",
+                "id": "video-encoder-pct",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "percentage",
+                  "precision": 2,
+                  "log_scale": null,
+                  "range": {
+                    "min": 0.0,
+                    "max": 1.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_encoder_utilization) / 100"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Decoder %",
+                "id": "video-decoder-pct",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "percentage",
+                  "precision": 2,
+                  "log_scale": null,
+                  "range": {
+                    "min": 0.0,
+                    "max": 1.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_decoder_utilization) / 100"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "JPEG %",
+                "id": "video-jpg-pct",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "percentage",
+                  "precision": 2,
+                  "log_scale": null,
+                  "range": {
+                    "min": 0.0,
+                    "max": 1.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_jpg_utilization) / 100"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Optical Flow %",
+                "id": "video-ofa-pct",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "percentage",
+                  "precision": 2,
+                  "log_scale": null,
+                  "range": {
+                    "min": 0.0,
+                    "max": 1.0
+                  },
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_ofa_utilization) / 100"
+            }
+          ]
+        },
+        {
+          "name": "Encoder Sessions",
+          "description": "Active encoder sessions, and their average frame rate and encode latency. The averages are absent while there is no session.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Sessions",
+                "id": "video-encoder-sessions",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_encoder_sessions)"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Average FPS",
+                "id": "video-encoder-fps",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": "frames/s",
+                  "unit_system": "count",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_encoder_fps_average)"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Average Latency",
+                "id": "video-encoder-latency",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor) (gpu_encoder_latency_average) / 1000000000"
+            }
+          ]
+        },
+        {
+          "name": "NVML Sampling Period",
+          "description": "The period NVML computed each engine's utilization over. A period shorter than the sampling interval leaves part of each interval unseen; a longer one repeats a reading.",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "Sampling Period",
+                "id": "video-sampling-period",
+                "type": "gauge",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "time",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (id, vendor, engine) (gpu_utilization_sampling_period) / 1000000000"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "AMD GPU Performance Counters",
       "id": "amd-pmu",
       "subgroups": [
