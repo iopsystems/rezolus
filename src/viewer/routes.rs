@@ -553,7 +553,10 @@ async fn fidelity_handler(
     Query(params): Query<RangeQueryParams>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    on_query_slot(&state, move |state| fidelity_response(state, &params).into_response()).await
+    on_query_slot(&state, move |state| {
+        fidelity_response(state, &params).into_response()
+    })
+    .await
 }
 
 pub(super) fn fidelity_response(

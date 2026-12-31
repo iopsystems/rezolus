@@ -207,12 +207,11 @@ pub fn fidelity(
             .total_cmp(&a.median_interval.unwrap_or(f64::NEG_INFINITY))
     });
 
-    let (plotted_step, statistic) = match points
-        .and_then(|b| metriken_query::bucket_width(start, end, step, b))
-    {
-        Some(width) if width > step => (width, Statistic::Median),
-        _ => (step, Statistic::Point),
-    };
+    let (plotted_step, statistic) =
+        match points.and_then(|b| metriken_query::bucket_width(start, end, step, b)) {
+            Some(width) if width > step => (width, Statistic::Median),
+            _ => (step, Statistic::Point),
+        };
     let coarsest = metrics.iter().find(|m| m.median_interval.is_some());
     let samples_per_point = coarsest
         .and_then(|m| m.median_interval)
@@ -466,7 +465,8 @@ fn selectors_of(query: &str, names: &HashSet<String>) -> BTreeMap<String, Vec<St
         }
     }
     for name in names {
-        out.entry(name.clone()).or_insert_with(|| vec![name.clone()]);
+        out.entry(name.clone())
+            .or_insert_with(|| vec![name.clone()]);
     }
     out
 }

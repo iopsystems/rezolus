@@ -29,10 +29,7 @@ fn cadences(dir: &Path) -> std::path::PathBuf {
 }
 
 /// The server's answer and the WASM viewer's for one request, as JSON.
-fn both(
-    path: &Path,
-    params: RangeQueryParams,
-) -> (serde_json::Value, serde_json::Value) {
+fn both(path: &Path, params: RangeQueryParams) -> (serde_json::Value, serde_json::Value) {
     let state = view(path, &[]);
     let server = serde_json::to_value(&fidelity_response(&state, &params).0).unwrap();
     let mut reg = viewer::WasmCaptureRegistry::new();
@@ -53,7 +50,12 @@ fn both(
     (server, serde_json::from_str(&wasm).unwrap())
 }
 
-fn params(query: &str, end_s: u64, points: Option<usize>, scope: Option<String>) -> RangeQueryParams {
+fn params(
+    query: &str,
+    end_s: u64,
+    points: Option<usize>,
+    scope: Option<String>,
+) -> RangeQueryParams {
     let t0 = ANCHOR as f64 / 1e9;
     RangeQueryParams {
         query: query.to_string(),

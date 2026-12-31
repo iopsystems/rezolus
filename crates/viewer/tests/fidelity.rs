@@ -5,9 +5,12 @@
 
 use std::path::Path;
 
-use dashboard::fidelity::{fidelity, Degraded, Fidelity, Statistic};
+use dashboard::fidelity::{Degraded, Fidelity, Statistic, fidelity};
 use metriken_query::{QueryOptions, RateMode};
-use rez::fixtures::{counter, gauge, snap, snap_gauge_histogram, snap_histogram, write_dendro, Finish, Source, ANCHOR};
+use rez::fixtures::{
+    ANCHOR, Finish, Source, counter, gauge, snap, snap_gauge_histogram, snap_histogram,
+    write_dendro,
+};
 use rez::reader::RezReader;
 
 const SEC: u64 = 1_000_000_000;
@@ -26,7 +29,10 @@ fn at(dir: &Path, name: &str, offsets: &[u64]) -> RezReader {
         .map(|(i, o)| {
             let ts = ANCHOR + o;
             let c = counter(&format!("{name}_total"), name, i as u64 * 10, None);
-            (snap(ts, vec![c], vec![gauge(name, name, i as i64, None)]), ts)
+            (
+                snap(ts, vec![c], vec![gauge(name, name, i as i64, None)]),
+                ts,
+            )
         })
         .collect();
     open(dir, name, vec![Source::rezolus(rows)])
@@ -42,11 +48,22 @@ fn open(dir: &Path, name: &str, sources: Vec<Source>) -> RezReader {
 
 /// Every `every_ns` for `span_s` seconds, from the anchor.
 fn every(every_ns: u64, span_s: u64) -> Vec<u64> {
-    (0..=span_s * SEC / every_ns).map(|i| i * every_ns).collect()
+    (0..=span_s * SEC / every_ns)
+        .map(|i| i * every_ns)
+        .collect()
 }
 
 fn fid(r: &RezReader, q: &str, start: f64, end: f64, step: f64, points: Option<usize>) -> Fidelity {
-    fidelity(r, q, t0() + start, t0() + end, step, points, &QueryOptions::default()).unwrap()
+    fidelity(
+        r,
+        q,
+        t0() + start,
+        t0() + end,
+        step,
+        points,
+        &QueryOptions::default(),
+    )
+    .unwrap()
 }
 
 fn reasons(f: &Fidelity) -> Vec<&'static str> {
@@ -82,7 +99,10 @@ fn a_one_second_series_at_one_second_is_faithful() {
     }
     // The gauge is read at 301 instants; the counter's first sample has no
     // predecessor for `irate`, so 300.
-    assert_eq!(fid(&r, "fast", 0.0, 300.0, 1.0, None).metrics[0].samples, 301);
+    assert_eq!(
+        fid(&r, "fast", 0.0, 300.0, 1.0, None).metrics[0].samples,
+        301
+    );
     assert_eq!(
         fid(&r, "irate(fast_total[5m])", 0.0, 300.0, 1.0, None).metrics[0].samples,
         300
@@ -114,7 +134,10 @@ fn a_sixty_second_series_at_one_second_is_coarse() {
 fn coarse_starts_at_twice_the_plotted_step() {
     let dir = tempfile::tempdir().unwrap();
     let two = at(dir.path(), "two", &every(2 * SEC, 120));
-    assert_eq!(reasons(&fid(&two, "two", 0.0, 120.0, 1.0, None)), vec!["coarse"]);
+    assert_eq!(
+        reasons(&fid(&two, "two", 0.0, 120.0, 1.0, None)),
+        vec!["coarse"]
+    );
     let under = at(dir.path(), "under", &every(1_900_000_000, 120));
     assert_eq!(
         reasons(&fid(&under, "under", 0.0, 120.0, 1.0, None)),
@@ -137,7 +160,10 @@ fn a_missing_run_of_samples_is_a_gap() {
     assert!(close(gaps[0].start - t0(), 99.0));
     assert!(close(gaps[0].end - t0(), 105.0));
     // Out of view, the gap is not reported.
-    assert_eq!(reasons(&fid(&r, "holed", 150.0, 300.0, 1.0, None)), Vec::<&str>::new());
+    assert_eq!(
+        reasons(&fid(&r, "holed", 150.0, 300.0, 1.0, None)),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]
@@ -148,7 +174,10 @@ fn a_gap_is_longer_than_one_and_a_half_median_intervals() {
     let mut late: Vec<u64> = every(SEC, 120);
     late[60] += 600_000_000;
     let r = at(dir.path(), "late", &late);
-    assert_eq!(reasons(&fid(&r, "late", 0.0, 120.0, 1.0, None)), vec!["gaps"]);
+    assert_eq!(
+        reasons(&fid(&r, "late", 0.0, 120.0, 1.0, None)),
+        vec!["gaps"]
+    );
     // 1.4 s then 0.6 s: neither.
     let mut less: Vec<u64> = every(SEC, 120);
     less[60] += 400_000_000;
@@ -194,7 +223,11 @@ fn jitter_is_the_ninety_fifth_percentile() {
     let r = at(dir.path(), "steady", &split_every(40, 400));
     let f = fid(&r, "steady", 0.0, 400.0, 1.0, None);
     assert_eq!(reasons(&f), Vec::<&str>::new());
-    assert!(close(f.metrics[0].jitter.unwrap(), 0.0), "{:?}", f.metrics[0]);
+    assert!(
+        close(f.metrics[0].jitter.unwrap(), 0.0),
+        "{:?}",
+        f.metrics[0]
+    );
 }
 
 #[test]
@@ -227,7 +260,10 @@ fn two_samplers_take_the_coarsest() {
     // The engine evaluates it at the slow sampler's rows...
     assert_eq!(f.evaluated_at.as_deref(), Some("slow_g"));
     // ...unless the step is at least the slow interval, or in raw mode.
-    assert_eq!(fid(&r, "fast_g / slow_g", 0.0, 600.0, 60.0, None).evaluated_at, None);
+    assert_eq!(
+        fid(&r, "fast_g / slow_g", 0.0, 600.0, 60.0, None).evaluated_at,
+        None
+    );
     let raw = QueryOptions::with_rate_mode(RateMode::Raw);
     let f = fidelity(&r, "fast_g / slow_g", t0(), t0() + 600.0, 1.0, None, &raw).unwrap();
     assert_eq!(f.evaluated_at, None);
@@ -239,7 +275,12 @@ fn histograms_are_measured_and_gauge_histograms_are_not() {
     let rows = every(10 * SEC, 300)
         .into_iter()
         .enumerate()
-        .map(|(i, o)| (snap_histogram(ANCHOR + o, "lat", "lat", i as u64 + 1), ANCHOR + o))
+        .map(|(i, o)| {
+            (
+                snap_histogram(ANCHOR + o, "lat", "lat", i as u64 + 1),
+                ANCHOR + o,
+            )
+        })
         .collect();
     let r = open(dir.path(), "h", vec![Source::rezolus(rows)]);
     let f = fid(&r, "histogram_quantile(0.5, lat)", 0.0, 300.0, 1.0, None);
@@ -249,7 +290,12 @@ fn histograms_are_measured_and_gauge_histograms_are_not() {
 
     let rows = every(10 * SEC, 300)
         .into_iter()
-        .map(|o| (snap_gauge_histogram(ANCHOR + o, "occ", "occ", 3), ANCHOR + o))
+        .map(|o| {
+            (
+                snap_gauge_histogram(ANCHOR + o, "occ", "occ", 3),
+                ANCHOR + o,
+            )
+        })
         .collect();
     let r = open(dir.path(), "gh", vec![Source::rezolus(rows)]);
     let f = fid(&r, "histogram_quantile(0.5, occ)", 0.0, 300.0, 1.0, None);
