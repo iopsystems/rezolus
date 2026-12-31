@@ -481,7 +481,7 @@ mod tests {
             reduced.len()
         );
         let samplers: Vec<serde_json::Value> = serde_json::from_str(&reduced).unwrap();
-        assert_eq!(samplers.len(), 43);
+        assert_eq!(samplers.len(), 44);
         assert!(
             samplers.iter().all(|s| s.get("programs").is_none()),
             "{reduced}"

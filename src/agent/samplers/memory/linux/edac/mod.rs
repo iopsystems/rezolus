@@ -90,13 +90,10 @@ fn init(config: Arc<Config>) -> SamplerResult {
 fn start(config: Arc<Config>) -> SamplerResult {
     let _ = RESCAN_INTERVAL.set(config.sampler_interval(NAME).unwrap_or(DEFAULT_INTERVAL));
 
+    // `until_ready` saw a controller just now. If it has gone again, start
+    // anyway rather than report unsupported for good (a deferred init is not
+    // retried): the sweep labels whatever registers or reports later.
     let found = discovery::controllers(Path::new(EDAC_MC));
-    if found.is_empty() {
-        return Err(crate::agent::sampler_status::Unsupported(
-            discovery::waiting_reason(Path::new(EDAC_MC)).unwrap_or_default(),
-        )
-        .into());
-    }
     for controller in &found {
         label(controller);
     }

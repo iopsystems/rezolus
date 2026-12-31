@@ -446,8 +446,9 @@ enabled = false
 # A host with no EDAC driver bound (no /sys/devices/system/edac/mc/mcN, as in
 # most VMs) reports it unsupported, with no series, until a controller
 # registers. Rescans for controllers registered later at most once per
-# `interval` (default 60s). Errors firmware handles without an EDAC driver
-# are not seen. See docs/metrics.md#memory_edac.
+# `interval` (default 60s; an `interval` in [defaults] applies here too).
+# Errors firmware handles without an EDAC driver are not seen. See
+# docs/metrics.md#memory_edac.
 [samplers.memory_edac]
 # interval = "60s"
 
