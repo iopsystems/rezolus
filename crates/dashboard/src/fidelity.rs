@@ -139,6 +139,16 @@ pub struct Fidelity {
     /// reading samplers at least 2x apart in cadence, the slow one coarser
     /// than the step.
     pub evaluated_at: Option<String>,
+    /// The histogram selector at whose rows the chart's points are, when the
+    /// query applies an unstrided histogram function to it outside a
+    /// subquery (`histogram_quantile(0.5, h)`, `histogram_heatmap(h)`, and
+    /// those under scalar arithmetic or a function of one value): the engine
+    /// gives one point per row that holds observations, whatever the step.
+    pub per_row: Option<String>,
+    /// The stride of a strided histogram function outside a subquery
+    /// (`histogram_heatmap(h, 4)`): one point per stride window, whatever
+    /// the step.
+    pub stride: Option<f64>,
     /// The selector with the longest median interval.
     pub coarsest: Option<String>,
     /// Samples of [`coarsest`](Self::coarsest) per drawn point, on average:
@@ -236,16 +246,21 @@ pub struct Cadence {
     /// Intervals overlapping the range longer than [`GAP_FACTOR`] times the
     /// median.
     pub gaps: Vec<Gap>,
-    /// The stretch before the selector's first point, when the view starts
+    /// The stretch before the selector's first sample, when the view starts
     /// before it, the recording has rows before it, and it is longer than a
-    /// gap ([`GAP_FACTOR`] medians, plus the rows a counter's or histogram's
-    /// read has no point for): the series starts late. `start` is the later
-    /// of the view's and the recording's start, `end` the first point
-    /// (clipped to the view), `interval` from the recording's start.
+    /// gap ([`GAP_FACTOR`] medians): the series starts late. The first
+    /// sample of a counter or a histogram, whose read has no point at its
+    /// first one or two rows, is estimated: its first point less that many
+    /// median intervals. `start` is the later of the view's and the
+    /// recording's start, `end` the first sample (clipped to the view),
+    /// `interval` from the recording's start, or, when the read stopped
+    /// [`MAX_OUTSIDE`] before the view short of the recording's start, from
+    /// there (`cut`): the series may have samples before it.
     pub missing_before: Option<Gap>,
-    /// The stretch after the selector's last point, likewise, when the view
-    /// and the recording go on past it: the series stops early. `interval`
-    /// is to the recording's end.
+    /// The stretch after the selector's last point (its last sample, for
+    /// every kind), likewise, when the view and the recording go on past
+    /// it: the series stops early. `interval` is to the recording's end, or
+    /// to where the read stopped (`cut`).
     pub missing_after: Option<Gap>,
 }
 
@@ -257,6 +272,12 @@ pub struct Gap {
     pub end: f64,
     /// The length of the whole interval, before clipping.
     pub interval: f64,
+    /// For a late start or an early stop: the read stopped [`MAX_OUTSIDE`]
+    /// from the view, short of the recording's edge, so `interval` is a
+    /// lower bound and the series may have samples beyond it. Always false
+    /// for a gap.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// One way a chart is degraded.
@@ -285,13 +306,31 @@ pub enum Degraded {
     /// the chart can show. Shorter gaps are only listed in
     /// [`Cadence::gaps`].
     Gaps { selector: String, count: usize },
-    /// A selector has no point from the start of the view to `first`
+    /// A selector has no sample from the start of the view to `first`
     /// ([`Cadence::missing_before`]), longer than [`GAP_FACTOR`] times the
-    /// larger of its median interval and the plotted step.
-    MissingBefore { selector: String, first: f64 },
-    /// A selector has no point from `last` to the end of the view
-    /// ([`Cadence::missing_after`]), likewise.
-    MissingAfter { selector: String, last: f64 },
+    /// larger of its median interval and the plotted step. For a counter or
+    /// a histogram (`kind`) `first` is estimated, about one median interval
+    /// out per row its read has no point for. `from` is set (to the view's
+    /// start) when the read stopped short of the recording's start, so the
+    /// series may have samples before the view: then the reason is only
+    /// that none is between `from` and `first`.
+    MissingBefore {
+        selector: String,
+        kind: &'static str,
+        first: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<f64>,
+    },
+    /// A selector has no sample from `last` to the end of the view
+    /// ([`Cadence::missing_after`]), likewise; `to` (the view's end) when
+    /// the read stopped short of the recording's end.
+    MissingAfter {
+        selector: String,
+        kind: &'static str,
+        last: f64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        to: Option<f64>,
+    },
     /// A selector's jitter exceeds [`JITTER_FRACTION`] of its median
     /// interval.
     Jitter {
@@ -359,7 +398,7 @@ pub fn fidelity(
         .map(|(selector, name)| {
             let kind = kinds.kind(&name);
             let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
-            let instants = read.clone().unwrap_or_default();
+            let instants = read.as_ref().map(|r| r.instants.clone()).unwrap_or_default();
             (
                 cadence(name, selector, kind, read, start, end, bounds),
                 instants,
@@ -373,26 +412,38 @@ pub fn fidelity(
             .total_cmp(&a.median_interval.unwrap_or(f64::NEG_INFINITY))
     });
 
-    // In raw mode the engine puts a point at every sample of every series
-    // the query reads, whatever the step: the spacing is that of the union
-    // of the selectors' instants (for one selector, its median interval).
-    let (evaluated, spacing) = match opts.rate_mode {
-        RateMode::Raw => (None, raw_spacing(&read).unwrap_or(step)),
-        RateMode::Grid => {
+    // A histogram function places its points itself, in either rate mode:
+    // one per row, or one per stride window (see `histogram_calls`).
+    let calls = histogram_calls(query);
+    let placed = histogram_placement(&calls, &read);
+    let (per_row, stride) = match &placed {
+        Some(Placed::Rows(selector, _)) => (Some(selector.clone()), None),
+        Some(Placed::Stride(s)) => (None, Some(*s)),
+        None => (None, None),
+    };
+    let (evaluated, spacing) = match (&placed, opts.rate_mode) {
+        (Some(Placed::Rows(_, s) | Placed::Stride(s)), _) => (None, *s),
+        // In raw mode the engine puts a point at every sample of every
+        // series the query reads, whatever the step: the points are at
+        // least as close as the fastest selector's samples. (Not the
+        // spacing of the union: two 1 s samplers stamped 10 ms apart would
+        // read as drawn every 10 ms.)
+        (None, RateMode::Raw) => (None, raw_spacing(&read).unwrap_or(step)),
+        (None, RateMode::Grid) => {
             let evaluated = cross_cadence(source, query, start, end, step, opts, &read);
             let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
             (evaluated, spacing)
         }
     };
-    // Each selector's first and last instant read, unclipped: where a late
-    // series starts and an early one stops, which may be outside the view.
+    // Each selector's first and last sample, unclipped: where a late series
+    // starts and an early one stops, which may be outside the view.
     let edges: Vec<(Option<f64>, Option<f64>)> = read
         .iter()
-        .map(|(_, t)| (t.first().copied(), t.last().copied()))
+        .map(|(m, t)| (first_sample(m.kind, t, m.median_interval), t.last().copied()))
         .collect();
     let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
     let bucket = display.and_then(|d| metriken_query::bucket_width(d.start, d.end, step, d.points));
-    let heatmap = query.trim_start().starts_with("histogram_heatmap");
+    let heatmap = calls.iter().any(|c| c.function == "histogram_heatmap");
     let (plotted_step, statistic) = match bucket {
         Some(width) if width > spacing => (
             width,
@@ -438,18 +489,23 @@ pub fn fidelity(
         let Some(median) = m.median_interval else {
             continue;
         };
-        let visible = GAP_FACTOR * median.max(plotted_step) + lead_rows(m.kind) * median;
-        if let (Some(_), Some(first)) = (m.missing_before.filter(|g| g.interval > visible), first) {
+        let visible = GAP_FACTOR * median.max(plotted_step);
+        if let Some(g) = m.missing_before.filter(|g| g.interval > visible) {
             degraded.push(Degraded::MissingBefore {
                 selector: m.selector.clone(),
-                first: *first,
+                kind: m.kind,
+                // Unclipped: a view that ends before the series starts
+                // names the series' own first sample.
+                first: first.unwrap_or(g.end),
+                from: g.cut.then_some(g.start),
             });
         }
-        let visible = GAP_FACTOR * median.max(plotted_step);
-        if let (Some(_), Some(last)) = (m.missing_after.filter(|g| g.interval > visible), last) {
+        if let Some(g) = m.missing_after.filter(|g| g.interval > visible) {
             degraded.push(Degraded::MissingAfter {
                 selector: m.selector.clone(),
-                last: *last,
+                kind: m.kind,
+                last: last.unwrap_or(g.start),
+                to: g.cut.then_some(g.end),
             });
         }
     }
@@ -510,6 +566,8 @@ pub fn fidelity(
             1.0
         },
         evaluated_at: evaluated.map(|(s, _)| s),
+        per_row,
+        stride,
         coarsest: coarsest.map(|m| m.selector.clone()),
         samples_per_point,
         metrics,
@@ -520,18 +578,14 @@ pub fn fidelity(
     })
 }
 
-/// The median spacing of the union of the measured selectors' instants:
-/// where a raw query's points are.
+/// The shortest median interval of the measured selectors: the spacing of
+/// a raw query's points, which are at every sample of every series it
+/// reads.
 fn raw_spacing(read: &[(Cadence, Vec<f64>)]) -> Option<f64> {
-    let mut all: Vec<f64> = read
-        .iter()
-        .filter(|(m, _)| m.measured)
-        .flat_map(|(_, t)| t.iter().copied())
-        .collect();
-    all.sort_by(f64::total_cmp);
-    all.dedup();
-    let spacing: Vec<f64> = all.windows(2).map(|w| w[1] - w[0]).collect();
-    median(&spacing).filter(|s| *s > 0.0)
+    read.iter()
+        .filter_map(|(m, _)| m.median_interval)
+        .filter(|s| *s > 0.0)
+        .reduce(f64::min)
 }
 
 /// The rows at the start of a recording a read of `kind` has no point for
@@ -542,6 +596,14 @@ fn lead_rows(kind: &str) -> f64 {
         "histogram" => 2.0,
         _ => 0.0,
     }
+}
+
+/// The first sample of a series of `kind` whose read gave `instants`: the
+/// first instant, less a median interval per row the read has no point for
+/// (see [`lead_rows`]), an estimate for a counter or a histogram.
+fn first_sample(kind: &str, instants: &[f64], median: Option<f64>) -> Option<f64> {
+    let first = *instants.first()?;
+    Some(first - lead_rows(kind) * median.unwrap_or(0.0))
 }
 
 /// The error type the viewers' API reports for a query error, as
@@ -594,6 +656,14 @@ impl Kinds {
     }
 }
 
+/// The instants of a selector, and the span they were read over.
+#[derive(Clone, Debug)]
+struct Read {
+    instants: Vec<f64>,
+    from: f64,
+    to: f64,
+}
+
 /// The instants of `selector` read around `[start, end]`: with [`OUTSIDE`]
 /// on each side, then with [`MAX_OUTSIDE`] when that leaves no sample at or
 /// before `start` (or at or after `end`) and the recording goes on past the
@@ -608,7 +678,7 @@ fn read_around(
     step: f64,
     bounds: Option<(f64, f64)>,
     raw: &QueryOptions,
-) -> Option<Vec<f64>> {
+) -> Option<Read> {
     let span = |margin: f64| match bounds {
         Some((first, last)) => ((start - margin).max(first), (end + margin).min(last)),
         None => (start - margin, end + margin),
@@ -619,14 +689,26 @@ fn read_around(
         !near.first().is_some_and(|t| *t <= start) && bounds.is_none_or(|(first, _)| from > first);
     let short_after =
         !near.last().is_some_and(|t| *t >= end) && bounds.is_none_or(|(_, last)| to < last);
-    if !(short_before || short_after || near.len() < 3) {
+    let near = Read {
+        instants: near,
+        from,
+        to,
+    };
+    if !(short_before || short_after || near.instants.len() < 3) {
         return Some(near);
     }
     let (wide_from, wide_to) = span(MAX_OUTSIDE);
     if wide_from >= from && wide_to <= to {
         return Some(near);
     }
-    instants(source, kind, selector, wide_from, wide_to, step, raw).or(Some(near))
+    match instants(source, kind, selector, wide_from, wide_to, step, raw) {
+        Some(instants) => Some(Read {
+            instants,
+            from: wide_from,
+            to: wide_to,
+        }),
+        None => Some(near),
+    }
 }
 
 /// The distinct sample instants (seconds, ascending) of `selector`, of kind
@@ -707,13 +789,21 @@ fn cadence(
     metric: String,
     selector: String,
     kind: &'static str,
-    read: Option<Vec<f64>>,
+    read: Option<Read>,
     start: f64,
     end: f64,
     bounds: Option<(f64, f64)>,
 ) -> Cadence {
     let measured = read.is_some();
-    let all = read.unwrap_or_default();
+    // Where the read stopped short of the recording's edges, when it did.
+    let (cut_from, cut_to) = match (&read, bounds) {
+        (Some(r), Some((rec_first, rec_last))) => (
+            (r.from > rec_first).then_some(r.from),
+            (r.to < rec_last).then_some(r.to),
+        ),
+        _ => (None, None),
+    };
+    let all = read.map(|r| r.instants).unwrap_or_default();
     let in_view: Vec<f64> = all
         .iter()
         .copied()
@@ -744,29 +834,39 @@ fn cadence(
                 start: a.max(start),
                 end: b.min(end),
                 interval: b - a,
+                cut: false,
             })
             .collect();
     }
-    // A late start or an early stop: no point between an edge of the view
-    // and the series' first (last) one, where the recording has rows.
+    // A late start or an early stop: no sample between an edge of the view
+    // and the series' first (last) one, where the recording has rows. When
+    // the read stopped short of the recording's edge, the stretch is
+    // measured from where it stopped, and may be longer.
     let (mut missing_before, mut missing_after) = (None, None);
-    if let (Some(m), Some(&first), Some(&last), Some((rec_first, rec_last))) =
-        (median_interval, all.first(), all.last(), bounds)
-    {
+    if let (Some(m), Some(first), Some(&last), Some((rec_first, rec_last))) = (
+        median_interval,
+        first_sample(kind, &all, median_interval),
+        all.last(),
+        bounds,
+    ) {
         let from = start.max(rec_first);
-        if first > start && first - rec_first > GAP_FACTOR * m + lead_rows(kind) * m {
+        let since = cut_from.unwrap_or(rec_first);
+        if first > start && first - since > GAP_FACTOR * m {
             missing_before = Some(Gap {
                 start: from.min(end),
                 end: first.min(end),
-                interval: first - rec_first,
+                interval: first - since,
+                cut: cut_from.is_some(),
             });
         }
         let to = end.min(rec_last);
-        if last < end && rec_last - last > GAP_FACTOR * m {
+        let until = cut_to.unwrap_or(rec_last);
+        if last < end && until - last > GAP_FACTOR * m {
             missing_after = Some(Gap {
                 start: last.max(start),
                 end: to.max(start),
-                interval: rec_last - last,
+                interval: until - last,
+                cut: cut_to.is_some(),
             });
         }
     }
@@ -883,6 +983,207 @@ fn cross_cadence(
     (off_grid || (sparse && at_rows)).then_some(moved)
 }
 
+/// The histogram functions the engine evaluates per row (unstrided) or per
+/// stride window (strided, with the stride as the argument after the
+/// histogram), with the index of their histogram argument.
+const HISTOGRAM_FUNCTIONS: &[(&str, usize)] = &[
+    ("histogram_quantile", 1),
+    ("histogram_quantiles", 1),
+    ("histogram_percentiles", 1),
+    ("histogram_count", 0),
+    ("histogram_sum", 0),
+    ("histogram_mean", 0),
+    ("histogram_heatmap", 0),
+    ("histogram_irate", 0),
+];
+
+/// A histogram function call of a query, as [`histogram_calls`] finds it.
+#[derive(Clone, Debug, PartialEq)]
+struct HistogramCall {
+    /// The function's name, lowercase.
+    function: String,
+    /// The selector of its histogram argument, as written.
+    selector: Option<String>,
+    /// Its stride, when it has one.
+    stride: Option<f64>,
+    /// Whether it is inside a subquery (`f(histogram_quantile(..)[5m:])`),
+    /// whose points are on a grid.
+    in_subquery: bool,
+}
+
+/// Every histogram function call of `query`, read by its tokens as
+/// [`selector_spans`] reads them (strings, comments and braces skipped), so
+/// the engine's own functions PromQL does not have
+/// (`histogram_quantiles([0.5], h)`) are read too.
+fn histogram_calls(query: &str) -> Vec<HistogramCall> {
+    use crate::combined::{
+        is_ident_start, skip_comment, skip_ident, skip_number, skip_string, skip_until, skip_ws,
+    };
+    let bytes = query.as_bytes();
+    let mut open: Vec<usize> = Vec::new();
+    // Each pair of parentheses, by the index of `(` and `)`.
+    let mut pairs: BTreeMap<usize, usize> = BTreeMap::new();
+    // The `[` of each subquery (a bracket holding `:`).
+    let mut subqueries: Vec<usize> = Vec::new();
+    // Each histogram function: its name and the index of its `(`.
+    let mut calls: Vec<(String, usize)> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => i = skip_string(bytes, i),
+            b'#' => i = skip_comment(bytes, i),
+            b'{' => i = skip_until(bytes, i + 1, b'}'),
+            b'[' => {
+                let end = skip_until(bytes, i + 1, b']');
+                if query[i..end].contains(':') {
+                    subqueries.push(i);
+                }
+                i = end;
+            }
+            b'(' => {
+                open.push(i);
+                i += 1;
+            }
+            b')' => {
+                if let Some(o) = open.pop() {
+                    pairs.insert(o, i);
+                }
+                i += 1;
+            }
+            b'0'..=b'9' => i = skip_number(bytes, i),
+            b'.' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => i = skip_number(bytes, i),
+            c if is_ident_start(c) => {
+                let end = skip_ident(bytes, i);
+                let next = skip_ws(bytes, end);
+                let name = query[i..end].to_ascii_lowercase();
+                if bytes.get(next) == Some(&b'(')
+                    && HISTOGRAM_FUNCTIONS.iter().any(|(f, _)| *f == name)
+                {
+                    calls.push((name, next));
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    // The parenthesized expression each subquery applies to: the group
+    // closing just before its `[`.
+    let subqueried: Vec<(usize, usize)> = subqueries
+        .iter()
+        .filter_map(|&b| {
+            let close = query[..b].trim_end().len().checked_sub(1)?;
+            (bytes[close] == b')').then_some(())?;
+            pairs.iter().find(|(_, c)| **c == close).map(|(o, c)| (*o, *c))
+        })
+        .collect();
+    let spans = selector_spans(query);
+    calls
+        .into_iter()
+        .map(|(function, paren)| {
+            let close = pairs.get(&paren).copied().unwrap_or(bytes.len());
+            let args = top_level_args(query, paren + 1, close);
+            let index = HISTOGRAM_FUNCTIONS
+                .iter()
+                .find(|(f, _)| *f == function)
+                .map_or(0, |(_, i)| *i);
+            let selector = args.get(index).and_then(|arg| {
+                spans
+                    .iter()
+                    .map(|s| s.range())
+                    .find(|r| r.start >= arg.start && r.end <= arg.end)
+                    .map(|r| query[r].to_string())
+            });
+            let stride = args
+                .get(index + 1)
+                .and_then(|arg| query[arg.clone()].trim().parse::<f64>().ok())
+                .filter(|s| s.is_finite() && *s > 0.0);
+            let in_subquery = subqueried
+                .iter()
+                .any(|(o, c)| paren >= *o && close <= *c);
+            HistogramCall {
+                function,
+                selector,
+                stride,
+                in_subquery,
+            }
+        })
+        .collect()
+}
+
+/// The byte ranges of the comma-separated arguments in `query[from..to]`,
+/// split at the commas outside any parentheses, brackets, braces or string.
+fn top_level_args(query: &str, from: usize, to: usize) -> Vec<std::ops::Range<usize>> {
+    use crate::combined::{skip_comment, skip_string, skip_until};
+    let bytes = query.as_bytes();
+    let to = to.min(bytes.len());
+    let mut out = Vec::new();
+    let (mut depth, mut at, mut i) = (0usize, from, from);
+    while i < to {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => i = skip_string(bytes, i),
+            b'#' => i = skip_comment(bytes, i),
+            b'[' => i = skip_until(bytes, i + 1, b']'),
+            b'{' => i = skip_until(bytes, i + 1, b'}'),
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b',' if depth == 0 => {
+                out.push(at..i);
+                at = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if at < to || !out.is_empty() {
+        out.push(at..to);
+    }
+    out
+}
+
+/// How a histogram function of the query places the chart's points.
+enum Placed {
+    /// One point per row of this selector, its median interval apart.
+    Rows(String, f64),
+    /// One point per stride window.
+    Stride(f64),
+}
+
+/// How the query's histogram functions outside a subquery place its
+/// points, by the coarsest: a strided one at its stride, an unstrided one
+/// at the rows of its histogram (a gauge histogram's are on the grid, and a
+/// histogram with no measured interval says nothing). `None` when no such
+/// function places them. Inside a subquery a histogram function is
+/// evaluated on the subquery's grid.
+fn histogram_placement(calls: &[HistogramCall], read: &[(Cadence, Vec<f64>)]) -> Option<Placed> {
+    calls
+        .iter()
+        .filter(|c| !c.in_subquery)
+        .filter_map(|c| match c.stride {
+            Some(s) => Some(Placed::Stride(s)),
+            None => {
+                let selector = c.selector.as_deref()?;
+                let (m, _) = read.iter().find(|(m, _)| m.selector == selector)?;
+                (m.kind == "histogram")
+                    .then_some(())
+                    .and(m.median_interval)
+                    .map(|i| Placed::Rows(m.selector.clone(), i))
+            }
+        })
+        .max_by(|a, b| spacing_of(a).total_cmp(&spacing_of(b)))
+}
+
+fn spacing_of(p: &Placed) -> f64 {
+    match p {
+        Placed::Rows(_, s) | Placed::Stride(s) => *s,
+    }
+}
+
 /// Each selector of `query` that reads one of `names`, as written, with
 /// the metric it reads, in order of appearance and once each; then each of
 /// `names` no selector names literally, bare, in name order.
@@ -980,6 +1281,42 @@ mod tests {
             sels("rate(x[1m]) / irate(x[5m])", &["x"]),
             vec![pair("x", "x")]
         );
+    }
+
+    fn call(q: &str) -> (String, Option<String>, Option<f64>, bool) {
+        let calls = histogram_calls(q);
+        assert_eq!(calls.len(), 1, "{q}: {calls:?}");
+        let c = calls.into_iter().next().unwrap();
+        (c.function, c.selector, c.stride, c.in_subquery)
+    }
+
+    #[test]
+    fn histogram_calls_by_structure() {
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(
+            call("histogram_quantile(0.5, lat)"),
+            ("histogram_quantile".into(), s("lat"), None, false)
+        );
+        assert_eq!(
+            call(r#"histogram_quantiles([0.5, 0.95], lat{a="b,c"}, 4)"#),
+            ("histogram_quantiles".into(), s(r#"lat{a="b,c"}"#), Some(4.0), false)
+        );
+        assert_eq!(
+            call("HISTOGRAM_HEATMAP( lat , 15 )"),
+            ("histogram_heatmap".into(), s("lat"), Some(15.0), false)
+        );
+        // Under scalar arithmetic or a function of one value: still per row.
+        assert_eq!(
+            call("abs(histogram_quantile(0.5, lat) * 1000)"),
+            ("histogram_quantile".into(), s("lat"), None, false)
+        );
+        // Inside a subquery, its own or an enclosing group's.
+        assert!(call("max_over_time(histogram_quantile(0.5, lat)[2m:])").3);
+        assert!(call("max_over_time((histogram_quantile(0.5, lat) * 2) [2m:10s])").3);
+        // A range is not a subquery.
+        assert!(!call("histogram_count(lat) * on() group_left rate(x[5m])").3);
+        // A name in a string is not a call.
+        assert!(histogram_calls(r#"x{a="histogram_count(lat)"}"#).is_empty());
     }
 
     #[test]

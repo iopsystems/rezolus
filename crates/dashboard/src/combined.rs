@@ -1157,18 +1157,18 @@ fn push_matchers<'a>(out: &mut String, matchers: impl Iterator<Item = &'a Matche
 }
 
 /// The index of the newline ending the `#` comment at `i`, or the end.
-fn skip_comment(bytes: &[u8], i: usize) -> usize {
+pub(crate) fn skip_comment(bytes: &[u8], i: usize) -> usize {
     bytes[i..]
         .iter()
         .position(|b| *b == b'\n')
         .map_or(bytes.len(), |n| i + n)
 }
 
-fn is_ident_start(c: u8) -> bool {
+pub(crate) fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_' || c == b':'
 }
 
-fn skip_ident(bytes: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ident(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len()
         && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b':')
     {
@@ -1177,7 +1177,7 @@ fn skip_ident(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
         i += 1;
     }
@@ -1186,7 +1186,7 @@ fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
 
 /// The index after the string literal starting at `i`. A backtick string
 /// has no escapes.
-fn skip_string(bytes: &[u8], i: usize) -> usize {
+pub(crate) fn skip_string(bytes: &[u8], i: usize) -> usize {
     let quote = bytes[i];
     let mut j = i + 1;
     while j < bytes.len() {
@@ -1204,7 +1204,7 @@ fn skip_string(bytes: &[u8], i: usize) -> usize {
 
 /// The index after the first `close` at or after `i` outside a string, or
 /// the end.
-fn skip_until(bytes: &[u8], mut i: usize, close: u8) -> usize {
+pub(crate) fn skip_until(bytes: &[u8], mut i: usize, close: u8) -> usize {
     while i < bytes.len() {
         match bytes[i] {
             b'"' | b'\'' | b'`' => i = skip_string(bytes, i),
@@ -1219,7 +1219,7 @@ fn skip_until(bytes: &[u8], mut i: usize, close: u8) -> usize {
 /// The index after the number starting at `i`: digits, letters (hex,
 /// exponent, `inf`-free durations), `.` and `_`, and a sign after an
 /// exponent.
-fn skip_number(bytes: &[u8], i: usize) -> usize {
+pub(crate) fn skip_number(bytes: &[u8], i: usize) -> usize {
     let hex = bytes.get(i) == Some(&b'0') && matches!(bytes.get(i + 1), Some(b'x' | b'X'));
     let mut j = i;
     while j < bytes.len() {

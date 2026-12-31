@@ -503,7 +503,12 @@ fn histograms_are_measured_and_gauge_histograms_are_not() {
     let f = fid(&r, "histogram_quantile(0.5, lat)", 0.0, 300.0, 1.0, None);
     assert_eq!(f.metrics[0].kind, "histogram");
     assert!(close(f.metrics[0].median_interval.unwrap(), 10.0));
-    assert_eq!(reasons(&f), vec!["coarse"]);
+    // The engine draws a quantile once per row, 10 s apart whatever the
+    // step: one sample per point, not coarse.
+    let points = any_points(&r, "histogram_quantile(0.5, lat)", 0.0, 300.0, 1.0);
+    assert!(close(spacing(&points), 10.0), "{points:?}");
+    assert!(close(f.plotted_step, 10.0), "{f:?}");
+    assert_eq!(reasons(&f), NONE);
     let f = fid(&r, "histogram_heatmap(lat)", 0.0, 300.0, 1.0, None);
     assert_eq!(f.statistic, Statistic::Heatmap);
 
@@ -779,7 +784,14 @@ fn partial(dir: &Path, late: u64, early: u64) -> RezReader {
                 g.push(gauge("early_g", "early", 1, None));
                 c.push(counter("early_c", "early", s * 10, None));
             }
-            (snap(ts, c, g), ts)
+            let mut snapshot = snap(ts, c, g);
+            if s >= late {
+                snapshot = rez::fixtures::with_histogram(snapshot, "late_h", "late", 1000, s + 1);
+            }
+            if s <= early {
+                snapshot = rez::fixtures::with_histogram(snapshot, "early_h", "early", 1000, s + 1);
+            }
+            (snapshot, ts)
         })
         .collect();
     open(
@@ -796,34 +808,53 @@ fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
     // Throughout: faithful.
     assert_eq!(reasons(&fid(&r, "whole_g", 0.0, 600.0, 1.0, None)), NONE);
     // From 182 s of the recording: nothing before it.
-    for q in ["late_g", "irate(late_c[1m])"] {
+    // The first sample is named for every kind, though a counter's read has
+    // no point at its first row and a histogram's none at its first two;
+    // the last sample is each kind's last row.
+    for (q, kind, sel) in [
+        ("late_g", "gauge", "late_g"),
+        ("irate(late_c[1m])", "counter", "late_c"),
+        ("histogram_quantile(0.5, late_h)", "histogram", "late_h"),
+    ] {
         let f = fid(&r, q, 0.0, 323.0, 1.0, None);
         assert_eq!(reasons(&f), vec!["missing_before"], "{q} {f:?}");
         let g = f.metrics[0].missing_before.unwrap();
-        assert!(g.start == t0() && g.end >= t0() + 182.0, "{g:?}");
+        assert_eq!((g.start, g.end), (t0(), t0() + 182.0), "{q} {g:?}");
+        assert!(close(g.interval, 182.0), "{q} {g:?}");
+        assert!(!g.cut);
         assert!(f.metrics[0].gaps.is_empty());
+        assert_eq!(
+            f.degraded,
+            vec![Degraded::MissingBefore {
+                selector: sel.into(),
+                kind,
+                first: t0() + 182.0,
+                from: None,
+            }],
+            "{q}"
+        );
     }
-    let f = fid(&r, "late_g", 0.0, 323.0, 1.0, None);
-    assert_eq!(
-        f.degraded,
-        vec![Degraded::MissingBefore {
-            selector: "late_g".into(),
-            first: t0() + 182.0,
-        }]
-    );
     // Until 30 s: nothing after it.
-    for q in ["early_g", "irate(early_c[1m])"] {
+    for (q, kind, sel) in [
+        ("early_g", "gauge", "early_g"),
+        ("irate(early_c[1m])", "counter", "early_c"),
+        ("histogram_quantile(0.5, early_h)", "histogram", "early_h"),
+    ] {
         let f = fid(&r, q, 0.0, 600.0, 1.0, None);
         assert_eq!(reasons(&f), vec!["missing_after"], "{q} {f:?}");
+        assert_eq!(
+            f.degraded,
+            vec![Degraded::MissingAfter {
+                selector: sel.into(),
+                kind,
+                last: t0() + 30.0,
+                to: None,
+            }],
+            "{q}"
+        );
+        let g = f.metrics[0].missing_after.unwrap();
+        assert!(close(g.interval, 570.0), "{q} {g:?}");
     }
-    let f = fid(&r, "early_g", 0.0, 600.0, 1.0, None);
-    assert_eq!(
-        f.degraded,
-        vec![Degraded::MissingAfter {
-            selector: "early_g".into(),
-            last: t0() + 30.0,
-        }]
-    );
     // A view that ends before the series starts, or starts after it stops:
     // the reason names the series' own first (last) sample, not the view's
     // edge.
@@ -831,7 +862,9 @@ fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
     assert!(
         f.degraded.contains(&Degraded::MissingBefore {
             selector: "late_g".into(),
+            kind: "gauge",
             first: t0() + 182.0,
+            from: None,
         }),
         "{f:?}"
     );
@@ -840,7 +873,9 @@ fn a_series_that_starts_late_or_stops_early_is_not_faithful() {
     assert!(
         f.degraded.contains(&Degraded::MissingAfter {
             selector: "early_g".into(),
+            kind: "gauge",
             last: t0() + 30.0,
+            to: None,
         }),
         "{f:?}"
     );
@@ -1099,4 +1134,121 @@ fn a_counter_with_many_holes_is_read_once_more_not_once_per_hole() {
     .unwrap();
     assert_eq!(f.metrics[0].gaps.len(), 4, "{f:?}");
     assert_eq!(c.reads(), 1 + 4);
+}
+
+/// Histogram `lat` read every 60 s with observations growing, and gauge
+/// `fast_g` every second, over 1200 s.
+fn slow_hist(dir: &Path) -> RezReader {
+    let rows = every(SEC, 1200)
+        .into_iter()
+        .map(|o| {
+            let ts = ANCHOR + o;
+            let mut s = snap(ts, vec![], vec![gauge("fast_g", "fast", 1, None)]);
+            if o % (60 * SEC) == 0 {
+                s = rez::fixtures::with_histogram(s, "lat", "lat", 1000, 10 * (o / SEC + 1));
+            }
+            (s, ts)
+        })
+        .collect();
+    open(dir, "slowhist", vec![Source::rezolus(rows)])
+}
+
+fn any_points(r: &RezReader, q: &str, start: f64, end: f64, step: f64) -> Vec<f64> {
+    let mut t: Vec<f64> = match r
+        .query_range_opts(q, t0() + start, t0() + end, step, &QueryOptions::default())
+    {
+        Ok(QueryResult::Matrix { result, .. }) => result
+            .iter()
+            .flat_map(|s| s.values.iter().map(|(t, _)| *t))
+            .collect(),
+        Ok(QueryResult::HistogramHeatmap { result, .. }) => result.timestamps.clone(),
+        Ok(other) => panic!("{q}: {other:?}"),
+        Err(e) => {
+            eprintln!("{q}: ERR {e:?}");
+            return vec![];
+        }
+    };
+    t.sort_by(f64::total_cmp);
+    t.dedup();
+    t.iter().map(|x| x - t0()).collect()
+}
+
+/// The median spacing of `points`.
+fn spacing(points: &[f64]) -> f64 {
+    let mut d: Vec<f64> = points.windows(2).map(|w| w[1] - w[0]).collect();
+    d.sort_by(f64::total_cmp);
+    d[d.len() / 2]
+}
+
+#[test]
+fn a_histogram_function_is_drawn_once_per_row_or_per_stride() {
+    // A histogram read every 60 s: an unstrided function gives one point per
+    // row whatever the step, so it is drawn at the samples, not coarse. The
+    // plotted step is checked against the engine's own points each time.
+    let dir = tempfile::tempdir().unwrap();
+    let r = slow_hist(dir.path());
+    for q in [
+        "histogram_quantile(0.5, lat)",
+        "histogram_quantiles([0.5, 0.95], lat)",
+        "histogram_heatmap(lat)",
+        "histogram_mean(lat)",
+        "histogram_quantile(0.5, lat) * 1000",
+        "abs(histogram_quantile(0.5, lat))",
+    ] {
+        let points = any_points(&r, q, 0.0, 1200.0, 1.0);
+        assert_eq!(points.len(), 20, "{q}");
+        assert!(close(spacing(&points), 60.0), "{q}");
+        let f = fid(&r, q, 0.0, 1200.0, 1.0, None);
+        assert!(close(f.plotted_step, 60.0), "{q}: {f:?}");
+        assert_eq!(f.per_row.as_deref(), Some("lat"), "{q}");
+        assert_eq!(f.stride, None, "{q}");
+        assert!(close(f.samples_per_point.unwrap(), 1.0), "{q}");
+        assert_eq!(reasons(&f), NONE, "{q}");
+        // A display budget coarser than a row: the median of the rows in
+        // each bucket, not of steps.
+        let f = fid(&r, q, 0.0, 1200.0, 1.0, Some(5));
+        assert!(f.plotted_step > 60.0, "{q}: {f:?}");
+        assert!(
+            close(f.evaluations_per_point, f.plotted_step / 60.0),
+            "{q}: {f:?}"
+        );
+    }
+    // A strided one gives one point per stride window: at a 4 s stride over
+    // 60 s rows, a row's observations are spread over 15 columns: coarse.
+    for q in ["histogram_heatmap(lat, 4)", "histogram_quantiles([0.5], lat, 4)"] {
+        let points = any_points(&r, q, 0.0, 1200.0, 1.0);
+        assert!(close(spacing(&points), 4.0), "{q}");
+        let f = fid(&r, q, 0.0, 1200.0, 1.0, None);
+        assert!(close(f.plotted_step, 4.0), "{q}: {f:?}");
+        assert_eq!((f.per_row.as_deref(), f.stride), (None, Some(4.0)), "{q}");
+        assert_eq!(reasons(&f), vec!["coarse"], "{q}");
+    }
+    // At a stride of the rows' interval, not.
+    let f = fid(&r, "histogram_heatmap(lat, 60)", 0.0, 1200.0, 1.0, None);
+    assert!(close(
+        spacing(&any_points(&r, "histogram_heatmap(lat, 60)", 0.0, 1200.0, 1.0)),
+        60.0
+    ));
+    assert_eq!(reasons(&f), NONE, "{f:?}");
+    // Inside a subquery the points are on the grid: coarse.
+    let q = "max_over_time(histogram_quantile(0.5, lat)[2m:])";
+    assert!(close(spacing(&any_points(&r, q, 0.0, 1200.0, 1.0)), 1.0));
+    let f = fid(&r, q, 0.0, 1200.0, 1.0, None);
+    assert!(close(f.plotted_step, 1.0), "{f:?}");
+    assert_eq!(f.per_row, None);
+    assert_eq!(reasons(&f), vec!["coarse"]);
+    // In raw mode an unstrided function is per row too.
+    let raw = QueryOptions::with_rate_mode(RateMode::Raw);
+    let f = fidelity(
+        &r,
+        "histogram_quantile(0.5, lat)",
+        t0(),
+        t0() + 1200.0,
+        1.0,
+        None,
+        &raw,
+    )
+    .unwrap();
+    assert!(close(f.plotted_step, 60.0), "{f:?}");
+    assert_eq!(reasons(&f), NONE);
 }
