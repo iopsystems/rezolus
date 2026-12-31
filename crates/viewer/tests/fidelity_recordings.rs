@@ -85,6 +85,9 @@ fn tally(path: &str) -> Tally {
         if !degraded.is_empty() {
             t.degraded += 1;
         }
+        if data["verdict"] == "unknown" {
+            *t.reasons.entry("unknown".to_string()).or_default() += 1;
+        }
         let mut reasons: Vec<&str> = degraded
             .iter()
             .map(|d| d["reason"].as_str().unwrap())

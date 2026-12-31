@@ -36,9 +36,11 @@
 //! (`cpu_usage{state="user"}`, `{__name__="disk", dev="b"}`), found by
 //! [`crate::combined::selector_spans`], so the timestamps are those of the
 //! series the chart reads, and two selectors of one metric are measured
-//! apart. A metric the query reads that no selector names literally (one
-//! selected by `{__name__=~"a|b"}`) is read bare. `offset` and `@` are not
-//! applied. The series of one selector are joined into one set of instants:
+//! apart. A regex on the name (`{__name__=~"a|b"}`) is not resolved to the
+//! metrics it matches: the query parser reports the pattern itself as the
+//! name, which no source holds, so it is listed as kind `unknown`,
+//! `measured: false`, and the verdict is [`Verdict::Unknown`] unless another
+//! selector is degraded. `offset` and `@` are not applied. The series of one selector are joined into one set of instants:
 //! they are read by one sampler, on one schedule. A query over several
 //! recordings without a scope joins their instants too, which reads as
 //! jitter; the viewers' per-recording plots carry a scope.
@@ -128,8 +130,30 @@ pub struct Fidelity {
     pub samples_per_point: Option<f64>,
     /// Each selector the query reads, coarsest first.
     pub metrics: Vec<Cadence>,
+    /// Whether the chart is faithful. Read this, not an empty
+    /// [`degraded`](Self::degraded): a chart nothing could be judged from
+    /// has no degraded reason and is [`Verdict::Unknown`].
+    pub verdict: Verdict,
     /// Each way the chart is degraded; empty when it is not.
     pub degraded: Vec<Degraded>,
+    /// The selectors nothing could be judged from: those not measured (a
+    /// gauge histogram, a name the source does not hold, a failed read), and
+    /// those measured with no sample in view and too few around it for an
+    /// interval.
+    pub unknown: Vec<String>,
+}
+
+/// Whether a chart is faithful to its samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Every selector was judged and none is degraded.
+    Faithful,
+    /// At least one [`Degraded`] reason.
+    Degraded,
+    /// Nothing is degraded, but a selector could not be judged
+    /// ([`Fidelity::unknown`]), or the query reads no selector.
+    Unknown,
 }
 
 /// What one drawn point is.
@@ -199,8 +223,9 @@ pub enum Degraded {
         median_interval: f64,
         plotted_step: f64,
     },
-    /// A selector recorded around the range has fewer than two samples in
-    /// it.
+    /// A measured selector has fewer than two samples in the range, and
+    /// either an interval measured around it or one sample in it. (No
+    /// sample and no interval is [`Fidelity::unknown`].)
     FewSamples { selector: String, samples: usize },
     /// A selector has `count` gaps in the range longer than [`GAP_FACTOR`]
     /// times the larger of its median interval and the plotted step: a hole
@@ -222,8 +247,10 @@ pub enum Degraded {
 /// their scope applies, and the instants are read in raw mode whatever
 /// their rate mode.
 ///
-/// A parse error of `query` is returned; a selector whose instants cannot
-/// be read is listed with `measured: false`.
+/// A parse error of `query` is returned, and so is a step that is not a
+/// positive finite number or a range that is not finite and ordered (each a
+/// [`QueryError::ParseError`], which the viewers report as `bad_data`); a
+/// selector whose instants cannot be read is listed with `measured: false`.
 pub fn fidelity(
     source: &dyn MetricsSource,
     query: &str,
@@ -233,6 +260,16 @@ pub fn fidelity(
     points: Option<usize>,
     opts: &QueryOptions,
 ) -> Result<Fidelity, QueryError> {
+    if !(step.is_finite() && step > 0.0) {
+        return Err(QueryError::ParseError(format!(
+            "step must be a positive number of seconds, not {step}"
+        )));
+    }
+    if !(start.is_finite() && end.is_finite() && start <= end) {
+        return Err(QueryError::ParseError(format!(
+            "the range must be finite with start <= end, not [{start}, {end}]"
+        )));
+    }
     let names = metriken_query::referenced_metrics(query)?;
     let kinds = Kinds::of(source);
     let mut raw = opts.clone();
@@ -240,16 +277,17 @@ pub fn fidelity(
     raw.eval_timestamps = None;
     let bounds = source.time_range();
 
-    let mut metrics: Vec<Cadence> = selectors_of(query, &names)
+    let mut read: Vec<(Cadence, Vec<f64>)> = selectors_of(query, &names)
         .into_iter()
         .map(|(selector, name)| {
             let kind = kinds.kind(&name);
             let read = read_around(source, kind, &selector, start, end, step, bounds, &raw);
-            cadence(name, selector, kind, read, start, end)
+            let instants = read.clone().unwrap_or_default();
+            (cadence(name, selector, kind, read, start, end), instants)
         })
         .collect();
     // Coarsest first; unmeasured last; ties keep `selectors_of`'s order.
-    metrics.sort_by(|a, b| {
+    read.sort_by(|(a, _), (b, _)| {
         b.median_interval
             .unwrap_or(f64::NEG_INFINITY)
             .total_cmp(&a.median_interval.unwrap_or(f64::NEG_INFINITY))
@@ -257,8 +295,9 @@ pub fn fidelity(
 
     let evaluated = match opts.rate_mode {
         RateMode::Raw => None,
-        RateMode::Grid => cross_cadence(source, query, start, end, step, opts, &metrics),
+        RateMode::Grid => cross_cadence(source, query, start, end, step, opts, &read),
     };
+    let metrics: Vec<Cadence> = read.into_iter().map(|(c, _)| c).collect();
     let spacing = evaluated.as_ref().map_or(step, |(_, s)| *s);
     let bucket = points.and_then(|b| metriken_query::bucket_width(start, end, step, b));
     let heatmap = query.trim_start().starts_with("histogram_heatmap");
@@ -293,7 +332,9 @@ pub fn fidelity(
         }
     }
     for m in &metrics {
-        if m.measured && m.samples < 2 && m.median_interval.is_some() {
+        // One sample, or none where an interval says when they come: too
+        // few to draw a line through. No sample and no interval is unknown.
+        if m.measured && m.samples < 2 && (m.samples > 0 || m.median_interval.is_some()) {
             degraded.push(Degraded::FewSamples {
                 selector: m.selector.clone(),
                 samples: m.samples,
@@ -324,6 +365,18 @@ pub fn fidelity(
             });
         }
     }
+    let unknown: Vec<String> = metrics
+        .iter()
+        .filter(|m| !m.measured || (m.samples == 0 && m.median_interval.is_none()))
+        .map(|m| m.selector.clone())
+        .collect();
+    let verdict = if !degraded.is_empty() {
+        Verdict::Degraded
+    } else if !unknown.is_empty() || metrics.is_empty() {
+        Verdict::Unknown
+    } else {
+        Verdict::Faithful
+    };
 
     Ok(Fidelity {
         step,
@@ -338,7 +391,9 @@ pub fn fidelity(
         coarsest: coarsest.map(|m| m.selector.clone()),
         samples_per_point,
         metrics,
+        verdict,
         degraded,
+        unknown,
     })
 }
 
@@ -540,15 +595,24 @@ fn nearest_rank(sorted: &[f64], q: f64) -> Option<f64> {
     Some(sorted[rank.clamp(1, sorted.len()) - 1])
 }
 
-/// The slowest measured selector and the median spacing of the query's
-/// points, when the engine put them off the step grid.
+/// The slowest measured selector and its median interval, when the engine
+/// evaluates the query at that selector's rows instead of on the step grid.
 ///
 /// Whether it does is the engine's decision (metriken-query's
 /// `cross_cadence`: per sampler, from each table's whole row spacing, for a
 /// query over one recording), which is not visible through
 /// `MetricsSource`. So when the measured selectors differ in cadence by
 /// [`CROSS_CADENCE_CHECK`] or more and the slowest is coarser than the step,
-/// the query is run and its points are looked at.
+/// the query is run and its points are looked at: it was moved when a point
+/// is off the step grid, or when its points are spaced more than
+/// [`CROSS_CADENCE_CHECK`] steps apart and every one is at a sample of the
+/// slowest selector. (A filter thins the points, so their spacing is not
+/// the evaluation spacing: the slowest selector's median is.)
+///
+/// With fewer than two points (a view between two slow samples, or a
+/// filter that keeps nothing) the points tell nothing, and the engine's
+/// rule is applied to the measured medians instead: moved when the slowest
+/// is at least twice the fastest and coarser than the step.
 fn cross_cadence(
     source: &dyn MetricsSource,
     query: &str,
@@ -556,17 +620,18 @@ fn cross_cadence(
     end: f64,
     step: f64,
     opts: &QueryOptions,
-    metrics: &[Cadence],
+    read: &[(Cadence, Vec<f64>)],
 ) -> Option<(String, f64)> {
-    let measured: Vec<(&str, f64)> = metrics
+    let measured: Vec<(&str, f64, &[f64])> = read
         .iter()
-        .filter_map(|m| Some((m.selector.as_str(), m.median_interval?)))
+        .filter_map(|(m, t)| Some((m.selector.as_str(), m.median_interval?, t.as_slice())))
         .collect();
-    let fastest = measured.iter().map(|(_, i)| *i).reduce(f64::min)?;
-    let (slow, slowest) = *measured.first()?;
+    let fastest = measured.iter().map(|(_, i, _)| *i).reduce(f64::min)?;
+    let (slow, slowest, slow_instants) = *measured.first()?;
     if measured.len() < 2 || slowest < CROSS_CADENCE_CHECK * fastest || slowest <= step {
         return None;
     }
+    let moved = (slow.to_string(), slowest);
     let QueryResult::Matrix { result, .. } = source
         .query_range_opts(query, start, end, step, opts)
         .ok()?
@@ -579,11 +644,26 @@ fn cross_cadence(
         .collect();
     times.sort_by(f64::total_cmp);
     times.dedup();
-    // Points on the slow sampler's rows may fall on the grid too, so the
-    // spacing tells, not the phase.
+    if times.len() < 2 {
+        return (slowest >= 2.0 * fastest).then_some(moved);
+    }
+    // A grid point is `start + k * step`, to within rounding.
+    let tolerance = 1e-6 * step.max(1.0);
+    let off_grid = times.iter().any(|t| {
+        let k = ((t - start) / step).round();
+        (t - (start + k * step)).abs() > tolerance
+    });
+    // Points on the slow sampler's rows may fall on the grid too, so then
+    // the spacing and the rows tell, not the phase.
     let spacing: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    let spacing = median(&spacing)?;
-    (spacing > CROSS_CADENCE_CHECK * step).then(|| (slow.to_string(), spacing))
+    let sparse = median(&spacing)? > CROSS_CADENCE_CHECK * step;
+    let at_rows = times.iter().all(|t| {
+        let i = slow_instants.partition_point(|s| *s < t - tolerance);
+        slow_instants
+            .get(i)
+            .is_some_and(|s| (s - t).abs() <= tolerance)
+    });
+    (off_grid || (sparse && at_rows)).then_some(moved)
 }
 
 /// Each selector of `query` that reads one of `names`, as written, with
@@ -651,12 +731,16 @@ mod tests {
 
     #[test]
     fn a_name_matcher_selects_its_metric_with_its_other_matchers() {
+        // Through the names the parser reports, as `fidelity` calls it.
+        let real = |q: &str| selectors_of(q, &metriken_query::referenced_metrics(q).unwrap());
         let q = r#"{__name__="disk", dev="b"}"#;
-        assert_eq!(sels(q, &["disk"]), vec![pair(q, "disk")]);
-        // A regex on the name is read bare.
+        assert_eq!(real(q), vec![pair(q, "disk")]);
+        // A regex on the name is not resolved: the parser reports the
+        // pattern as the name, which is then listed bare (and no source
+        // holds it).
         assert_eq!(
-            sels(r#"{__name__=~"disk|net"}"#, &["disk", "net"]),
-            vec![pair("disk", "disk"), pair("net", "net")]
+            real(r#"{__name__=~"disk|net"}"#),
+            vec![pair("disk|net", "disk|net")]
         );
     }
 

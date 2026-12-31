@@ -93,11 +93,13 @@ fn both_viewers_give_the_same_fidelity() {
     };
     let (server, _) = both(&path, params("fast_g", 600, None, None));
     assert_eq!(reasons(&server), ["gaps"]);
+    assert_eq!(server["data"]["verdict"], "degraded");
     // The engine evaluates the ratio at the slow gauge's rows, a minute
     // apart, so it is not coarse, and the fast one's 6 s hole is listed but
     // does not show.
     let (server, _) = both(&path, params("fast_g / slow_g", 600, None, None));
     assert_eq!(reasons(&server), Vec::<String>::new());
+    assert_eq!(server["data"]["verdict"], "faithful");
     assert_eq!(server["data"]["evaluated_at"], "slow_g");
     assert_eq!(server["data"]["plotted_step"], 60.0);
     assert_eq!(server["data"]["metrics"][1]["gaps"][0]["interval"], 6.0);
@@ -163,4 +165,18 @@ fn both_viewers_report_a_query_error_alike() {
     assert_eq!(server["status"], "error");
     assert_eq!(server["errorType"], "bad_data");
     assert_eq!(wasm, server);
+}
+
+#[test]
+fn both_viewers_refuse_a_step_that_is_not_a_positive_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = cadences(dir.path());
+    for step in [0.0, f64::NAN, -1.0] {
+        let mut p = params("fast_g", 600, Some(75), None);
+        p.step = step;
+        let (server, wasm) = both(&path, p);
+        assert_eq!(server["status"], "error", "{step}: {server}");
+        assert_eq!(server["errorType"], "bad_data", "{step}");
+        assert_eq!(wasm, server, "{step}");
+    }
 }
