@@ -497,6 +497,23 @@
             {
               "data": [],
               "opts": {
+                "title": "Syscall Metadata",
+                "id": "aggregate-syscall-metadata",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall{op=\"metadata\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "Syscall Sync",
                 "id": "aggregate-syscall-sync",
                 "type": "delta_counter",
@@ -1803,6 +1820,24 @@
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"filesystem\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Metadata",
+                "id": "individual-syscall-metadata",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"metadata\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
             },
             {
               "data": [],

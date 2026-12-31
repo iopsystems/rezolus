@@ -139,6 +139,24 @@ cannot run goes to `BpfBuilder::unavailable_programs`, which reports it in the
 sampler's status as unsupported; `disabled_programs` is for a program whose
 twin does its work or that config turned off.
 
+*Preemption limit.* `tp_btf`, `raw_tp` and `fentry`/`fexit` programs hold a
+per-program, per-CPU recursion guard for each run, and the kernel skips any
+run of the same program that finds it held on its CPU, adding one to the
+program's `recursion_misses`. While the holder can be preempted, every event
+at that hook on that CPU is lost until the holder runs again. On Linux 7.0
+and later, a `tp_btf` or `raw_tp` program at a hook called from preemptible
+code can skip events this way, and `sys_enter` and `sys_exit` can from 7.2;
+`fentry`/`fexit` programs can on any preemptible kernel (`preempt=full`,
+`lazy` or RT), before 7.0 too. x86_64 and arm64 7.0 kernels are always
+preemptible. Hooks called with a spinlock held, interrupts off or bottom
+halves off (`sched_switch`, `sched_wakeup`, `tlb_flush`,
+`netif_receive_skb`) are not exposed on non-RT kernels. `kprobe` and classic
+`tracepoint` programs are skipped instead while any program of those kinds,
+or a `bpf()` map operation, holds the CPU's shared guard. The agent publishes
+the skips per program as `rezolus_bpf_recursion_misses` (see
+`docs/metrics.md`, "BPF program statistics"); a sampler whose hot hook shows
+misses there undercounts.
+
 **How to apply.**
 - New samplers default to the highest-preference attach the target supports.
 - Latency-style samplers prefer `fexit` to collapse the entry/exit pair into

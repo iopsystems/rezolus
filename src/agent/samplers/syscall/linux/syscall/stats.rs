@@ -63,6 +63,25 @@ pub static BPF_RUN_COUNT: LazyCounter = LazyCounter::new(Counter::default);
 )]
 pub static BPF_RUN_TIME: LazyCounter = LazyCounter::new(Counter::default);
 
+// The kernel's `recursion_misses` for each of this sampler's programs, read
+// with the run time and run count. One slot per program, labelled `program`;
+// see `agent::recursion_misses`.
+pub static BPF_PROGRAMS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("syscall"),
+    "syscall_bpf_programs",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static BPF_PROGRAMS_ACQ_REG: &'static AcquisitionGroup = &BPF_PROGRAMS_ACQ;
+
+#[metric(
+    name = "rezolus_bpf_recursion_misses",
+    description = "The number of runs of a BPF program that the kernel skipped because a recursion guard was already held on that CPU",
+    metadata = { sampler = "syscall", acq_group = "syscall_bpf_programs" }
+)]
+pub static BPF_RECURSION_MISSES: CounterGroup =
+    CounterGroup::new(crate::agent::recursion_misses::MAX_BPF_PROGRAMS);
+
 /*
  * per-CPU: one `CounterGroup` per op, one entry per CPU. The totals the
  * dashboards show are `sum(...)` over CPUs (docs/principles.md principle 9).
@@ -208,6 +227,13 @@ pub static SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CPUS);
 )]
 pub static SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CPUS);
 
+#[metric(
+    name = "syscall",
+    description = "The number of syscalls",
+    metadata = { unit = "syscalls", op = "metadata", acq_group = "syscall_counts_counters" }
+)]
+pub static SYSCALL_METADATA: CounterGroup = CounterGroup::new(MAX_CPUS);
+
 /*
  * per-cgroup
  */
@@ -351,6 +377,13 @@ pub static CGROUP_SYSCALL_EXEC: CounterGroup = CounterGroup::new(MAX_CGROUPS);
     metadata = { unit = "syscalls", op = "clone", acq_group = "syscall_counts_cgroup" }
 )]
 pub static CGROUP_SYSCALL_CLONE: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall",
+    description = "The number of syscalls on a per-cgroup basis",
+    metadata = { unit = "syscalls", op = "metadata", acq_group = "syscall_counts_cgroup" }
+)]
+pub static CGROUP_SYSCALL_METADATA: CounterGroup = CounterGroup::new(MAX_CGROUPS);
 
 /*
  * latency
@@ -538,6 +571,14 @@ pub static SYSCALL_EXEC_LATENCY: RwLockCounterHistogram =
 pub static SYSCALL_CLONE_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
 
+#[metric(
+    name = "syscall_latency",
+    description = "Distribution of syscall latencies",
+    metadata = { unit = "nanoseconds", op = "metadata", acq_group = "syscall_latency_latencies" }
+)]
+pub static SYSCALL_METADATA_LATENCY: RwLockCounterHistogram =
+    RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
+
 /*
  * op-class tables
  */
@@ -547,7 +588,7 @@ pub static SYSCALL_CLONE_LATENCY: RwLockCounterHistogram =
 
 /// The number of op classes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub const OP_CLASSES: usize = 20;
+pub const OP_CLASSES: usize = 21;
 
 /// The op classes in index order. An index is the group `syscall_lut()`
 /// gives a syscall, the counter's offset in a CPU's bank of the BPF
@@ -576,6 +617,7 @@ pub const OPS: [&str; OP_CLASSES] = [
     "transfer",
     "exec",
     "clone",
+    "metadata",
 ];
 
 /// The per-CPU `syscall` counters, by index.
@@ -601,6 +643,7 @@ pub static COUNTERS: [&CounterGroup; OP_CLASSES] = [
     &SYSCALL_TRANSFER,
     &SYSCALL_EXEC,
     &SYSCALL_CLONE,
+    &SYSCALL_METADATA,
 ];
 
 /// The per-cgroup `cgroup_syscall` counters by index, each with its BPF map.
@@ -626,6 +669,7 @@ pub static CGROUP_COUNTERS: [(&str, &CounterGroup); OP_CLASSES] = [
     ("cgroup_syscall_transfer", &CGROUP_SYSCALL_TRANSFER),
     ("cgroup_syscall_exec", &CGROUP_SYSCALL_EXEC),
     ("cgroup_syscall_clone", &CGROUP_SYSCALL_CLONE),
+    ("cgroup_syscall_metadata", &CGROUP_SYSCALL_METADATA),
 ];
 
 /// The `syscall_latency` histograms by index, each with its BPF map.
@@ -651,6 +695,7 @@ pub static LATENCIES: [(&str, &RwLockCounterHistogram); OP_CLASSES] = [
     ("transfer_latency", &SYSCALL_TRANSFER_LATENCY),
     ("exec_latency", &SYSCALL_EXEC_LATENCY),
     ("clone_latency", &SYSCALL_CLONE_LATENCY),
+    ("metadata_latency", &SYSCALL_METADATA_LATENCY),
 ];
 
 #[cfg(test)]

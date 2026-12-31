@@ -95,6 +95,30 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
             Plot::counter("Throttle Evaluations", "throttle-checks", Unit::Count),
             "sum(irate(writeback_throttle_checks[5m]))".to_string(),
         );
+        // Per cgroup of the throttled writer, with the sampler's
+        // `cgroup_attribution` on.
+        if has_metric(data, "cgroup_writeback_throttle_events") {
+            throttle.plot_promql(
+                Plot::counter(
+                    "Throttle Events (Per-Cgroup)",
+                    "throttle-events-per-cgroup",
+                    Unit::Count,
+                )
+                .with_style(ChartStyle::Multi),
+                "sum by (name) (irate(cgroup_writeback_throttle_events[5m]))".to_string(),
+            );
+            throttle.plot_promql(
+                Plot::counter(
+                    "Mean Throttle Sleep (Per-Cgroup)",
+                    "throttle-mean-sleep-per-cgroup",
+                    Unit::Time,
+                )
+                .with_style(ChartStyle::Multi),
+                "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+                 sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    .to_string(),
+            );
+        }
 
         let flusher = usage.subgroup("Flusher");
         flusher.describe(
@@ -764,6 +788,30 @@ mod tests {
         assert!(j.contains("\"writeback_throttle_latency\""));
         assert!(j.contains("sum by (reason) (irate(writeback_runs[5m]))"));
         assert!(j.contains("sum(irate(writeback_pages_written[5m]))"));
+        // No per-cgroup series in this recording: no per-cgroup plots.
+        assert!(!j.contains("cgroup_writeback"));
+    }
+
+    /// With the sampler's `cgroup_attribution` on, the throttle subgroup
+    /// adds events and mean sleep by cgroup.
+    #[test]
+    fn per_cgroup_throttle_series_add_per_cgroup_plots() {
+        let view = generate(
+            &store_with(&[
+                "memory_total",
+                "writeback_runs",
+                "cgroup_writeback_throttle_events",
+            ]),
+            vec![],
+        );
+        let j = json(&view);
+        assert!(j.contains("sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"));
+        // The whole query: time over events is already in nanoseconds, the
+        // base of `Unit::Time`, so any scaling would be wrong.
+        assert!(j.contains(
+            "\"promql_query\":\"sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / \
+             sum by (name) (irate(cgroup_writeback_throttle_events[5m]))\""
+        ));
     }
 
     #[test]

@@ -806,12 +806,6 @@ bare-metal probe-cost bench for anything at request rate).
   [Page-cache hit ratio](journal/2026-09-29-pagecache-hit-ratio.md). The
   bracket design (per-call hit/miss, latency by outcome) stays unbuilt;
   reopen if those are needed.
-- **Per-cgroup writeback throttling** — Roadmap. Tracked in #1532. The
-  premise that `balance_dirty_pages` needs an inode-keyed lookup on
-  `cgroup_ino` is wrong: `handle_balance_dirty_pages`
-  (`writeback/mod.bpf.c`) runs from tp_btf/raw_tp in the throttled task's
-  context, so `task_group_of()` (`bpf/cgroup.h`) gives the css id
-  directly.
 
 ## Agent — NVIDIA GPU sampler
 

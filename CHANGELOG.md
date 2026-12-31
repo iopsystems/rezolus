@@ -66,6 +66,43 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   per-cgroup series show nothing new. In a combined view where more than one
   recording has the section it names the recording it reads, and in a
   comparison it reads the baseline, which the expanded chart draws.
+- `rezolus_bpf_recursion_misses`: for each BPF program a sampler loads
+  (`program` label, beside `sampler`), the runs the kernel skipped because a
+  recursion guard was already held on that CPU. Each skipped run is an event
+  missing from the sampler's metrics. From Linux 7.0 a `tp_btf` or `raw_tp`
+  program at a preemptible hook can skip events while a run of it is
+  preempted (`sys_enter` and `sys_exit` from 7.2), and `fentry`/`fexit`
+  programs can on any preemptible kernel. The kernel counts misses without
+  `bpf_stats`, so the series is there by default; it is read from the
+  `bpf_prog_get_info_by_fd` call the agent already makes, and costs nothing
+  per event. It adds one acquisition group per BPF sampler: with every sampler
+  on, a recording grew by about 10%. A program that is not loaded or whose information cannot be
+  read, every program on a kernel older than 5.12, and `kprobe` and
+  `tracepoint` programs on a kernel older than 6.7 have no series rather than
+  a zero. The Rezolus section plots it as BPF Recursion Misses. See "BPF
+  program statistics" in `docs/metrics.md`.
+- `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
+  histogram of how long CPU bandwidth throttles lasted. One value is the time
+  one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on
+  four CPUs adds four values, and a value is recorded when the throttle ends.
+  The per-cgroup `cgroup_cpu_throttled` and `cgroup_cpu_throttled_time` say
+  which cgroup was throttled; this says whether the time came from a few long
+  throttles or many short ones. Charted as Throttle Duration under CPU
+  Throttling on the Exceptions page. (#1740)
+- `memory_writeback` can attribute the writeback throttle to cgroups: with
+  `cgroup_attribution = true` in `[samplers.memory_writeback]` (off by
+  default) it adds `cgroup_writeback_throttle_events` and
+  `cgroup_writeback_throttled_time`, counted against the cgroup of the writer
+  that was made to sleep. `writeback_throttle_events` says that writers are
+  being throttled; these say whose, and they join `cgroup_scheduler_offcpu` on
+  `name`. Divide the time by the events for a cgroup's mean sleep. The Memory
+  section's Writeback Throttle group plots both when a recording has them.
+  There is no per-cgroup count of throttle evaluations and no per-cgroup sleep
+  histogram, and a cgroup that was never throttled has no series rather than a
+  zero one. The sleeps before a series' first point are in its value but not
+  in its rate, so the plots do not show them. `[defaults] cgroup_attribution =
+  true` also turns this on, so a configuration that sets it gains these series
+  on upgrade. (#1532)
 - The `gpu_nvidia` sampler records the video engines, which are separate
   hardware from the SMs (#1194): `gpu_encoder_utilization`,
   `gpu_decoder_utilization`, `gpu_jpg_utilization` and `gpu_ofa_utilization`
@@ -1580,25 +1617,45 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Calls that change a directory or an inode are counted as `op="metadata"`
+  instead of `op="filesystem"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`. They take a lock and, on a journaling filesystem, a
+  transaction, where a path lookup usually completes from the dentry cache, so
+  a move in `filesystem` latency could come from either and a flat reading
+  could hide a large move in a rare call. `metadata` is `unlink`, `rename`,
+  `renameat`, `link`, `symlink`, `mkdir`, `rmdir`, `truncate`, `ftruncate`,
+  `chmod`, `fchmod`, `chown`, `fchown`, `lchown`, `utime`, `utimes` and
+  `utimensat`, which were `filesystem`, and `unlinkat`, `renameat2`, `linkat`,
+  `symlinkat`, `mkdirat`, `mknod`, `mknodat`, `fchmodat`, `fchmodat2`,
+  `fchownat`, `futimesat`, `setxattr`, `lsetxattr`, `fsetxattr`, `setxattrat`,
+  `removexattr`, `lremovexattr`, `fremovexattr`, `removexattrat` and
+  `file_setattr`, which were `other`. `filesystem` gains `openat2`,
+  `newfstatat`, `readlinkat`, `faccessat2`, `getxattr`, `lgetxattr`,
+  `fgetxattr`, `getxattrat`, `listxattr`, `llistxattr`, `flistxattr`,
+  `listxattrat` and `file_getattr`, which were `other`. glibc's `stat()` calls
+  `newfstatat` on aarch64, and on x86_64 since glibc 2.33, so there `stat()`
+  calls move from `other` to `filesystem`. To compare with a recording from a
+  5.x agent, or any before 6.0.0-alpha.224, compare the sum of `filesystem`,
+  `metadata`, `process`, `exec`, `clone`, `transfer`, `sync`, `memory` and
+  `other` in each recording, leaving out the classes it does not have; for
+  `syscall_latency`, merge the histograms of those classes before taking a
+  quantile. For a later agent, `filesystem`, `metadata` and `other` are
+  enough. The Syscall and cgroups sections chart the new class. (#1533)
+
 - `execve` and `execveat` are counted as `op="exec"`, and `clone`, `clone3`,
   `fork` and `vfork` as `op="clone"`, in `syscall`, `cgroup_syscall` and
   `syscall_latency`, so a rate of exec attempts or of task creation can be
   read. `op="process"` falls by the calls that moved, and `op="other"` by
-  `clone3`, which `pthread_create()` tries first in recent glibc. To compare
-  with a recording from an earlier agent, compare the sum of `process`,
-  `exec`, `clone` and `other` (and `transfer`, for a 5.x agent or one
-  before 6.0.0-alpha.217) with its sum of `process` and `other`; for
-  `syscall_latency`, merge the histograms before taking a quantile. The
+  `clone3`, which `pthread_create()` tries first in recent glibc. The entry
+  for `op="metadata"` says how to compare with an earlier recording. The
   Syscall and cgroups sections chart both classes, and `docs/metrics.md` says
   what their latencies hold. (#1585)
 
-- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted
-  as `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall`
-  and `syscall_latency`, so `op="other"` falls on hosts that make these
-  calls. To compare `other` with an earlier recording, add the `transfer`
-  counts to it; for `syscall_latency`, merge the two histograms before taking
-  a quantile, since quantiles do not add. The Syscall and cgroups sections
-  chart the new class. (#1143)
+- `sendfile`, `splice`, `vmsplice`, `tee` and `copy_file_range` are counted as
+  `op="transfer"` instead of `op="other"` in `syscall`, `cgroup_syscall` and
+  `syscall_latency`, so `op="other"` falls on hosts that make these calls. The
+  entry for `op="metadata"` says how to compare with an earlier recording. The
+  Syscall and cgroups sections chart the new class. (#1143)
 
 - **The MCP `query` tool returns at most 200 points or buckets per matrix
   series by default.** A series of more than `points` points (default 200) comes back

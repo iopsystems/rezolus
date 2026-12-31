@@ -1459,6 +1459,27 @@ fn the_isolation_plots_need_an_isolated_cpu() {
     }
 }
 
+/// The checklist in `docs/principles.md` requires a test that the queries
+/// name each metric a sampler adds: `cpu_bandwidth`'s host-wide throttle
+/// duration histogram gets a latency chart in CPU Throttling on the
+/// Exceptions page, and a recording without it gets none.
+#[test]
+fn the_exceptions_section_plots_the_throttle_duration_histogram() {
+    let t = template();
+    let ctx = build_dashboard_context(None, &[], None, &[]);
+    let bench = Catalog::from_json(include_str!("../tests/fixtures/catalogs/bench.json"));
+    let with = bench.clone().histogram("cpu_throttle_duration", &[&[]]);
+    let json = render_generator(&with, "/exceptions", &ctx);
+    assert_eq!(json, render_template(&t, &with, "/exceptions", &ctx));
+    assert!(
+        json.contains(r#""promql_query": "cpu_throttle_duration""#),
+        "cpu_throttle_duration is not plotted: {json}"
+    );
+
+    let without = render_generator(&bench, "/exceptions", &ctx);
+    assert!(!without.contains("cpu_throttle_duration"), "{without}");
+}
+
 /// Whether `query` scales by a nanosecond-to-second factor: divides by 1e9
 /// (`/ 1000000000`, `/ 1e9`, `/ (1e9)`) or has `* 1e-9` after a value.
 fn scales_by_a_billionth(query: &str) -> bool {

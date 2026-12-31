@@ -144,6 +144,29 @@
                   "id": "throttle-checks",
                   "unit": "count",
                   "query": "sum(irate(writeback_throttle_checks[5m]))"
+                },
+                {
+                  "when": {
+                    "present": "cgroup_writeback_throttle_events"
+                  },
+                  "then": [
+                    {
+                      "kind": "counter",
+                      "title": "Throttle Events (Per-Cgroup)",
+                      "id": "throttle-events-per-cgroup",
+                      "style": "multi",
+                      "unit": "count",
+                      "query": "sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    },
+                    {
+                      "kind": "counter",
+                      "title": "Mean Throttle Sleep (Per-Cgroup)",
+                      "id": "throttle-mean-sleep-per-cgroup",
+                      "style": "multi",
+                      "unit": "time",
+                      "query": "sum by (name) (irate(cgroup_writeback_throttled_time[5m])) / sum by (name) (irate(cgroup_writeback_throttle_events[5m]))"
+                    }
+                  ]
                 }
               ]
             },
