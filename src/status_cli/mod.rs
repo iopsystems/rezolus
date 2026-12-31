@@ -64,10 +64,19 @@ pub fn render_samplers(samplers: &[SamplerStatus]) -> (String, bool) {
             (SamplerState::Disabled, _) => {} // not counted in the health tally
             // Not a fault: too few PMU counters for its whole event set. Shown
             // with the numbers so the trade is visible and re-rankable.
+            // Its programs are shown too: a limited sampler is often a BPF
+            // one (`cpu_perf`), and a probe that did not attach is a second,
+            // separate reason.
             (SamplerState::PmuLimited { cpus, of }, _) => {
                 degraded += 1;
                 problem = true;
                 let mut d = vec![format!("{cpus} of {of} cpus")];
+                d.extend(broken_programs(s));
+                d.extend(
+                    s.unsupported_hooks()
+                        .into_iter()
+                        .map(|(label, reason)| format!("{label} unavailable: {reason}")),
+                );
                 d.extend(runtime_reasons(s));
                 lines.push_str(&format!(
                     "  {:<22} {:<12} {}\n",
@@ -107,17 +116,7 @@ pub fn render_samplers(samplers: &[SamplerStatus]) -> (String, bool) {
             (_, Some(SamplerHealth::Degraded)) => {
                 degraded += 1;
                 problem = true;
-                let d = s
-                    .programs
-                    .iter()
-                    .filter(|p| p.verdict == ProbeVerdict::Broken)
-                    .map(|p| {
-                        format!(
-                            "{} {}",
-                            p.label.as_deref().unwrap_or(&p.name),
-                            p.error.as_deref().unwrap_or("not attached")
-                        )
-                    })
+                let d = broken_programs(s)
                     .chain(runtime_reasons(s))
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -142,6 +141,21 @@ pub fn render_samplers(samplers: &[SamplerStatus]) -> (String, bool) {
         healthy, unsupported, degraded, failed
     );
     (format!("{tally}{lines}"), problem)
+}
+
+/// Each program that should have attached and did not, as its label (or
+/// name) and error, in program order.
+fn broken_programs(s: &SamplerStatus) -> impl Iterator<Item = String> + '_ {
+    s.programs
+        .iter()
+        .filter(|p| p.verdict == ProbeVerdict::Broken)
+        .map(|p| {
+            format!(
+                "{} {}",
+                p.label.as_deref().unwrap_or(&p.name),
+                p.error.as_deref().unwrap_or("not attached")
+            )
+        })
 }
 
 /// The reasons of the conditions a running sampler reported, in the order
@@ -437,6 +451,38 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("2 of 4 cpus, read stalled"), "{text}");
+    }
+
+    /// A limited sampler with a program that did not attach shows both.
+    #[test]
+    fn a_limited_sampler_shows_its_programs() {
+        let mut limited = sampler(
+            "cpu_perf",
+            SamplerState::PmuLimited { cpus: 4, of: 8 },
+            Some(SamplerHealth::Degraded),
+        );
+        limited.programs = vec![
+            prog(ProbeVerdict::Ok, None, "cycles"),
+            prog(ProbeVerdict::Broken, Some("cgroup switch"), "cgroup_switch"),
+            prog(
+                ProbeVerdict::Unsupported,
+                Some("hardware perf counters"),
+                "pmu",
+            ),
+        ];
+        let (text, problem) = render_samplers(&[limited]);
+        assert!(problem);
+        assert!(
+            text.contains("0 healthy, 0 unsupported, 1 degraded, 0 failed"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "pmu-limited  4 of 8 cpus, cgroup switch not attached, \
+                 hardware perf counters unavailable: not attached"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

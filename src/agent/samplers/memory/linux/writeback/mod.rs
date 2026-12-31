@@ -10,6 +10,11 @@
 //!   `writeback_throttle_events`, `writeback_throttled_time`
 //! * `writeback_runs` — labeled by `reason`
 //! * `writeback_pages_written`
+//! * `cgroup_writeback_throttle_events`, `cgroup_writeback_throttled_time` —
+//!   per cgroup of the throttled task, only with `cgroup_attribution = true`
+//!   (off by default). `throttled_time / events` is a cgroup's mean sleep.
+//!   There is no per-cgroup `checks` and no per-cgroup latency histogram: the
+//!   per-cgroup path runs only when a writer is made to sleep.
 //!
 //! Filesystem-agnostic: these are the mm layer's tracepoints. The throttle
 //! is the mechanism behind "dirty pages accumulate and flush in bursts that
@@ -39,6 +44,22 @@ use stats::*;
 use crate::agent::*;
 
 use std::sync::Arc;
+
+unsafe impl plain::Plain for bpf::types::cgroup_info {}
+impl_cgroup_info!(bpf::types::cgroup_info);
+
+/// What a cgroup slot means, published as the BPF side discovers cgroups.
+static CGROUP_IDENTITY: metriken::group::SlotIdentity =
+    metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_GROUPS);
+
+static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[&[
+    &CGROUP_WRITEBACK_THROTTLE_EVENTS,
+    &CGROUP_WRITEBACK_THROTTLED_TIME,
+]];
+
+fn handle_cgroup_info(data: &[u8]) -> i32 {
+    process_cgroup_info::<bpf::types::cgroup_info>(data, &CGROUP_IDENTITY)
+}
 
 /// The tracepoints with one argument list, their twins, and the label
 /// `rezolus status` shows if the active twin fails to attach.
@@ -148,6 +169,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
         None => debug!("{NAME}: BTF gives no argument count for {BALANCE_TRACEPOINT}"),
     }
     let selection = select_programs(|tp| kernel_btf_has_tracepoints(&[tp]), arity);
+    let cgroup_attribution = config.cgroup_attribution(NAME);
 
     let tick = match jiffy_ns() {
         Some(ns) => ns,
@@ -161,7 +183,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
     };
     debug!("{NAME} jiffy = {tick} ns");
 
-    let bpf = BpfBuilder::new(
+    let mut builder = BpfBuilder::new(
         &config,
         NAME,
         BpfProgStats {
@@ -180,7 +202,47 @@ fn init(config: Arc<Config>) -> SamplerResult {
     .disabled_programs(&selection.disabled)
     .required_programs(&selection.required)
     .unavailable_programs(&selection.unavailable)
-    .build()?;
+    // The switch is read-only data the verifier folds at load; the cgroup
+    // maps and their series exist only when it is on.
+    .pre_load(move |open| {
+        open.maps
+            .rodata_data
+            .as_mut()
+            .expect("the program declares read-only data")
+            .cgroup_attribution = cgroup_attribution as u8;
+        if !cgroup_attribution {
+            let maps = &mut open.maps;
+            for map in [
+                &mut maps.cgroup_info,
+                &mut maps.cgroup_serial_numbers,
+                &mut maps.cgroup_throttle_events,
+                &mut maps.cgroup_throttled_time,
+            ] {
+                if let Err(e) = map.set_autocreate(false) {
+                    debug!("{NAME}: could not leave a map out of the object: {e}");
+                }
+            }
+        }
+    });
+
+    if cgroup_attribution {
+        builder = builder
+            .cgroup_counters(
+                "cgroup_throttle_events",
+                &CGROUP_WRITEBACK_THROTTLE_EVENTS,
+                &CGROUP_ACQ,
+                &CGROUP_IDENTITY,
+            )
+            .cgroup_counters(
+                "cgroup_throttled_time",
+                &CGROUP_WRITEBACK_THROTTLED_TIME,
+                &CGROUP_ACQ,
+                &CGROUP_IDENTITY,
+            )
+            .ringbuf_handler("cgroup_info", handle_cgroup_info);
+    }
+
+    let bpf = builder.build()?;
 
     Ok(Some(Box::new(bpf)))
 }
@@ -198,6 +260,9 @@ impl SkelExt for ModSkel<'_> {
             "counters" => &self.maps.counters,
             "throttle_latency" => &self.maps.throttle_latency,
             "jiffy_ns" => &self.maps.jiffy_ns,
+            "cgroup_info" => &self.maps.cgroup_info,
+            "cgroup_throttle_events" => &self.maps.cgroup_throttle_events,
+            "cgroup_throttled_time" => &self.maps.cgroup_throttled_time,
             _ => unimplemented!(),
         }
     }

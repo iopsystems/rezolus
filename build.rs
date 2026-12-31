@@ -180,6 +180,7 @@ mod bpf {
         ("ext4", "alloc"),
         ("ext4", "journal"),
         ("ext4", "ops"),
+        ("memory", "edac"),
         ("memory", "pagecache"),
         ("memory", "writeback"),
         ("network", "interfaces"),

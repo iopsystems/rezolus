@@ -456,9 +456,13 @@ plot.
   the alternative is `/sys/kernel/slab/<cache>` which resolves aliases, at
   the cost of one directory walk per cache per sweep.
 
-- **Per-cgroup writeback throttling** — Roadmap. `balance_dirty_pages`
-  carries `cgroup_ino`, not the css id the cgroup slot machinery keys on; an
-  inode-keyed lookup is a `bpf/cgroup.h` change. Host-wide first.
+- **Per-cgroup writeback throttling** — Built (#1532), behind
+  `memory_writeback`'s `cgroup_attribution`: `cgroup_writeback_throttle_events`
+  and `cgroup_writeback_throttled_time`. The premise that it needed an
+  inode-keyed lookup on the tracepoint's `cgroup_ino` was wrong: the
+  `balance_dirty_pages` tracepoint fires in the throttled task's context, so
+  `task_group_of()` (`bpf/cgroup.h`) gives the css id directly. The cgroup is
+  the writer's, not the memory cgroup whose dirty limits made it sleep.
 - **Per-thread start state for paired hooks** — Decided by C5: task local
   storage (`BPF_MAP_TYPE_TASK_STORAGE`), one slot per operation in one value.
   Tracing programs can use it from 5.12, one release above the module-BTF
