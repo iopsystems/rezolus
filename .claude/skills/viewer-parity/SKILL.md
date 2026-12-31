@@ -79,6 +79,7 @@ shim. A new frontend-facing endpoint needs an entry on **both** sides or WASM 40
 | `/api/v1/metadata` | `metadata` | `metadata` |
 | `/api/v1/selection` | `selection_handler` | `selection` |
 | `/api/v1/query`, `/query_range` | `instant_query`, `range_query` | `query`, `query_range` |
+| `/api/v1/fidelity` | `fidelity_handler` | `fidelity` (both over `dashboard::fidelity`) |
 | `/api/v1/save*` | `actions::save*` | `save_with_selection` |
 | dashboard build (not an endpoint) | `metadata::regenerate_dashboards` → `classify_sources` | `init_templates` / `regenerate_combined` |
 | `/api/v1/connect`, `/load_url`, `/reset` | server handlers | **none — server-only by nature** |

@@ -32,6 +32,32 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- The viewer's expanded chart has a Fidelity panel, closed by default
+  (`fidelity=1` in the link opens it). It says whether the chart shows its
+  samples faithfully, and if not why, in words: a sampler read less often
+  than points are drawn ("Read every 1m, drawn every 1.8s"), too few samples
+  in view to draw a line, a hole in the samples the chart can show, a series
+  that starts after the view does or stops before it ends ("No sample of
+  queue_depth before 14:24:23", or for a counter or a histogram, whose first
+  sample is estimated, "The samples of ttft start at about 14:24:21"), or
+  irregular sampling; or that it cannot be told,
+  for a gauge histogram, a regex on the metric name or a view with no sample
+  near it. Below that, what one point is, how often points are drawn, how
+  many samples each covers, and per metric the query reads, its points in
+  view, median, shortest and longest interval, jitter and gaps with their
+  times. Intervals are measured from the samples' own timestamps. It
+  describes what the chart draws: the section's query (a histogram chart's
+  quantiles), the query the view ran itself, raw with SHOW SAMPLES, or the
+  heatmap; and the part of the chart a zoom shows. A histogram's quantiles
+  and heatmap, drawn once per histogram row whatever the step, are judged
+  at the rows' interval, and a strided heatmap at its stride. The expanded
+  chart's time axis now spans the range its query was run over, not just
+  the data, so a stretch with no sample is blank at its place. Closed, the
+  panel sends nothing; open, one request, and one more each time a rerun,
+  the heatmap switch or a settled zoom changes what is measured. The
+  figures are also
+  `/api/v1/fidelity`, which takes a range query's parameters; both viewers
+  answer it alike. (#1768)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent
@@ -496,6 +522,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **A per-entity gauge heatmap drawn from cached data after a zoom or a
+  resize uses the width its columns were fetched at.** The 6.0 prereleases
+  used the width that the present window would give. (#1768)
 - **The Rezolus section's BPF Per-Sampler Execution Time, Clock Maximum
   Error and Clock Estimated Error show the right time.** Their queries
   divided a value in nanoseconds by 1e9 and the chart then read it as
