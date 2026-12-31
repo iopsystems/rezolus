@@ -1686,10 +1686,11 @@ const createDataApi = ({
         },
     );
 
-    // `query` evaluated at the one instant `at` (Unix seconds), through the
-    // range query API both backends answer: a matrix of one point a series.
-    const queryInstant = (query, at, signal = undefined, scope = null) =>
-        queryRange(query, at, at, 1, 'baseline', signal, 'grid', scope);
+    // A range query of the baseline over [start, end] at `step`, with
+    // `scope`: with start = end, `query` evaluated at that one instant. In
+    // `raw` mode, a point at each sample instead of on the step grid.
+    const queryBaseline = (query, start, end, step, signal = undefined, scope = null, rateMode = 'grid') =>
+        queryRange(query, start, end, step, 'baseline', signal, rateMode, scope);
 
     return {
         executePromQLRangeQuery,
@@ -1698,7 +1699,7 @@ const createDataApi = ({
         heatmapQueryParams,
         rangeQueryParams,
         fetchFidelity,
-        queryInstant,
+        queryBaseline,
         applyResultToPlot,
         fetchHeatmapForPlot,
         fetchQuantileSpectrumForPlot,
@@ -1720,7 +1721,7 @@ const {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
-    queryInstant,
+    queryBaseline,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,
     fetchHeatmapsForGroups,
@@ -1748,7 +1749,7 @@ export {
     heatmapQueryParams,
     rangeQueryParams,
     fetchFidelity,
-    queryInstant,
+    queryBaseline,
     applyResultToPlot,
     fetchHeatmapForPlot,
     fetchQuantileSpectrumForPlot,

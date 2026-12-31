@@ -5,12 +5,14 @@
 //
 // Offered only when the chart's query is a plain sum of one host counter in
 // CGROUP_PAIRS (`matchPair`) and the recording has that pair's per-cgroup
-// series over the chart's range (one probe, sent when the view opens). Open,
-// it sends two instant queries at the end of the range in view
-// (`contributorQueries`): the host's increase over the range, and each
-// cgroup's. Both read through the range query API at one instant, which the
-// server and the WASM viewer both answer, so no backend has its own code for
-// this panel.
+// series over the chart's range: one probe, sent when the view opens, a
+// coarse range query of their sum over the drawn range (`probeQuery`),
+// which also says where the data end. Open, it sends two instant queries
+// at the end of the range in view (`contributorQueries`; that end moved back
+// to the data's when it reaches past them, `clampToData`): the host's
+// increase over the range, and each cgroup's. All three go through the
+// range query API, which the server and the WASM viewer both answer, so no
+// backend has its own code for this panel.
 
 // A pair of a host-wide counter and its per-cgroup counter whose sum over
 // cgroups should equal the host's value (see the BPF programs each `note`
@@ -25,19 +27,16 @@
 // sides. `hostOnly`: a label the host must be filtered on (to one of the
 // listed values) and the cgroup side does not have. Any other label on the
 // host side means the cgroup side cannot be filtered the same way, and the
-// chart is not offered the table. `unit` is the counters' unit;
-// `rateUnit` what their average rate over the range is called (a time
-// counter's rate, in seconds per second, is an average number of CPUs or
-// tasks).
+// chart is not offered the table. `unit` is the counters' unit.
 export const CGROUP_PAIRS = [
     {
         host: 'cpu_usage', cgroup: 'cgroup_cpu_usage', carry: ['state'],
-        unit: 'nanoseconds', rateUnit: 'CPUs',
+        unit: 'nanoseconds',
         note: 'cpu/linux/usage: both sides take the same utime/stime delta in cpuacct_account_field.',
     },
     {
         host: 'cpu_usage_exited_tasks', cgroup: 'cgroup_cpu_usage_exited_tasks',
-        unit: 'nanoseconds', rateUnit: 'CPUs',
+        unit: 'nanoseconds',
         note: 'cpu/linux/usage: both are folded from one task_cpu_usage value at exit.',
     },
     {
@@ -50,12 +49,12 @@ export const CGROUP_PAIRS = [
     },
     {
         host: 'scheduler_runqueue_wait', cgroup: 'cgroup_scheduler_runqueue_wait',
-        unit: 'nanoseconds', rateUnit: 'tasks waiting',
+        unit: 'nanoseconds',
         note: 'scheduler: the same delta at sched_switch, charged to the task switched in.',
     },
     {
         host: 'scheduler_uninterruptible_wait', cgroup: 'cgroup_scheduler_uninterruptible_wait',
-        unit: 'nanoseconds', rateUnit: 'tasks blocked',
+        unit: 'nanoseconds',
         note: 'scheduler: the same off-CPU delta at sched_switch.',
     },
     {
@@ -90,7 +89,7 @@ export const CGROUP_PAIRS = [
     },
     {
         host: 'xfs_log_wait_time', cgroup: 'cgroup_xfs_log_wait_time',
-        require: { wait: ['space', 'force'] }, unit: 'nanoseconds', rateUnit: 'tasks waiting',
+        require: { wait: ['space', 'force'] }, unit: 'nanoseconds',
         note: 'xfs/linux/log: as xfs_log_waits.',
     },
     {
@@ -99,7 +98,7 @@ export const CGROUP_PAIRS = [
     },
     {
         host: 'ext4_op_time', cgroup: 'cgroup_ext4_op_time', carry: ['op'],
-        unit: 'nanoseconds', rateUnit: 'tasks waiting',
+        unit: 'nanoseconds',
         note: 'ext4/linux/ops: as ext4_ops.',
     },
 ];
@@ -210,6 +209,50 @@ export const contributorQueries = (match, start, end) => {
     };
 };
 
+// How many points the probe reads over the drawn range, and the shortest
+// window each reads over (a sampler can read every few seconds).
+export const PROBE_POINTS = 100;
+export const PROBE_MIN_WINDOW = 60;
+
+// The probe for a match over [start, end]: the sum over cgroups of their
+// increase over a window ending at each of PROBE_POINTS instants, to tell
+// whether the recording has per-cgroup series in the range, and up to
+// when (`probeEnd`). Sent on the grid, and again in raw mode when the grid
+// finds nothing.
+export const probeQuery = (match, start, end) => {
+    const step = Math.max((end - start) / PROBE_POINTS, 0.001);
+    const window = Math.max(step, PROBE_MIN_WINDOW);
+    return {
+        query: `sum(increase(${selector(match.pair.cgroup, match.cgroupMatchers)}[${promDuration(window)}]))`,
+        start,
+        end,
+        step,
+    };
+};
+
+// The last instant the probe's answer has a value at, or null.
+export const probeEnd = (result) => {
+    let last = null;
+    for (const series of result?.data?.result || []) {
+        for (const [t, v] of series.values || []) {
+            if (Number.isFinite(Number(v)) && (last == null || Number(t) > last)) last = Number(t);
+        }
+    }
+    return last;
+};
+
+// `params` (`{ start, end, ... }`) with its end moved back to `dataEnd`, the
+// probe's last point, when it reaches past it by more than a probe step:
+// in a combined view of recordings taken at different times the range in
+// view spans them all, and a query evaluated past the last row of the
+// chart's recording finds nothing. `clamped` says it was moved; null when
+// the range lies wholly after the data.
+export const clampToData = (params, dataEnd, step) => {
+    if (!params || dataEnd == null || !(params.end > dataEnd + step)) return params;
+    if (!(dataEnd > params.start)) return null;
+    return { ...params, end: dataEnd, clamped: true };
+};
+
 // The value of a series at the one instant it was asked for.
 const lastValue = (series) => {
     const values = series?.values;
@@ -221,10 +264,11 @@ const lastValue = (series) => {
 export const TOP = 10;
 
 // The table for a host result and a cgroup result (PromQL matrix results):
-// `{ host, total, rows, rest, unaccounted, cgroups }`. `rows` are the `top`
-// largest cgroups, largest first (ties by name, then id), each `{ name, id,
-// value, share }`; `rest` the remaining cgroups, `{ count, value, share }`,
-// or null; `total` the sum over every cgroup; `unaccounted` host − total
+// `{ host, total, rows, rest, unaccounted, cgroups, idle }`. `rows` are the
+// `top` largest cgroups, largest first (ties by name, then id), each
+// `{ name, id, value, share }`; `rest` the remaining cgroups that counted
+// anything, `{ count, value, share }`, or null; `idle` how many counted
+// nothing over the range; `cgroups` how many were read; `total` the sum over every cgroup; `unaccounted` host − total
 // (negative when the cgroups exceed the host), with its share. A share is of
 // the host's value, null when the host's value is not positive. `host` is
 // null when the host has no value.
@@ -246,14 +290,16 @@ export const contributorTable = (hostResult, cgroupResult, top = TOP) => {
         || String(a.name ?? '').localeCompare(String(b.name ?? ''))
         || String(a.id ?? '').localeCompare(String(b.id ?? ''), undefined, { numeric: true }));
     const total = all.reduce((s, r) => s + r.value, 0);
-    const rows = all.slice(0, top).map((r) => ({ ...r, share: share(r.value) }));
-    const others = all.slice(top);
+    // A cgroup that counted nothing over the range is not a row.
+    const counted = all.filter((r) => r.value !== 0);
+    const rows = counted.slice(0, top).map((r) => ({ ...r, share: share(r.value) }));
+    const others = counted.slice(top);
     const restValue = others.reduce((s, r) => s + r.value, 0);
     const rest = others.length > 0
         ? { count: others.length, value: restValue, share: share(restValue) }
         : null;
     const unaccounted = host == null ? null : { value: host - total, share: share(host - total) };
-    return { host, total, rows, rest, unaccounted, cgroups: all.length };
+    return { host, total, rows, rest, unaccounted, cgroups: all.length, idle: all.length - counted.length };
 };
 
 // A value in the pair's unit: a time in s/ms/µs/ns, bytes in binary
@@ -282,16 +328,6 @@ export const formatAmount = (v, unit) => {
     while (x >= 1000 && i < units.length - 1) { x /= 1000; i++; }
     const suffix = unit ? ` ${unit}` : '';
     return `${sign}${i === 0 ? sig(x) : `${sig(x)}${units[i]}`}${suffix}`;
-};
-
-// The average rate of `v` over `seconds`: a time counter's as a number of
-// `rateUnit` (CPUs, tasks), anything else per second.
-export const formatRate = (v, seconds, pair) => {
-    if (v == null || !Number.isFinite(v) || !(seconds > 0)) return '–';
-    if (pair.unit === 'nanoseconds') {
-        return `${Number((v / seconds / 1e9).toPrecision(3))} ${pair.rateUnit || 's/s'}`;
-    }
-    return `${formatAmount(v / seconds, pair.unit === 'bytes' ? 'bytes' : '')}/s`;
 };
 
 export const formatShare = (s) => {
@@ -324,14 +360,17 @@ export const unaccountedText = (table, pair) => {
 // The request state of one panel: `probe(params)` once for whether the
 // recording has per-cgroup data over the chart's range; `update(open,
 // params)` on each redraw, fetching the two queries while open whenever the
-// range changes. `query(q, end, signal)` resolves to a PromQL result for
-// `q` at the instant `end`.
+// range changes. `query(q, start, end, step, signal, scope, rateMode)`
+// resolves to the PromQL result of a range query (start = end: one
+// instant; rateMode 'grid' unless 'raw' is given).
 export class ContributorRequests {
     constructor(query) {
         this.query = query;
         this.match = null;
         this.probeKey = null;
         this.available = undefined;
+        this.dataEnd = null;
+        this.probeStep = 0;
         this.key = null;
         this.status = 'idle';
         this.data = null;
@@ -340,8 +379,8 @@ export class ContributorRequests {
         this.controller = null;
     }
 
-    // `match` from matchPair; `params` `{ start, end }`. Resolves once
-    // `available` is known.
+    // `match` from matchPair; `params` `{ start, end, scope }`, the drawn
+    // range. Sets `available` and `dataEnd` once the probe answers.
     probe(match, params, onDone = () => {}) {
         if (!match || !params) {
             this.match = match;
@@ -353,19 +392,35 @@ export class ContributorRequests {
         this.probeKey = key;
         this.match = match;
         this.available = undefined;
-        const { cgroups } = contributorQueries(match, params.start, params.end);
+        this.dataEnd = null;
+        const p = probeQuery(match, params.start, params.end);
+        this.probeStep = p.step;
+        const ask = (mode) => this.query(p.query, p.start, p.end, p.step, undefined, params.scope, mode)
+            .then((res) => (res?.status === 'success' ? probeEnd(res) : null));
         Promise.resolve()
-            .then(() => this.query(cgroups, params.end, undefined, params.scope))
-            .then((res) => {
+            // On the grid first. A recording shorter than a probe step can
+            // fall between two grid points (an instant past its last row
+            // reads nothing), so then once more in raw mode, a point at
+            // each of its samples.
+            .then(() => ask('grid'))
+            .then((end) => (end != null || this.probeKey !== key ? end : ask('raw')))
+            .then((end) => {
                 if (this.probeKey !== key) return;
-                this.available = res?.status === 'success' && (res.data?.result || []).length > 0;
+                this.available = end != null;
+                this.dataEnd = end;
             }, () => {
                 if (this.probeKey === key) this.available = false;
             })
             .finally(() => { if (this.probeKey === key) onDone(); });
     }
 
-    update(open, params, onDone = () => {}) {
+    update(open, inView, onDone = () => {}) {
+        const params = inView && clampToData(inView, this.dataEnd, this.probeStep || 0);
+        if (inView && !params) {
+            this.status = 'nodata';
+            this.key = null;
+            return;
+        }
         if (!open || !this.match || !params) {
             if (!open && this.status === 'error') {
                 this.key = null;
@@ -383,8 +438,8 @@ export class ContributorRequests {
         const queries = contributorQueries(this.match, params.start, params.end);
         const signal = controller?.signal;
         Promise.all([
-            this.query(queries.host, params.end, signal, params.scope),
-            this.query(queries.cgroups, params.end, signal, params.scope),
+            this.query(queries.host, params.end, params.end, 1, signal, params.scope),
+            this.query(queries.cgroups, params.end, params.end, 1, signal, params.scope),
         ]).then(([hostRes, cgroupRes]) => {
             if (this.key !== key) return;
             const failed = [hostRes, cgroupRes].find((r) => r?.status !== 'success');
@@ -395,7 +450,7 @@ export class ContributorRequests {
             }
             this.status = 'ok';
             this.data = contributorTable(hostRes, cgroupRes);
-            this.range = { start: params.start, end: params.end };
+            this.range = { start: params.start, end: params.end, clamped: !!params.clamped };
             this.queries = queries;
             this.error = null;
         }, (e) => {
@@ -430,7 +485,9 @@ export const ContributorPanel = {
         if (!open) return m('section.contributors-panel.closed', header);
         const pair = requests.match.pair;
         let body;
-        if (requests.status === 'error') {
+        if (requests.status === 'nodata') {
+            body = m('p.contributors-note', 'The recording has no per-cgroup data in the range in view.');
+        } else if (requests.status === 'error') {
             body = m('p.contributors-error', `The cgroups could not be read: ${requests.error}`);
         } else if (requests.status !== 'ok' || !requests.data) {
             body = m('p.contributors-note', 'Reading…');
@@ -440,15 +497,17 @@ export const ContributorPanel = {
             const row = (cls, name, id, value, shareValue) => m(`tr${cls}`, [
                 m('td.cgroup', name), m('td.num', id ?? ''),
                 m('td.num', formatAmount(value, pair.unit)),
-                m('td.num', formatRate(value, seconds, pair)),
                 m('td.num', formatShare(shareValue)),
             ]);
             body = [
                 m('p.contributors-note',
                     `${pair.cgroup} by cgroup, against ${pair.host}, over the `
-                    + `${formatSeconds(seconds)} in view. Largest first; a share is of the host's value.`),
+                    + `${formatSeconds(seconds)} ${requests.range.clamped ? 'of this recording ' : ''}in view `
+                    + `(to ${new Date(requests.range.end * 1000).toISOString()}). `
+                    + 'Largest first; a share is of the host\'s value.'
+                    + (t.idle > 0 ? ` ${t.idle} more cgroup${t.idle === 1 ? '' : 's'} counted nothing.` : '')),
                 m('table.contributors-table', [
-                    m('thead', m('tr', ['Cgroup', 'Id', 'Over the range', 'Average', 'Share']
+                    m('thead', m('tr', ['Cgroup', 'Id', 'Over the range', 'Share']
                         .map((h) => m('th', h)))),
                     m('tbody', [
                         ...t.rows.map((r) => row('', cgroupLabel(r), r.id, r.value, r.share)),

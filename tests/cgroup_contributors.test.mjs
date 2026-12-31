@@ -10,7 +10,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     CGROUP_PAIRS, matchPair, contributorQueries, contributorTable, promDuration,
-    formatAmount, formatShare, formatRate, unaccountedText, ContributorRequests, ContributorPanel,
+    formatAmount, formatShare, unaccountedText, probeQuery, probeEnd, clampToData, ContributorRequests, ContributorPanel,
 } from '../src/viewer/assets/lib/features/cgroup_contributors.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -136,6 +136,16 @@ test('shares are of the host value; the top ten, then the rest, then the part no
     assert.ok(Math.abs(shares - 1) < 1e-12);
 });
 
+test('a cgroup that counted nothing is not a row, and is counted apart', () => {
+    const t = contributorTable(matrix([[{}, 100]]), matrix([
+        [{ name: '/a', id: '2' }, 60], [{ name: '/b', id: '3' }, 0], [{ name: '/c', id: '4' }, 0],
+    ]));
+    assert.deepEqual(t.rows.map((r) => r.name), ['/a']);
+    assert.equal(t.rest, null);
+    assert.equal(t.idle, 2);
+    assert.equal(t.cgroups, 3);
+});
+
 test('cgroups that exceed the host give a negative remainder', () => {
     const t = contributorTable(matrix([[{}, 100]]), matrix([[{ name: '/a', id: '2' }, 70], [{ name: '/b', id: '3' }, 40]]));
     assert.deepEqual(t.unaccounted, { value: -10, share: -0.1 });
@@ -156,7 +166,7 @@ test('with no host value, or a host value of zero, there is no share', () => {
     assert.equal(none.host, null);
     assert.equal(none.unaccounted, null);
     assert.equal(none.rows[0].share, null);
-    const zero = contributorTable(matrix([[{}, 0]]), matrix([[{ name: '/a', id: '2' }, 0]]));
+    const zero = contributorTable(matrix([[{}, 0]]), matrix([[{ name: '/a', id: '2' }, 5]]));
     assert.equal(zero.rows[0].share, null);
 });
 
@@ -167,18 +177,14 @@ test('values are written in their unit', () => {
     assert.equal(formatAmount(1688592, 'syscalls'), '1.69M syscalls');
     assert.equal(formatShare(0.1234), '12.3%');
     assert.equal(formatShare(0.0004), '<0.1%');
-    const cpu = CGROUP_PAIRS.find((p) => p.host === 'cpu_usage');
-    assert.equal(formatRate(300e9, 300, cpu), '1 CPUs');
-    const sys = CGROUP_PAIRS.find((p) => p.host === 'syscall');
-    assert.equal(formatRate(3000, 300, sys), '10/s');
 });
 
 // A query function that records what it is asked and answers from `answer`.
 const recorder = (answer) => {
     const calls = [];
-    const query = async (q, at, signal, scope) => {
-        calls.push({ q, at, scope });
-        return answer(q);
+    const query = async (q, start, end, step, signal, scope, rateMode = 'grid') => {
+        calls.push({ q, start, at: end, step, scope, ...(rateMode === 'raw' ? { raw: true } : {}) });
+        return answer(q, rateMode);
     };
     return { calls, query };
 };
@@ -190,8 +196,11 @@ test('a recording with no per-cgroup series is not offered the panel', async () 
     const req = new ContributorRequests(query);
     req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 60, scope: null });
     await settle();
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].q, /^sum by \(name, id\) \(increase\(cgroup_cpu_usage\[60000ms\]\)\)$/);
+    await settle();
+    assert.deepEqual(calls[0], { q: 'sum(increase(cgroup_cpu_usage[60000ms]))', start: 0, at: 60, step: 0.6, scope: null });
+    // Nothing on the grid: asked again in raw mode.
+    assert.deepEqual(calls[1], { ...calls[0], raw: true });
+    assert.equal(calls.length, 2);
     assert.equal(req.available, false);
     assert.equal(ContributorPanel.view({ attrs: { open: true, requests: req, params: { start: 0, end: 60 } } }), null);
 });
@@ -200,6 +209,7 @@ test('a metric the recording lacks (a query error) is not offered either', async
     const { query } = recorder(() => ({ status: 'error', error: 'no such metric' }));
     const req = new ContributorRequests(query);
     req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 60, scope: null });
+    await settle();
     await settle();
     assert.equal(req.available, false);
 });
@@ -215,9 +225,11 @@ test('a chart with no pair sends nothing', async () => {
 });
 
 test('open, it sends the two queries at the end of the range in view, with the chart scope', async () => {
-    const { calls, query } = recorder((q) => (q.startsWith('sum(increase')
-        ? matrix([[{}, 200]])
-        : matrix([[{ name: '/a', id: '2' }, 150], [{ name: '/b', id: '3' }, 30]])));
+    const { calls, query } = recorder((q) => {
+        if (q.startsWith('sum(increase(cgroup_')) return matrix([[{}, 1]]);
+        if (q.startsWith('sum(increase')) return matrix([[{}, 200]]);
+        return matrix([[{ name: '/a', id: '2' }, 150], [{ name: '/b', id: '3' }, 30]]);
+    });
     const req = new ContributorRequests(query);
     const mm = matchPair('sum(irate(scheduler_runqueue_wait[5m])) / cpu_cores');
     req.probe(mm, { start: 0, end: 600, scope: ['u1'] });
@@ -240,4 +252,65 @@ test('open, it sends the two queries at the end of the range in view, with the c
     req.update(true, { start: 200, end: 400, scope: ['u1'] });
     await settle();
     assert.equal(calls.length, 4);
+});
+
+test('the probe reads the cgroup sum at 100 points of the drawn range, and finds where it ends', () => {
+    const mm = matchPair('sum(irate(cpu_usage{state="user"}[5m]))');
+    assert.deepEqual(probeQuery(mm, 0, 300), {
+        query: 'sum(increase(cgroup_cpu_usage{state="user"}[60000ms]))', start: 0, end: 300, step: 3,
+    });
+    assert.equal(probeQuery(mm, 0, 100000).query, 'sum(increase(cgroup_cpu_usage{state="user"}[1000000ms]))');
+    assert.equal(probeEnd(matrix([])), null);
+    assert.equal(probeEnd({ status: 'success', data: { result: [{ metric: {}, values: [[10, '1'], [20, '2'], [30, 'NaN']] }] } }), 20);
+});
+
+test('a range reaching past the data by more than a probe step ends at the data', () => {
+    const params = { start: 100, end: 1000, scope: ['u'] };
+    assert.equal(clampToData(params, 995, 10), params);
+    assert.equal(clampToData(params, null, 10), params);
+    assert.deepEqual(clampToData(params, 500, 10), { start: 100, end: 500, scope: ['u'], clamped: true });
+    assert.equal(clampToData(params, 50, 10), null);
+});
+
+test('in a range past the recording data the panel says so and sends nothing', async () => {
+    const { calls, query } = recorder(() => ({
+        status: 'success', data: { result: [{ metric: {}, values: [[100, '1'], [200, '1']] }] },
+    }));
+    const req = new ContributorRequests(query);
+    req.probe(matchPair('sum(irate(syscall[5m]))'), { start: 0, end: 10000, scope: ['u2'] });
+    await settle();
+    assert.equal(req.available, true);
+    assert.equal(req.dataEnd, 200);
+    calls.length = 0;
+    req.update(true, { start: 5000, end: 10000, scope: ['u2'] });
+    assert.equal(req.status, 'nodata');
+    assert.equal(calls.length, 0);
+    // A range that reaches past it is read up to the data's end.
+    req.update(true, { start: 0, end: 10000, scope: ['u2'] });
+    await settle();
+    assert.deepEqual(calls.map((c) => [c.at, c.q]), [
+        [200, 'sum(increase(syscall[200000ms]))'],
+        [200, 'sum by (name, id) (increase(cgroup_syscall[200000ms]))'],
+    ]);
+});
+
+test('a recording shorter than a probe step is found by the raw probe, and read up to its last sample', async () => {
+    const { calls, query } = recorder((q, mode) => {
+        if (q.startsWith('sum(increase(cgroup_')) {
+            return mode === 'raw'
+                ? { status: 'success', data: { result: [{ metric: {}, values: [[1000, '1'], [1030, '2']] }] } }
+                : matrix([]);
+        }
+        return matrix([[{}, 1]]);
+    });
+    const req = new ContributorRequests(query);
+    req.probe(matchPair('sum(irate(cpu_usage[5m]))'), { start: 0, end: 1e6, scope: ['u'] });
+    await settle();
+    await settle();
+    assert.equal(req.available, true);
+    assert.equal(req.dataEnd, 1030);
+    calls.length = 0;
+    req.update(true, { start: 0, end: 1e6, scope: ['u'] });
+    await settle();
+    assert.deepEqual(calls.map((c) => c.at), [1030, 1030]);
 });

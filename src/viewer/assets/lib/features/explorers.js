@@ -3,9 +3,11 @@ import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
     currentMetadata, chartQueryParams, heatmapQueryParams, rangeQueryParams, fetchFidelity,
-    queryInstant,
+    queryBaseline,
 } from '../data.js';
-import { ContributorPanel, ContributorRequests, matchPair } from './cgroup_contributors.js';
+import {
+    ContributorPanel, ContributorRequests, matchPair,
+} from './cgroup_contributors.js';
 import {
     FidelityPanel, FidelityRequests, zoomedParams, ZOOM_SETTLE_MS,
 } from './fidelity_panel.js';
@@ -404,7 +406,7 @@ export const SingleChartView = {
         vnode.state.fidelityOpen = readViewState().fidelity === true;
         vnode.state.fidelity = new FidelityRequests(fetchFidelity);
         vnode.state.cgroupsOpen = readViewState().contributors === true;
-        vnode.state.contributors = new ContributorRequests(queryInstant);
+        vnode.state.contributors = new ContributorRequests(queryBaseline);
         vnode.state.meta = null;
         currentMetadata().then((meta) => {
             if (vnode.state.removed) return;
