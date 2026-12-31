@@ -771,6 +771,17 @@ pub static CGROUP_ERRORS: [(&str, &CounterGroup); ERROR_CLASS_COUNT] = [
     ),
 ];
 
+/// Which per-cgroup groups the sampler fills, and so which cgroup identity
+/// labels the slots (mod.rs `cgroup_identity`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum PerCgroup {
+    None,
+    Counts,
+    Errors,
+    Both,
+}
+
 /// Which of the sampler's parts are on, and so which programs load and which
 /// maps are created. A part that is off adds no program, map or series: its
 /// code sits behind a read-only switch the verifier folds at load (mod.bpf.c),
@@ -805,6 +816,26 @@ impl Parts {
             errors,
             cgroup_attribution: cgroup_attribution && (counts || errors),
         })
+    }
+
+    /// `cgroup_syscall` is recorded.
+    pub fn counts_per_cgroup(&self) -> bool {
+        self.counts && self.cgroup_attribution
+    }
+
+    /// `cgroup_syscall_errors` is recorded.
+    pub fn errors_per_cgroup(&self) -> bool {
+        self.errors && self.cgroup_attribution
+    }
+
+    /// The per-cgroup groups that are filled.
+    pub fn per_cgroup(&self) -> PerCgroup {
+        match (self.counts_per_cgroup(), self.errors_per_cgroup()) {
+            (false, false) => PerCgroup::None,
+            (true, false) => PerCgroup::Counts,
+            (false, true) => PerCgroup::Errors,
+            (true, true) => PerCgroup::Both,
+        }
     }
 
     /// The `sys_enter` program counts and stamps the start.
@@ -855,10 +886,10 @@ impl Parts {
         if !self.cgroup_attribution {
             out.extend(["cgroup_info", "cgroup_serial_numbers"]);
         }
-        if !(self.counts && self.cgroup_attribution) {
+        if !self.counts_per_cgroup() {
             out.extend(CGROUP_COUNTERS.iter().map(|(map, _)| *map));
         }
-        if !(self.errors && self.cgroup_attribution) {
+        if !self.errors_per_cgroup() {
             out.extend(CGROUP_ERRORS.iter().map(|(map, _)| *map));
         }
         out
@@ -1147,68 +1178,125 @@ mod op_class_tests {
         assert_eq!(zeroed, expect);
     }
 
-    /// `CGROUP_IDENTITY_GROUPS` in mod.rs lists the `CGROUP_COUNTERS` group
-    /// and then the `CGROUP_ERRORS` group, each in full, and nothing else. A
-    /// group left out still counts, but its series carry no cgroup labels,
-    /// and only a run on Linux would show it.
-    #[test]
-    fn cgroup_identity_lists_every_cgroup_counter() {
-        let source = include_str!("mod.rs");
-        let block = source
-            .split_once("static CGROUP_IDENTITY_GROUPS:")
-            .expect("mod.rs defines CGROUP_IDENTITY_GROUPS")
+    /// The text of the static `name` in mod.rs, after its `=`, up to the
+    /// `;` that ends it.
+    fn mod_rs_static(name: &str) -> &'static str {
+        include_str!("mod.rs")
+            .split_once(&format!("static {name}:"))
+            .unwrap_or_else(|| panic!("mod.rs defines {name}"))
             .1
-            .split_once(" = &[")
-            .expect("CGROUP_IDENTITY_GROUPS is an array")
+            .split_once('=')
+            .unwrap()
             .1
-            .split_once("\n];")
-            .expect("CGROUP_IDENTITY_GROUPS ends with ];")
-            .0;
-        let listed: Vec<Vec<&str>> = block
-            .split("&[")
+            .split_once(";\n")
+            .unwrap()
+            .0
+    }
+
+    /// The upper-case identifiers after each `&` in `text`.
+    fn statics_in(text: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = text
+            .split('&')
             .skip(1)
-            .map(|group| {
-                let mut statics: Vec<&str> = group
-                    .lines()
-                    .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
-                    .collect();
-                statics.sort_unstable();
-                statics
+            .filter_map(|rest| {
+                let name = rest
+                    .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                    .next()?;
+                (!name.is_empty()).then_some(name)
             })
             .collect();
+        names.sort_unstable();
+        names
+    }
 
-        // The statics a table names, from its definition in this file.
-        let statics_of = |table: &str, len: usize| {
-            let mut expect: Vec<&str> = include_str!("stats.rs")
-                .split_once(&format!("pub static {table}:"))
-                .expect("stats.rs defines the table")
-                .1
-                .split_once("= [")
-                .expect("the table is an array")
-                .1
-                .split_once("];")
-                .expect("the table ends with ];")
-                .0
-                .split('&')
-                .skip(1)
-                .filter_map(|rest| {
-                    let name = rest
-                        .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
-                        .next()?;
-                    (!name.is_empty()).then_some(name)
-                })
+    /// The statics a table in this file names.
+    fn table_statics(table: &str) -> Vec<&'static str> {
+        let text = include_str!("stats.rs")
+            .split_once(&format!("pub static {table}:"))
+            .expect("stats.rs defines the table")
+            .1
+            .split_once("= [")
+            .expect("the table is an array")
+            .1
+            .split_once("];")
+            .expect("the table ends with ];")
+            .0;
+        statics_in(text)
+    }
+
+    /// The metric lists in mod.rs hold every counter of their part's table,
+    /// and nothing else. A counter left out still counts, but its series
+    /// carry no cgroup labels, and only a run on Linux would show it.
+    #[test]
+    fn cgroup_identity_lists_every_cgroup_counter() {
+        let counts = table_statics("CGROUP_COUNTERS");
+        assert_eq!(counts.len(), CGROUP_COUNTERS.len());
+        assert_eq!(statics_in(mod_rs_static("CGROUP_COUNTS_METRICS")), counts);
+
+        let errors = table_statics("CGROUP_ERRORS");
+        assert_eq!(errors.len(), CGROUP_ERRORS.len());
+        assert_eq!(statics_in(mod_rs_static("CGROUP_ERRORS_METRICS")), errors);
+    }
+
+    /// Each cgroup identity lists the groups of exactly the parts it is
+    /// chosen for. An identity that lists a group no part fills publishes a
+    /// null series per cgroup in that group in every snapshot.
+    #[test]
+    fn cgroup_identity_lists_only_the_groups_that_are_filled() {
+        let lists = |name: &str| -> Vec<String> {
+            let text = mod_rs_static(name);
+            let mut lists: Vec<String> = text
+                .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                .filter(|w| w.ends_with("_METRICS"))
+                .map(str::to_string)
                 .collect();
-            assert_eq!(expect.len(), len, "{table}");
-            expect.sort_unstable();
-            expect
+            lists.sort();
+            lists
         };
         assert_eq!(
-            listed,
-            vec![
-                statics_of("CGROUP_COUNTERS", CGROUP_COUNTERS.len()),
-                statics_of("CGROUP_ERRORS", CGROUP_ERRORS.len()),
-            ]
+            lists("CGROUP_IDENTITY_COUNTS_GROUPS"),
+            ["CGROUP_COUNTS_METRICS"]
         );
+        assert_eq!(
+            lists("CGROUP_IDENTITY_ERRORS_GROUPS"),
+            ["CGROUP_ERRORS_METRICS"]
+        );
+        assert_eq!(
+            lists("CGROUP_IDENTITY_BOTH_GROUPS"),
+            ["CGROUP_COUNTS_METRICS", "CGROUP_ERRORS_METRICS"]
+        );
+        for which in ["COUNTS", "ERRORS", "BOTH"] {
+            assert!(
+                mod_rs_static(&format!("CGROUP_IDENTITY_{which}")).contains(&format!(
+                    "SlotIdentity::grouped(CGROUP_IDENTITY_{which}_GROUPS)"
+                )),
+                "CGROUP_IDENTITY_{which}"
+            );
+        }
+
+        // `cgroup_identity` picks the identity named after the parts.
+        let source = include_str!("mod.rs");
+        for (arm, identity) in [
+            ("PerCgroup::None => None,", None),
+            (
+                "PerCgroup::Counts => ",
+                Some("Some(&CGROUP_IDENTITY_COUNTS),"),
+            ),
+            (
+                "PerCgroup::Errors => ",
+                Some("Some(&CGROUP_IDENTITY_ERRORS),"),
+            ),
+            ("PerCgroup::Both => ", Some("Some(&CGROUP_IDENTITY_BOTH),")),
+        ] {
+            let line = source
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with(arm))
+                .unwrap_or_else(|| panic!("cgroup_identity has an arm {arm}"));
+            if let Some(identity) = identity {
+                assert_eq!(&line[arm.len()..], identity);
+            }
+        }
     }
 
     /// The `SkelExt::map` arms in mod.rs, as (name, field) pairs.
@@ -1673,6 +1761,25 @@ int main(int argc, char** argv) {
             .is_empty());
     }
 
+    /// The per-cgroup groups filled for each combination of parts.
+    #[test]
+    fn per_cgroup_groups_for_each_combination() {
+        for bits in 1..16u8 {
+            let (counts, latency, errors, cgroup) =
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let Some(parts) = Parts::new(counts, latency, errors, cgroup) else {
+                continue;
+            };
+            let expect = match (counts && cgroup, errors && cgroup) {
+                (false, false) => PerCgroup::None,
+                (true, false) => PerCgroup::Counts,
+                (false, true) => PerCgroup::Errors,
+                (true, true) => PerCgroup::Both,
+            };
+            assert_eq!(parts.per_cgroup(), expect, "{parts:?}");
+        }
+    }
+
     /// `cgroup_attribution` follows the config only for the parts that have
     /// per-cgroup series.
     #[test]
@@ -1696,6 +1803,41 @@ int main(int argc, char** argv) {
             !Parts::new(true, true, true, false)
                 .unwrap()
                 .cgroup_attribution
+        );
+    }
+
+    /// `zero_cgroup_slot` zeroes the counts maps only under `if (counts)` and
+    /// the errors maps only under `if (errors)`. Without the guard, a part
+    /// that is off would reach a map that is not created (`maps_left_out`)
+    /// in live code, and the program would not load.
+    #[test]
+    fn bpf_cgroup_zeroing_is_behind_each_parts_switch() {
+        let body = bpf_function("zero_cgroup_slot");
+        let zeroed = |text: &str| -> Vec<String> {
+            let mut maps: Vec<String> = text
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("cgroup_zero(&"))
+                .map(|rest| rest.split(',').next().unwrap().to_string())
+                .collect();
+            maps.sort();
+            maps
+        };
+        let (_, counts) = body.split_once("if (counts) {").expect("a counts block");
+        let (counts, rest) = counts.split_once("\n    }\n").expect("the block ends");
+        let (_, errors) = rest.split_once("if (errors) {").expect("an errors block");
+        let (errors, after) = errors.split_once("\n    }\n").unwrap_or((errors, ""));
+        let mut expect_counts: Vec<String> =
+            CGROUP_COUNTERS.iter().map(|(m, _)| m.to_string()).collect();
+        expect_counts.sort();
+        let mut expect_errors: Vec<String> =
+            CGROUP_ERRORS.iter().map(|(m, _)| m.to_string()).collect();
+        expect_errors.sort();
+        assert_eq!(zeroed(counts), expect_counts);
+        assert_eq!(zeroed(errors), expect_errors);
+        assert!(zeroed(after).is_empty());
+        assert_eq!(
+            zeroed(body).len(),
+            expect_counts.len() + expect_errors.len()
         );
     }
 

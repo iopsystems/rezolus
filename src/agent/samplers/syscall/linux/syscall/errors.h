@@ -16,9 +16,10 @@
 #define SYSCALL_ERRORS_H
 
 // A syscall failed when it returned -MAX_ERRNO to -1 (IS_ERR_VALUE in
-// include/linux/err.h). A larger negative value is a result: an address from
-// `mmap`, `mremap` or `shmat` on a kernel that maps the top of the address
-// space, or a value `lseek` or `ptrace(PEEK*)` returned.
+// include/linux/err.h). A larger negative value is a result. One call
+// returns a value in that range on success: `fcntl(F_GETOWN)` returns minus
+// the process group when the owner is a group, so a group id up to 4095 is
+// counted as a failure (glibc's `fcntl()` uses F_GETOWN_EX instead).
 #define SYSCALL_MAX_ERRNO 4095
 
 // The classes, in the order of the `error` label values in stats.rs

@@ -2972,10 +2972,11 @@ High system call latencies may indicate system-level bottlenecks.
 
 With `errors = true` in `[samplers.syscall]`, the `sys_exit` program also
 counts the calls that failed: those that returned a value from -4095 to -1
-(the kernel's `MAX_ERRNO` range). A call that returns a larger negative value
-did not fail: `mmap`, `mremap` and `shmat` can return an address that reads as
-negative, and `lseek` can return an offset. Each failure is counted by `op` and
-by the class of its error number:
+(the kernel's `MAX_ERRNO` range); a larger negative value is a result. One
+call returns a value in that range on success: `fcntl(F_GETOWN)` returns minus
+the process group when a group owns the descriptor, and a group id up to 4095
+is counted as a failure. Each failure is counted by `op` and by the class of
+its error number:
 
 | `error` | Error numbers |
 |---|---|

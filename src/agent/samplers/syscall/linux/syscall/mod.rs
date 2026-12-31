@@ -32,55 +32,89 @@ use super::syscall_lut;
 use crate::agent::*;
 
 use libbpf_rs::skel::OpenSkel as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 unsafe impl plain::Plain for bpf::types::cgroup_info {}
 impl_cgroup_info!(bpf::types::cgroup_info);
 
-/// The metrics a cgroup id reaches, one list per acquisition group.
-///
-/// One id spans several groups, and each group's schema carries its own copy
-/// of the labels, so each group's metrics need their own entry.
-static CGROUP_IDENTITY: metriken::group::SlotIdentity =
-    metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_GROUPS);
-
-static CGROUP_IDENTITY_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] = &[
-    &[
-        &CGROUP_SYSCALL_OTHER,
-        &CGROUP_SYSCALL_READ,
-        &CGROUP_SYSCALL_WRITE,
-        &CGROUP_SYSCALL_POLL,
-        &CGROUP_SYSCALL_LOCK,
-        &CGROUP_SYSCALL_TIME,
-        &CGROUP_SYSCALL_SLEEP,
-        &CGROUP_SYSCALL_SOCKET,
-        &CGROUP_SYSCALL_YIELD,
-        &CGROUP_SYSCALL_FILESYSTEM,
-        &CGROUP_SYSCALL_MEMORY,
-        &CGROUP_SYSCALL_PROCESS,
-        &CGROUP_SYSCALL_QUERY,
-        &CGROUP_SYSCALL_IPC,
-        &CGROUP_SYSCALL_TIMER,
-        &CGROUP_SYSCALL_EVENT,
-        &CGROUP_SYSCALL_SYNC,
-        &CGROUP_SYSCALL_TRANSFER,
-        &CGROUP_SYSCALL_EXEC,
-        &CGROUP_SYSCALL_CLONE,
-        &CGROUP_SYSCALL_METADATA,
-    ],
-    &[
-        &CGROUP_SYSCALL_ERRORS_OTHER,
-        &CGROUP_SYSCALL_ERRORS_WOULD_BLOCK,
-        &CGROUP_SYSCALL_ERRORS_INTERRUPTED,
-        &CGROUP_SYSCALL_ERRORS_RESOURCE,
-        &CGROUP_SYSCALL_ERRORS_PERMISSION,
-        &CGROUP_SYSCALL_ERRORS_NOT_FOUND,
-        &CGROUP_SYSCALL_ERRORS_CONNECTION,
-    ],
+/// The per-cgroup metrics of the `counts` part, one acquisition group.
+static CGROUP_COUNTS_METRICS: &[&dyn metriken::group::SlotMetadata] = &[
+    &CGROUP_SYSCALL_OTHER,
+    &CGROUP_SYSCALL_READ,
+    &CGROUP_SYSCALL_WRITE,
+    &CGROUP_SYSCALL_POLL,
+    &CGROUP_SYSCALL_LOCK,
+    &CGROUP_SYSCALL_TIME,
+    &CGROUP_SYSCALL_SLEEP,
+    &CGROUP_SYSCALL_SOCKET,
+    &CGROUP_SYSCALL_YIELD,
+    &CGROUP_SYSCALL_FILESYSTEM,
+    &CGROUP_SYSCALL_MEMORY,
+    &CGROUP_SYSCALL_PROCESS,
+    &CGROUP_SYSCALL_QUERY,
+    &CGROUP_SYSCALL_IPC,
+    &CGROUP_SYSCALL_TIMER,
+    &CGROUP_SYSCALL_EVENT,
+    &CGROUP_SYSCALL_SYNC,
+    &CGROUP_SYSCALL_TRANSFER,
+    &CGROUP_SYSCALL_EXEC,
+    &CGROUP_SYSCALL_CLONE,
+    &CGROUP_SYSCALL_METADATA,
 ];
 
+/// The per-cgroup metrics of the `errors` part, one acquisition group.
+static CGROUP_ERRORS_METRICS: &[&dyn metriken::group::SlotMetadata] = &[
+    &CGROUP_SYSCALL_ERRORS_OTHER,
+    &CGROUP_SYSCALL_ERRORS_WOULD_BLOCK,
+    &CGROUP_SYSCALL_ERRORS_INTERRUPTED,
+    &CGROUP_SYSCALL_ERRORS_RESOURCE,
+    &CGROUP_SYSCALL_ERRORS_PERMISSION,
+    &CGROUP_SYSCALL_ERRORS_NOT_FOUND,
+    &CGROUP_SYSCALL_ERRORS_CONNECTION,
+];
+
+// The metrics a cgroup id reaches, one list per acquisition group. One id
+// spans several groups, and each group's schema carries its own copy of the
+// labels, so each group's metrics need their own entry.
+//
+// An identity labels a slot in every group it lists, and a slotted group
+// publishes every labelled slot, so a group no part fills would carry a null
+// series per cgroup in every snapshot. Hence one identity per combination of
+// the parts with per-cgroup series, chosen in `init` (`cgroup_identity`).
+static CGROUP_IDENTITY_COUNTS: metriken::group::SlotIdentity =
+    metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_COUNTS_GROUPS);
+static CGROUP_IDENTITY_COUNTS_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] =
+    &[CGROUP_COUNTS_METRICS];
+
+static CGROUP_IDENTITY_ERRORS: metriken::group::SlotIdentity =
+    metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_ERRORS_GROUPS);
+static CGROUP_IDENTITY_ERRORS_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] =
+    &[CGROUP_ERRORS_METRICS];
+
+static CGROUP_IDENTITY_BOTH: metriken::group::SlotIdentity =
+    metriken::group::SlotIdentity::grouped(CGROUP_IDENTITY_BOTH_GROUPS);
+static CGROUP_IDENTITY_BOTH_GROUPS: &[&[&dyn metriken::group::SlotMetadata]] =
+    &[CGROUP_COUNTS_METRICS, CGROUP_ERRORS_METRICS];
+
+/// The identity of the parts that are on, for the ringbuf handler, which is
+/// a plain `fn` and cannot capture it. Set once in `init`.
+static CGROUP_IDENTITY: OnceLock<&'static metriken::group::SlotIdentity> = OnceLock::new();
+
+/// The identity that labels exactly the per-cgroup groups `parts` fills.
+fn cgroup_identity(parts: &Parts) -> Option<&'static metriken::group::SlotIdentity> {
+    match parts.per_cgroup() {
+        PerCgroup::None => None,
+        PerCgroup::Counts => Some(&CGROUP_IDENTITY_COUNTS),
+        PerCgroup::Errors => Some(&CGROUP_IDENTITY_ERRORS),
+        PerCgroup::Both => Some(&CGROUP_IDENTITY_BOTH),
+    }
+}
+
 fn handle_cgroup_info(data: &[u8]) -> i32 {
-    process_cgroup_info::<bpf::types::cgroup_info>(data, &CGROUP_IDENTITY)
+    match CGROUP_IDENTITY.get() {
+        Some(identity) => process_cgroup_info::<bpf::types::cgroup_info>(data, identity),
+        None => 0,
+    }
 }
 
 fn init(config: Arc<Config>) -> SamplerResult {
@@ -183,19 +217,23 @@ fn init(config: Arc<Config>) -> SamplerResult {
         builder = builder.counters("syscall_errors", ERRORS.to_vec(), &ERRORS_ACQ);
     }
 
-    if counts && cgroup_attribution {
-        for (map, counter) in CGROUP_COUNTERS {
-            builder = builder.cgroup_counters(map, counter, &CGROUP_COUNTERS_ACQ, &CGROUP_IDENTITY);
-        }
-    }
+    if let Some(identity) = cgroup_identity(&parts) {
+        // The agent initializes each sampler once; a second init would keep
+        // the first identity.
+        let identity = *CGROUP_IDENTITY.get_or_init(|| identity);
 
-    if errors && cgroup_attribution {
-        for (map, counter) in CGROUP_ERRORS {
-            builder = builder.cgroup_counters(map, counter, &CGROUP_ERRORS_ACQ, &CGROUP_IDENTITY);
+        if parts.counts_per_cgroup() {
+            for (map, counter) in CGROUP_COUNTERS {
+                builder = builder.cgroup_counters(map, counter, &CGROUP_COUNTERS_ACQ, identity);
+            }
         }
-    }
 
-    if cgroup_attribution {
+        if parts.errors_per_cgroup() {
+            for (map, counter) in CGROUP_ERRORS {
+                builder = builder.cgroup_counters(map, counter, &CGROUP_ERRORS_ACQ, identity);
+            }
+        }
+
         builder = builder.ringbuf_handler("cgroup_info", handle_cgroup_info);
     }
 
