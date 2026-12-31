@@ -3,7 +3,7 @@ import { ChartView } from '../ui/chart_view.js';
 import {
     executePromQLRangeQuery, fetchHeatmapForPlot, getSelectedNode, injectLabel, buildEffectiveQueries,
     currentMetadata, chartQueryParams, heatmapQueryParams, rangeQueryParams, fetchFidelity,
-    queryBaseline, nativeInterval,
+    queryBaseline, nativeInterval, baselineCatalog,
 } from '../data.js';
 import {
     ContributorPanel, ContributorRequests, matchPair,
@@ -406,7 +406,7 @@ export const SingleChartView = {
         vnode.state.fidelityOpen = readViewState().fidelity === true;
         vnode.state.fidelity = new FidelityRequests(fetchFidelity);
         vnode.state.cgroupsOpen = readViewState().contributors === true;
-        vnode.state.contributors = new ContributorRequests(queryBaseline);
+        vnode.state.contributors = new ContributorRequests(queryBaseline, undefined, baselineCatalog);
         vnode.state.meta = null;
         currentMetadata().then((meta) => {
             if (vnode.state.removed) return;
@@ -675,9 +675,13 @@ export const SingleChartView = {
 
         // The Top cgroups panel reads the pair of the query that drew the
         // chart, as the section ran it (its node selection applied), over
-        // the range in view, and is offered once a probe over the drawn
-        // range finds per-cgroup data. Not in heatmap mode: a heatmap is of
-        // a histogram, which has no pair.
+        // the range in view. It is offered once the baseline's metric
+        // catalog lists the per-cgroup metric, when that catalog covers just
+        // the chart's recording (no scope and no instance: one recording,
+        // or a comparison's baseline); in a combined view, where it covers
+        // every recording, once a probe over the drawn range finds the
+        // chart's recording's per-cgroup series. Not in heatmap mode: a
+        // heatmap is of a histogram, which has no pair.
         const ranQueries = st.ranQuery && !isHistogram ? effectiveQueries(st.ranQuery) : null;
         const contributorMatch = ranQueries && ranQueries.length === 1
             ? matchPair(ranQueries[0].query) : null;
@@ -685,8 +689,10 @@ export const SingleChartView = {
         const interval = nativeInterval(st.meta);
         const contributorParams = inView
             ? { start: inView.start, end: inView.end, scope: st.ranScope ?? null, interval } : null;
+        const scoped = Array.isArray(st.ranScope) && st.ranScope.length > 0;
+        const catalog = !scoped && !vnode.attrs.instance;
         st.contributors.probe(contributorMatch,
-            drawn ? { start: drawn.start, end: drawn.end, scope: st.ranScope ?? null, interval } : null,
+            drawn ? { start: drawn.start, end: drawn.end, scope: st.ranScope ?? null, interval, catalog } : null,
             () => m.redraw());
 
         return m('div.single-chart-view', [

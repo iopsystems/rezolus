@@ -12,6 +12,7 @@ import { formatInstant } from '../src/viewer/assets/lib/features/fidelity_panel.
 import {
     CGROUP_PAIRS, matchPair, contributorQueries, contributorTable, promDuration,
     formatAmount, formatShare, unaccountedText, probeQuery, probeFound, subqueryStep, SUBQUERY_POINTS,
+    formatStep,
     PROBE_RETRY_MS, ContributorRequests, ContributorPanel,
 } from '../src/viewer/assets/lib/features/cgroup_contributors.js';
 
@@ -136,6 +137,14 @@ test('the subquery step: the range over 10000, no finer than a tenth of the inte
     // Rounded up, so the steps never exceed SUBQUERY_POINTS.
     assert.equal(subqueryStep(100001, 1), 10.001);
     assert.equal(subqueryStep(1, 0.001), 0.001);
+    // No longer than a tenth of the range: a 5 s zoom of rows 60 s apart.
+    assert.equal(subqueryStep(5, 60), 0.5);
+    assert.equal(subqueryStep(30, 60), 3);
+    assert.equal(subqueryStep(1, 1), 0.1);
+    assert.equal(subqueryStep(0.005, 1), 0.001);
+    for (const [r, iv] of [[5, 60], [59, 60], [0.5, 10], [3, 1]]) {
+        assert.ok(subqueryStep(r, iv) <= r / 10, `${r} s at ${iv}`);
+    }
     // No interval known: 1 s.
     assert.equal(subqueryStep(60, undefined), 0.1);
     assert.equal(subqueryStep(60, 0), 0.1);
@@ -176,6 +185,9 @@ test('a host-only or required label must be one value matched with =', () => {
         assert.equal(matchPair(q), null, q);
     }
     assert.ok(matchPair('sum(irate(cpu_migrations{direction="from"}[5m]))'));
+    // An escape PromQL reads and JSON does not: nothing offered, no throw.
+    assert.equal(matchPair('sum(irate(cpu_migrations{direction="\\x74o"}[5m]))'), null);
+    assert.equal(matchPair('sum(irate(xfs_log_waits{wait="sp\\x61ce"}[5m]))'), null);
 });
 
 const matrix = (rows) => ({
@@ -214,7 +226,28 @@ test('cgroups that exceed the host give a negative remainder', () => {
     assert.deepEqual(t.unaccounted, { value: -10, share: -0.1 });
     assert.equal(t.rest, null);
     const pair = CGROUP_PAIRS.find((p) => p.host === 'cpu_cycles');
-    assert.match(unaccountedText(t, pair), /^The cgroups exceed the host by 10 \(10% of the host's value\)\. .*context switch/);
+    assert.match(unaccountedText(t, pair, 1), /^The cgroups exceed the host by 10 \(10% of the host's value\)\. .*context switch/);
+    const cpu = CGROUP_PAIRS.find((p) => p.host === 'cpu_usage');
+    const text = unaccountedText(t, cpu, 1);
+    assert.doesNotMatch(text, /context switch/);
+    assert.match(text, /holds a series' last rate for up to one sampling interval past its last sample/);
+    assert.match(text, /slightly different instants/);
+});
+
+test('the remainder names the step it was read at, for a short and a day-long range', () => {
+    const t = contributorTable(matrix([[{}, 100e9]]), matrix([[{ name: '/a', id: '2' }, 90e9]]));
+    const pair = CGROUP_PAIRS.find((p) => p.host === 'cpu_usage');
+    const mm = matchPair('sum(irate(cpu_usage[5m]))');
+    const short = contributorQueries(mm, 0, 31, 1).step;
+    const day = contributorQueries(mm, 0, 86400, 1).step;
+    assert.match(unaccountedText(t, pair, short), /what a cgroup counted in the last 100 ms before it exited/);
+    assert.match(unaccountedText(t, pair, day), /what a cgroup counted in the last 8\.64 s before it exited/);
+    assert.match(unaccountedText(t, pair, day), /a cgroup that lived only between two steps is not counted/);
+    assert.equal(formatStep(0.001), '1 ms');
+    assert.equal(formatStep(0.5), '500 ms');
+    assert.equal(formatStep(10.001), '10 s');
+    assert.equal(formatStep(90), '1m 30s');
+    assert.equal(formatStep(120), '2m');
 });
 
 test('unnamed cgroups and cgroups sharing a name are rows of their own; ties go by name', () => {
@@ -499,5 +532,94 @@ test('the table states the end of the range in local time, the rows, the rest an
     assert.doesNotMatch(text, /Z\)/);
     assert.match(text, /"\/a"/);
     assert.match(text, /60 s/);
-    assert.match(text, /No cgroup accounts for 10 s \(10% of the host's value\)\. It can be counted in cgroups the agent had no name for yet, in cgroups with an id of 4096 or above, or lost when a removed cgroup's slot was reused\./);
+    assert.match(text, /No cgroup accounts for 10 s \(10% of the host's value\)\. It can be what a cgroup counted in the last 100 ms before it exited \(the table is read in steps of that length, and a cgroup that lived only between two steps is not counted\), counts in cgroups the agent had no name for yet, in cgroups with an id of 4096 or above, or counts lost when a removed cgroup's slot was reused\./);
+});
+
+test('an old probe failing after the range changed leaves no failure behind', async () => {
+    const { pending, query } = deferred();
+    const req = new ContributorRequests(query, () => 5);
+    req.probe(matchPair(CPU), { start: 0, end: 100, scope: null, interval: 1 });
+    await settle();
+    req.probe(matchPair(CPU), { start: 0, end: 50, scope: null, interval: 1 });
+    await settle();
+    pending[0].reject(new Error('timeout'));
+    await settle();
+    assert.equal(req.probeFailedAt, null);
+    pending[1].resolve(matrix([[{}, 1]]));
+    await settle();
+    assert.equal(req.available, true);
+});
+
+test('the probe and the table each call onDone once they answer', async () => {
+    const { query } = recorder((q) => (q.startsWith('count(') ? matrix([[{}, 1]]) : matrix([[{ name: '/a', id: '2' }, 1]])));
+    const req = new ContributorRequests(query);
+    const params = { start: 0, end: 60, scope: null, interval: 1 };
+    let probed = 0;
+    let read = 0;
+    req.probe(matchPair(CPU), params, () => { probed++; });
+    await settle();
+    assert.equal(probed, 1);
+    req.update(true, params, () => { read++; });
+    await settle();
+    assert.equal(read, 1);
+    // A catalog answer too.
+    const cat = new ContributorRequests(query, undefined,
+        async () => ({ metrics: [{ name: 'cgroup_cpu_usage', series_count: 1 }] }));
+    let done = 0;
+    cat.probe(matchPair(CPU), { ...params, catalog: true }, () => { done++; });
+    await settle();
+    await settle();
+    assert.equal(done, 1);
+    assert.equal(cat.available, true);
+});
+
+test('a scope that changes asks again, for the probe and for the table', async () => {
+    const { calls, query } = recorder((q) => (q.startsWith('count(') ? matrix([[{}, 1]]) : matrix([[{ name: '/a', id: '2' }, 1]])));
+    const req = new ContributorRequests(query);
+    const params = { start: 0, end: 60, scope: ['u1'], interval: 1 };
+    req.probe(matchPair(CPU), params);
+    await settle();
+    req.probe(matchPair(CPU), { ...params, scope: ['u2'] });
+    await settle();
+    assert.deepEqual(calls.map((c) => c.scope), [['u1'], ['u2']]);
+    req.update(true, params);
+    await settle();
+    req.update(true, { ...params, scope: ['u2'] });
+    await settle();
+    assert.deepEqual(calls.slice(2).map((c) => c.scope), [['u1'], ['u1'], ['u2'], ['u2']]);
+});
+
+test('where the catalog covers the chart\'s recording, it decides, once, whatever the range', async () => {
+    const { calls, query } = recorder(() => matrix([[{}, 1]]));
+    let asks = 0;
+    let listed = [{ name: 'cpu_usage', series_count: 4 }, { name: 'cgroup_cpu_usage', series_count: 3 }];
+    const catalog = async () => { asks++; return { source: 'rezolus', metrics: listed }; };
+    const req = new ContributorRequests(query, undefined, catalog);
+    req.probe(matchPair(CPU), { start: 0, end: 60, scope: null, interval: 1, catalog: true });
+    await settle();
+    await settle();
+    assert.equal(req.available, true);
+    req.probe(matchPair(CPU), { start: 10, end: 40, scope: null, interval: 1, catalog: true });
+    await settle();
+    assert.equal(asks, 1);
+    assert.equal(calls.length, 0, 'no probe query');
+    // Another pair reads the catalog it already has.
+    req.probe(matchPair('sum(irate(scheduler_runqueue_wait[5m]))'), { start: 0, end: 60, scope: null, interval: 1, catalog: true });
+    await settle();
+    await settle();
+    assert.equal(asks, 1);
+    assert.equal(req.available, false, 'not in the catalog');
+    // A metric listed with no series is not there.
+    listed = [{ name: 'cgroup_cpu_usage', series_count: 0 }];
+    const empty = new ContributorRequests(query, undefined, catalog);
+    empty.probe(matchPair(CPU), { start: 0, end: 60, scope: null, interval: 1, catalog: true });
+    await settle();
+    await settle();
+    assert.equal(empty.available, false);
+    // Without `catalog`, the probe query.
+    const scoped = new ContributorRequests(query, undefined, catalog);
+    scoped.probe(matchPair(CPU), { start: 0, end: 60, scope: ['u'], interval: 1, catalog: false });
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].q, /^count\(/);
 });

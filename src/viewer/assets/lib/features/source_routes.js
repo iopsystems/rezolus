@@ -125,9 +125,10 @@ export function createSourceRoutes(deps) {
 
         '/source/:sourceName': {
             onmatch(params, requestedPath) {
-                // `time=raw` and `fidelity=1` are a single chart's; a section
-                // is on the grid and has no Fidelity panel.
-                writeViewState({ time: null, fidelity: null });
+                // `time=raw`, `fidelity=1` and `contributors=1` are a single
+                // chart's; a section is on the grid and has no Fidelity or Top
+                // cgroups panel.
+                writeViewState({ time: null, fidelity: null, contributors: null });
                 if (m.route.get() === requestedPath) {
                     return new Promise(function () {});
                 }

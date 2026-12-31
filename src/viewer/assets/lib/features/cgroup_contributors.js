@@ -5,17 +5,23 @@
 //
 // Offered only when the chart's query is a plain sum of one host counter in
 // CGROUP_PAIRS (`matchPair`) and the recording has that pair's per-cgroup
-// series over the chart's drawn range: one probe, an instant query that
-// counts them (`probeQuery`), sent when the view opens with the panel open
-// or closed. Open, the panel sends two instant queries at the end of the
-// range in view (`contributorQueries`): what the host counted over the
-// range, and what each cgroup did. Each is a subquery that sums the
-// increase over every step of the range (`subqueryStep`), so a cgroup that
-// exited, or whose slot was given to another cgroup, inside the range keeps
-// what it counted, and a range reaching past the end of the data reads the
-// part the data cover. All three go through the range query API, which the
-// server and the WASM viewer both answer, so no backend has its own code for
-// this panel.
+// series. Where the page's metric catalog covers just the chart's recording
+// (a single recording, or the baseline of a comparison, which the expanded
+// chart draws), the catalog decides, and no query is sent until the panel
+// opens. In a combined view of several recordings the catalog covers them
+// all, so one probe, an instant query that counts the chart's recording's
+// per-cgroup series over its drawn range (`probeQuery`), decides. Open, the
+// panel sends two instant queries at the end of the range in view
+// (`contributorQueries`): what the host counted over the range, and what
+// each cgroup did. Each is a subquery that sums the increase over every step
+// of the range (`subqueryStep`). A cgroup that exits inside the range, or
+// whose slot is given to another cgroup, loses what it counted after the
+// last step at or before its last sample, which is less than one step; a
+// cgroup whose samples all fall between two steps is not counted. The panel
+// names the step. A range reaching past the end of the data reads the part
+// the data cover, to within one sampling interval. Everything goes through
+// the range query and metric catalog APIs, which the server and the WASM
+// viewer both answer, so no backend has its own code for this panel.
 
 import { formatInstant } from './fidelity_panel.js';
 
@@ -26,8 +32,9 @@ import { formatInstant } from './fidelity_panel.js';
 // twice; the root cgroup is recorded as `/`. What no cgroup accounts for can
 // be counts in a cgroup the agent had no name for yet (a slot with counts
 // but no name is not published), in cgroups whose id is past the sampler's
-// MAX_CGROUPS (4096), or counts lost when a removed cgroup's slot was
-// reused.
+// MAX_CGROUPS (4096), counts lost when a removed cgroup's slot was reused,
+// or what a cgroup counted after the last subquery step before it exited
+// (`subqueryStep`).
 //
 // `carry`: labels a host matcher may name; the matcher is sent to both
 // sides. `hostOnly`: a label the host must be filtered on (to one of the
@@ -155,7 +162,16 @@ const parseMatchers = (braces) => {
     return matchers;
 };
 
-const unquote = (s) => JSON.parse(s);
+// A matcher's quoted value, or null when it is not a JSON string (PromQL
+// accepts escapes such as `\x74` that JSON does not): a value this cannot
+// read is not one of a pair's allowed values.
+const unquote = (s) => {
+    try {
+        return JSON.parse(s);
+    } catch {
+        return null;
+    }
+};
 
 // The pair a chart's query reads, and the matchers each side is sent with:
 // `{ pair, hostMatchers, cgroupMatchers }`, or null when the query is not a
@@ -206,37 +222,48 @@ const selector = (metric, matchers) => (matchers.length === 0
 // A range in seconds as a PromQL duration, in whole milliseconds.
 export const promDuration = (seconds) => `${Math.max(1, Math.round(seconds * 1000))}ms`;
 
-// How many subquery steps a range is cut into at most, and the fraction of
-// the sampling interval a step need not be finer than.
+// How many subquery steps a range is cut into at most, the fraction of the
+// sampling interval a step need not be finer than, and how many steps a
+// range is cut into at least.
 export const SUBQUERY_POINTS = 10000;
 export const INTERVAL_FRACTION = 10;
+export const MIN_SUBQUERY_POINTS = 10;
 
 // The subquery step, in whole milliseconds, for a range of `seconds` over a
 // recording sampled every `interval` seconds: the range over
-// SUBQUERY_POINTS, but no finer than a tenth of the interval.
+// SUBQUERY_POINTS, but no finer than a tenth of the interval, and no longer
+// than the range over MIN_SUBQUERY_POINTS (a step longer than the range
+// would read nothing: a 5 s zoom of rows 60 s apart).
 //
 // The subquery's steps fall on multiples of the step, not on the range's
-// ends, so each end of the range is read up to one step off, and a series
-// that ends inside the range can lose up to one step at its end: short
-// steps keep that small (a 31 s zoom of a 1 s recording read 1.4% low at a
-// 1 s step and 0.1% at 100 ms). Within a series' rows the engine
-// interpolates, so the step need not be a multiple of the sampling interval,
-// nor as long: a step of 1 s over rows 10 s apart reads them exactly. Across
-// a stretch with no rows (more than about two intervals) the engine has no
-// value at the steps inside it on either side, as the chart draws no line
-// there. The metric engine refuses a subquery of more than 100,000 steps per
-// series; SUBQUERY_POINTS keeps ten times below that and the cost of the
-// longest range bounded (200 cgroups over 2 h at 10,000 steps: 50 ms in a
-// release build).
+// ends, so each end of the range is read up to one step off. A series that
+// ends inside the range loses what it counted after the last step at or
+// before its last sample, which is less than one step, and a series whose
+// samples all fall between two steps is not counted. A short range has a
+// short step and loses little (a 31 s zoom of a 1 s recording read 1.4% low
+// at a 1 s step and 0.1% at 100 ms); over a long range the step is long (8.64
+// s over a day), and many short-lived cgroups each lose up to that much
+// (with one 6 s job a minute, each in its own cgroup, about two thirds of the
+// host's value over a day). Within a series' rows the engine interpolates,
+// so the step need not be a multiple of the sampling interval, nor as long:
+// a step of 1 s over rows 10 s apart reads them exactly. Across a stretch
+// with no rows (more than about two intervals) the engine has no value at
+// the steps inside it on either side, as the chart draws no line there. The
+// metric engine refuses a subquery of more than 100,000 steps per series;
+// SUBQUERY_POINTS keeps ten times below that and the cost of the longest
+// range bounded (200 cgroups over 2 h at 10,000 steps: 50 ms in a release
+// build). The exact count of a series that ends inside a step needs the
+// engine's `increase` to count up to the last sample inside its window.
 export const subqueryStep = (seconds, interval) => {
     const iv = Number.isFinite(interval) && interval > 0 ? interval : 1;
     const step = Math.max(seconds / SUBQUERY_POINTS, iv / INTERVAL_FRACTION);
-    return Math.max(1, Math.ceil(step * 1000)) / 1000;
+    const capMs = Math.max(1, Math.floor((seconds * 1000) / MIN_SUBQUERY_POINTS));
+    return Math.min(capMs, Math.max(1, Math.ceil(step * 1000))) / 1000;
 };
 
 // The sum, over every step of the subquery's range, of each series' increase
-// across that step: what it counted over the range, including a series that
-// ended inside it.
+// across that step: what it counted over the range, less what a series
+// that ended inside it counted after the last step before its end.
 const countedOver = (sel, range, step) => {
     const s = promDuration(step);
     return `sum_over_time(increase(${sel}[${s}])[${promDuration(range)}:${s}])`;
@@ -356,47 +383,63 @@ export const formatShare = (s) => {
     return `${Number(pct.toFixed(1))}%`;
 };
 
-// What the panel says under its table about the part no cgroup accounts for.
-export const unaccountedText = (table, pair) => {
+// A subquery step for a reader: `500 ms`, `8.64 s`, `1m 30s`.
+export const formatStep = (seconds) => {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '–';
+    if (seconds < 1) return `${Number((seconds * 1000).toPrecision(3))} ms`;
+    if (seconds < 60) return `${Number(seconds.toPrecision(3))} s`;
+    const total = Math.round(seconds);
+    const mnt = Math.floor(total / 60);
+    const sec = total % 60;
+    return sec ? `${mnt}m ${sec}s` : `${mnt}m`;
+};
+
+// What the panel says under its table about the part no cgroup accounts
+// for; `step` is the subquery step the table was read at, in seconds.
+export const unaccountedText = (table, pair, step) => {
     if (!table.unaccounted) return 'The host has no value over this range.';
     const { value, share } = table.unaccounted;
     const amount = formatAmount(Math.abs(value), pair.unit);
     const pct = share == null ? '' : ` (${formatShare(Math.abs(share))} of the host's value)`;
     if (value > 0) {
-        return `No cgroup accounts for ${amount}${pct}. It can be counted in cgroups the agent had `
-            + 'no name for yet, in cgroups with an id of 4096 or above, or lost when a removed '
-            + 'cgroup\'s slot was reused.';
+        return `No cgroup accounts for ${amount}${pct}. It can be what a cgroup counted in the last `
+            + `${formatStep(step)} before it exited (the table is read in steps of that length, and a `
+            + 'cgroup that lived only between two steps is not counted), counts in cgroups the agent '
+            + 'had no name for yet, in cgroups with an id of 4096 or above, or counts lost when a '
+            + 'removed cgroup\'s slot was reused.';
     }
     if (value < 0) {
-        const why = pair.lags
-            ? 'The cgroups are charged at each context switch, after the host\'s counter has counted, '
-                + 'so over a short range they can exceed it.'
-            : 'The two sides can be read at slightly different instants.';
-        return `The cgroups exceed the host by ${amount}${pct}. ${why}`;
+        const why = [];
+        if (pair.lags) {
+            why.push('The cgroups are charged at each context switch, after the host\'s counter has '
+                + 'counted, so over a short range they can exceed it.');
+        }
+        why.push('The metric engine holds a series\' last rate for up to one sampling interval past its '
+            + 'last sample, so a cgroup that exited shortly before the end of the range can be counted '
+            + 'for a little longer than it ran, and the two sides can be read at slightly different '
+            + 'instants.');
+        return `The cgroups exceed the host by ${amount}${pct}. ${why.join(' ')}`;
     }
     return 'The cgroups account for all of the host\'s value.';
 };
 
-// The request state of one panel: `probe(params)` once for whether the
-// recording has per-cgroup data over the chart's range; `update(open,
-// params)` on each redraw, fetching the two queries while open whenever the
-// range changes. `query(q, start, end, step, signal, scope, rateMode)`
-// resolves to the PromQL result of a range query (start = end: one
-// instant; rateMode 'grid' unless 'raw' is given).
 // How long after a failed probe the same probe may be sent again.
 export const PROBE_RETRY_MS = 10000;
 
 // The request state of one panel: `probe(match, params)` on each redraw,
-// for whether the recording has per-cgroup data over the chart's drawn
-// range (sent again only when the match or range changes, or a failed probe
-// is PROBE_RETRY_MS old); `update(open, params)` on each redraw, fetching
-// the two queries while open whenever the range changes. `query(q, start,
-// end, step, signal, scope)` resolves to the PromQL result of a range query
-// (start = end: one instant). `now()` is the clock, in milliseconds.
+// for whether the recording has the pair's per-cgroup data, and
+// `update(open, params)` on each redraw, fetching the two queries while
+// open whenever the range changes. `query(q, start, end, step, signal,
+// scope)` resolves to the PromQL result of a range query (start = end: one
+// instant); `catalog()` to the baseline's metric catalog (`/api/v1/metrics`:
+// `{ metrics: [{ name, series_count }] }`), fetched once; `now()` is the
+// clock, in milliseconds.
 export class ContributorRequests {
-    constructor(query, now = () => Date.now()) {
+    constructor(query, now = () => Date.now(), catalog = null) {
         this.query = query;
         this.now = now;
+        this.catalog = catalog;
+        this.catalogNames = null;
         this.match = null;
         this.probeKey = null;
         this.probeFailedAt = null;
@@ -410,10 +453,29 @@ export class ContributorRequests {
         this.controller = null;
     }
 
-    // `match` from matchPair; `params` `{ start, end, scope, interval }`,
-    // the drawn range. Sets `available` once the probe answers: true when
-    // it found per-cgroup series, false when it found none; it stays
-    // undefined while the probe runs and after it failed.
+    // The names of the catalog's metrics that have series, fetched on first
+    // use and kept; forgotten when the fetch fails, so it is asked again.
+    catalogHas(name) {
+        if (!this.catalogNames) {
+            this.catalogNames = Promise.resolve().then(() => this.catalog()).then((res) => {
+                const metrics = res?.metrics;
+                if (!Array.isArray(metrics)) throw new Error(res?.error || 'no catalog');
+                return new Set(metrics.filter((x) => x.series_count > 0).map((x) => x.name));
+            });
+            this.catalogNames.catch(() => { this.catalogNames = null; });
+        }
+        return this.catalogNames.then((names) => names.has(name));
+    }
+
+    // `match` from matchPair; `params` `{ start, end, scope, interval,
+    // catalog }`, the drawn range. With `catalog` true (the baseline's
+    // catalog covers just the chart's recording) and a catalog to ask, the
+    // catalog decides whether the per-cgroup metric has series, whatever
+    // the range; otherwise a probe counts the per-cgroup series over the
+    // drawn range, sent again only when the match or range changes. Either
+    // is asked again once a failure is PROBE_RETRY_MS old. Sets `available`
+    // once it answers: true when it found per-cgroup series, false when it
+    // found none; it stays undefined while it runs and after it failed.
     probe(match, params, onDone = () => {}) {
         if (!match || !params) {
             // Nothing to offer: forget the last probe and table, so that
@@ -428,8 +490,11 @@ export class ContributorRequests {
             this.data = null;
             return;
         }
-        const key = JSON.stringify([match.pair.host, match.hostMatchers, params.start, params.end,
-            params.scope, params.interval]);
+        const fromCatalog = !!params.catalog && typeof this.catalog === 'function';
+        const key = fromCatalog
+            ? JSON.stringify(['catalog', match.pair.host, match.hostMatchers])
+            : JSON.stringify([match.pair.host, match.hostMatchers, params.start, params.end,
+                params.scope, params.interval]);
         if (key === this.probeKey) {
             const failed = this.probeFailedAt;
             if (failed == null || this.now() - failed < PROBE_RETRY_MS) return;
@@ -438,13 +503,19 @@ export class ContributorRequests {
         this.probeFailedAt = null;
         this.match = match;
         this.available = undefined;
-        const q = probeQuery(match, params.start, params.end, params.interval);
+        const answer = fromCatalog
+            ? () => this.catalogHas(match.pair.cgroup)
+            : () => this.query(probeQuery(match, params.start, params.end, params.interval),
+                params.end, params.end, 1, undefined, params.scope)
+                .then((res) => {
+                    if (res?.status !== 'success') throw new Error(res?.error || 'no answer');
+                    return probeFound(res);
+                });
         Promise.resolve()
-            .then(() => this.query(q, params.end, params.end, 1, undefined, params.scope))
-            .then((res) => {
+            .then(answer)
+            .then((found) => {
                 if (this.probeKey !== key) return;
-                if (res?.status !== 'success') throw new Error(res?.error || 'no answer');
-                this.available = probeFound(res);
+                this.available = found;
             })
             .catch(() => {
                 if (this.probeKey === key) this.probeFailedAt = this.now();
@@ -557,7 +628,7 @@ export const ContributorPanel = {
                         t.host != null && row('.host', `Host (${pair.host})`, null, t.host, t.host > 0 ? 1 : null),
                     ]),
                 ]),
-                m('p.contributors-unaccounted', unaccountedText(t, pair)),
+                m('p.contributors-unaccounted', unaccountedText(t, pair, requests.queries?.step)),
             ];
         }
         return m('section.contributors-panel.open', [

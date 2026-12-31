@@ -207,6 +207,10 @@ export const defaultRangeFor = (meta) => {
 // step. Histograms still take a stride parameter (see
 // buildHistogramQuery / histogram_heatmap); gauges are sampled at step points.
 
+// The baseline's metric catalog (`/api/v1/metrics`): every metric it has, with
+// its series count. Both backends answer it from metadata, without a query.
+export const baselineCatalog = () => ViewerApi.getMetrics(null, 'baseline');
+
 const defaultGetMetadata = () => ViewerApi.getMetadata();
 const defaultQueryRange = (query, start, end, step, captureId = 'baseline', signal = undefined, rateMode = 'grid', scope = null) =>
     ViewerApi.queryRange(query, start, end, step, captureId, signal, rateMode, scope);
