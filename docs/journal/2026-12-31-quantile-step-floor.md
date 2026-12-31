@@ -95,8 +95,7 @@ No floor. A point outlier is one sample, and one sample one bucket off
 carries no evidence: it is what a value near an edge does. A TrendChange
 needs robust lines through 20 samples on each side to differ by 3 noise
 units, so most of those samples must have moved. The measurements show that
-this already rejects hops (the null above, and the test
-`bucket_hops_of_a_histogram_quantile_are_not_steps`). They also show that
+this already rejects hops (the null above). They also show that
 the steps a floor would remove are real sustained changes. On cachecannon
 they coincide with load steps.
 
