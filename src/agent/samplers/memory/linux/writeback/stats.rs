@@ -15,10 +15,10 @@ static LATENCY_HISTOGRAM_MAX: u8 = 64;
 // identity stable across platforms, while `mod.rs`'s BPF sampler code is
 // Linux-only.
 //
-// Three groups (principle 18): every machine-wide counter lives in one `counters` map read
-// in one sweep, as `blockio` reads ops and bytes from one map; the
-// throttle histogram is its own family, and the per-cgroup counters are a
-// slotted group of their own.
+// Three groups (principle 18): every machine-wide counter lives in one
+// `counters` map read in one sweep, as `blockio` reads ops and bytes from one
+// map; the throttle histogram is its own family, and the per-cgroup counters
+// are a slotted group of their own.
 pub static COUNTERS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
     crate::agent::samplers::bpf_sampler_name("memory_writeback"),
     "memory_writeback_counters",

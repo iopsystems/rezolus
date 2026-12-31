@@ -2013,7 +2013,13 @@ over the free-run ceiling, midway between the background and hard limits, so
 the limit and rises only when the throttle is being considered;
 `writeback_throttle_events` counts the evaluations that made the writer sleep.
 The sleep is a raw argument in jiffies, converted with the measured tick, so
-the histogram has one-jiffy resolution. That tracepoint has had
+the histogram has one-jiffy resolution. It is the sleep the kernel decided on,
+traced before the writer sleeps: from Linux 6.0, a caller that passes
+`BDP_ASYNC` (a non-blocking buffered write) gets `-EAGAIN` after the
+tracepoint instead of sleeping, so it is counted in
+`writeback_throttle_events`, `writeback_throttled_time` and the histogram
+(and in the per-cgroup series below) without having slept, and a fatal signal
+can end a sleep early. That tracepoint has had
 two argument lists across kernel versions, and the sampler picks the program
 written for the one BTF reports; a kernel with neither, or without BTF, runs
 without the throttle metrics and reports the sampler unsupported, naming
@@ -2026,7 +2032,11 @@ cgroup's mean sleep, and the series join `cgroup_scheduler_offcpu` on `name`.
 The per-cgroup path runs once per sleep, not once per evaluation, so there is
 no per-cgroup `writeback_throttle_checks` and no per-cgroup sleep histogram.
 The cgroup is the writer's CPU-controller cgroup, as in the other `cgroup_*`
-series, not the memory cgroup whose dirty limits made it sleep.
+series, not the memory cgroup, if any, whose dirty limits made it sleep: the
+limit that throttled it is often the host's. A cgroup's slot gets its `name`
+at its first throttle sleep, so a cgroup that was never throttled has no
+series rather than a zero one, and with the option on and no writer
+throttled a recording looks as it does with the option off.
 
 | Metric | Description | Metadata |
 |--------|-------------|----------|

@@ -346,10 +346,9 @@ impl Config {
     /// off). The request-path samplers (`ext4_ops`, `xfs_log`,
     /// `memory_pagecache`) and `memory_writeback` read it this way: with it
     /// off, the `cgroup_*` series are absent and the path is not in the
-    /// loaded program. The samplers whose
-    /// per-cgroup series predate the option (`cpu_usage`, `cpu_perf`,
-    /// `cpu_tlb_flush`, `scheduler`, `syscall`)
-    /// default it on; see `cgroup_attribution_or`.
+    /// loaded program. The samplers whose per-cgroup series predate the
+    /// option (`cpu_usage`, `cpu_perf`, `cpu_tlb_flush`, `scheduler`,
+    /// `syscall`) default it on; see `cgroup_attribution_or`.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn cgroup_attribution(&self, name: &str) -> bool {
         self.cgroup_attribution_or(name, false)

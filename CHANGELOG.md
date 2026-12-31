@@ -41,7 +41,10 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   on `name`. Divide the time by the events for a cgroup's mean sleep. The
   Memory section's Writeback Throttle group plots both when a recording has
   them. There is no per-cgroup count of throttle evaluations and no
-  per-cgroup sleep histogram. (#1532)
+  per-cgroup sleep histogram, and a cgroup that was never throttled has no
+  series rather than a zero one. `[defaults] cgroup_attribution = true` also
+  turns this on, so a configuration that sets it gains these series on
+  upgrade. (#1532)
 - `mcp describe-recording` and the MCP `describe_recording` tool print a Clock
   section when a recording's row timestamps and its host's wall clock disagree
   by 100 ms or more, for example because the clock was stepped after the agent
