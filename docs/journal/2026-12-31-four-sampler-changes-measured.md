@@ -46,7 +46,8 @@ on Linux 6.12, and what does it add to the agent's cost per refresh?
   the calling cgroup. 300000 `newfstatat` calls added 300009 to `filesystem`,
   of which 9 are the loop's own start-up calls.
   Machine-wide, the residual was at most 0.12% of N. The latency histograms'
-  counts moved by the same amounts as the machine-wide counters. Base counts `unlink` under `filesystem` and
+  counts for `metadata` and `filesystem` moved by the same amounts as the
+  machine-wide counters. Base counts `unlink` under `filesystem` and
   `newfstatat` under `other`.
   - Refresh p50: +6 µs (+2%), floor 161 µs.
   - Peak RSS: +558 kB, floor 492 kB. That is about the size of the new
@@ -74,9 +75,9 @@ on Linux 6.12, and what does it add to the agent's cost per refresh?
   - Refresh p50: +12 µs (+3%), floor 60 µs.
 - **#1844.** One series for each of the agent's 92 loaded programs, all 0
   before and after load (11 of them, `network_interfaces` hooks for other
-  drivers, are not attached on this host). bpftool showed no `recursion_misses` for those
-  programs, so only zeros were compared; another agent's program on the host
-  showed 38.
+  drivers, are not attached on this host). bpftool showed no
+  `recursion_misses` for those programs, so only zeros were compared; another
+  agent's program on the host showed 38.
   - Snapshot pass p50: +8% idle (floor 18%) and +4% under load (floor 7%).
     Agent CPU: +3% and +7%. Each is within its floor, but all four, and the
     single 300 s pair (+6% and +6%), point the same way, so a cost of about 5%
@@ -97,8 +98,9 @@ on Linux 6.12, and what does it add to the agent's cost per refresh?
   - memory_writeback: about 80 µs or about 320 µs per run.
   - syscall: about 200 µs or about 340 µs per pass.
 
-  The load, host CPU use and migration rate were the same in every run. The
-  cause is open. Pinning the agent is the next thing to try. Until then, a
+  The load was the same in every run, and host CPU use and the migration rate
+  were similar (51 to 63 migrations/s in the syscall runs, 61 to 66 in the
+  writeback runs) and did not follow the level. The cause is open. Pinning the agent is the next thing to try. Until then, a
   cost comparison on this class cannot resolve a few percent.
 - **Agent CPU resolution.** Agent CPU in 10 ms ticks is 7–11 ticks per 60 s
   for one sampler. 5% of that is under one tick, so a single-sampler CPU
