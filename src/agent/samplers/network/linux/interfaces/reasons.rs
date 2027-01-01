@@ -774,6 +774,7 @@ mod tests {
             ("CONGESTED", class::CONGESTED as usize - 1),
             ("FLOOD", class::FLOOD as usize - 1),
             ("STEP", class::STEP as usize - 1),
+            ("LAST_QDISC_SKB", 7),
         ] {
             assert!(
                 bpf.contains(&format!("#define {define} {value}\n")),

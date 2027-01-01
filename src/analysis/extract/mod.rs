@@ -710,6 +710,11 @@ mod tests {
             subsystem_of("cgroup_writeback_throttled_time", &[], true),
             "memory_writeback"
         );
+        // Linux-only too: the macOS agent does not register it.
+        assert_eq!(
+            subsystem_of("network_qdisc_congestion_drop", &[], true),
+            "network_interfaces"
+        );
     }
 
     #[test]

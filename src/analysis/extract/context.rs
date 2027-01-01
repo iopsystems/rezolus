@@ -377,6 +377,7 @@ pub(crate) const METRIC_SAMPLERS: &[(&str, &str)] = &[
     ("network_interface_drops", "network_traffic"),
     ("network_interface_errors", "network_traffic"),
     ("network_packets", "network_traffic"),
+    ("network_qdisc_congestion_drop", "network_interfaces"),
     ("network_transmit_busy", "network_interfaces"),
     ("network_transmit_complete", "network_interfaces"),
     ("network_transmit_timeout", "network_interfaces"),

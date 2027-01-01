@@ -90,6 +90,9 @@ static __always_inline u32 qdisc_class(u32 reason) {
 // a packet qdisc_drop saw is the last one it recorded on this CPU, and it
 // was counted there by its qdisc reason. One it did not see (not attached,
 // or skipped as a recursion miss) is counted here as a drop, as before 7.1.
+// On a PREEMPT_RT kernel a task can be preempted between the two events; if
+// another task drops a packet on that CPU meanwhile, the first packet is also
+// counted in network_drop.
 static __always_inline int qdisc_drop_freed(struct trace_event_raw_kfree_skb* ctx) {
     u32 offset = COUNTER_GROUP_WIDTH * bpf_get_smp_processor_id();
     u32 idx = offset + LAST_QDISC_SKB;

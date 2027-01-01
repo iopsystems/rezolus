@@ -2444,13 +2444,13 @@ How each kernel reports a qdisc drop, from the kernel source:
   (`qdisc_dequeue_drop`), which is freed only when that qdisc is the root of
   a device queue (`qdisc_run_end`); under a parent such as `tbf` or `htb`
   their dequeue drops are never freed (a memory leak) and do not reach
-  `kfree_skb`, so they are counted nowhere. 7.1 frees them through the root
-  (mainline commit a6bd339dbb35, "net_sched: fix skb memory leak in deferred
-  qdisc drops"); a stable or distribution kernel that carries that fix
-  behaves as 7.1 here.
+  `kfree_skb`, so they are counted nowhere. 7.1 frees such a drop at once
+  with its reason (mainline commit a6bd339dbb35, "net_sched: fix skb memory
+  leak in deferred qdisc drops"); on a 6.19 or 7.0 kernel that carries that
+  fix, these drops reach `kfree_skb` with their core reason and are counted.
 - **7.1 and later.** Qdiscs give a reason from `enum qdisc_drop_reason`
   (`include/net/dropreason-qdisc.h`), whose values carry the qdisc subsystem
-  in their upper 16 bits. Every packet that reaches the free list passes
+  in their upper 16 bits. Every packet on the free list with a qdisc reason passes
   `__tcf_kfree_skb_list` (`net/sched/sch_generic.c` line 40), which fires
   `qdisc:qdisc_drop` with the qdisc's reason (line 54) and then frees the
   packet as `QDISC_DROP` (lines 55 and 59); that is the only place in the
@@ -2463,15 +2463,21 @@ How each kernel reports a qdisc drop, from the kernel source:
   qdisc reasons that bypass it and any `QDISC_DROP` packet it did not see:
   `qdisc:qdisc_drop` records the last packet it saw on each CPU, and the
   two events for one packet follow each other on one CPU with bottom halves
-  disabled. A packet is therefore counted once, and `network_drop` keeps
+  disabled. A packet is therefore counted once. On a PREEMPT_RT kernel a
+  task can be preempted between the two events; if another task drops a
+  packet on that CPU meanwhile, the first packet is also counted in
+  `network_drop`. `network_drop` keeps
   every full-queue drop it counted on 6.14 to 7.0 even if `qdisc:qdisc_drop`
   fails to attach.
 
 `qdisc:qdisc_drop` is attached only when the kernel's BTF describes it with
 five arguments (`include/trace/events/qdisc.h` line 88); otherwise, on 7.1 and
 later, `QDISC_DROP` is counted in `network_drop` as on earlier kernels, and
-`network_qdisc_congestion_drop` is not published. It runs once per packet a
-qdisc drops onto its free list, never per packet sent.
+`network_qdisc_congestion_drop` is not published. If the tracepoint is in BTF
+but the program fails to attach, `rezolus status` reports it, `network_drop`
+includes the congestion drops, and `network_qdisc_congestion_drop` counts only
+the dequeue drops under a software parent. It runs once per packet a qdisc
+drops onto its free list, never per packet sent.
 
 `network_qdisc_congestion_drop` cannot see:
 
