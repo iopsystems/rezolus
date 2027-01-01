@@ -523,7 +523,8 @@ enabled = false
 # read as this section, with a warning.
 [samplers.syscall]
 # counts = false               # drop the syscall counts (and their per-cgroup series)
-# latency = false              # drop the latency histograms and the sys_exit program
+# latency = false              # drop the latency histograms (and the sys_exit program, unless errors is on)
+# errors = true                # count failed syscalls by op and error class (off by default; adds work to every syscall exit)
 # cgroup_attribution = false   # drop the per-cgroup series and their per-event cost
 
 # BPF sampler that probes TCP connect (active open) to measure the time to the

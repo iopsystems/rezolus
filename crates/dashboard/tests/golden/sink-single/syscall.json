@@ -74,6 +74,49 @@
           ]
         },
         {
+          "name": "Errors",
+          "description": "Failed syscalls (a return value from -4095 to -1), recorded with errors = true in [samplers.syscall]. would_block is expected on non-blocking IO; interrupted counts calls that returned EINTR or that the kernel restarts. connection includes futex waits that timed out (op lock).",
+          "plots": [
+            {
+              "data": [],
+              "opts": {
+                "title": "By Class",
+                "id": "syscall-errors-by-class",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (error) (irate(syscall_errors[5m]))",
+              "width": "full"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "By Op",
+                "id": "syscall-errors-by-op",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "description": "Every class but would_block."
+              },
+              "promql_query": "sum by (op) (irate(syscall_errors{error!=\"would_block\"}[5m]))",
+              "width": "full"
+            }
+          ]
+        },
+        {
           "name": "Read",
           "plots": [
             {

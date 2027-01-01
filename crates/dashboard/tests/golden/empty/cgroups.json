@@ -697,6 +697,23 @@
                 }
               },
               "promql_query": "sum(irate(cgroup_syscall{op=\"other\",name!~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Errors",
+                "id": "aggregate-syscall-errors",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum(irate(cgroup_syscall_errors{name!~\"__SELECTED_CGROUPS__\"}[5m]))"
             }
           ]
         }
@@ -2036,6 +2053,24 @@
                 "style": "multi"
               },
               "promql_query": "sum by (name) (irate(cgroup_syscall{op=\"other\",name=~\"__SELECTED_CGROUPS__\"}[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
+                "title": "Syscall Errors",
+                "id": "individual-syscall-errors",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                },
+                "style": "multi"
+              },
+              "promql_query": "sum by (name) (irate(cgroup_syscall_errors{name=~\"__SELECTED_CGROUPS__\"}[5m]))"
             }
           ]
         }

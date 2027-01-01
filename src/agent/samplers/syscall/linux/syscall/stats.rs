@@ -580,6 +580,319 @@ pub static SYSCALL_METADATA_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
 
 /*
+ * errors (the part `errors`, off by default)
+ */
+
+/// Brackets the `syscall_errors` map's refresh: one bank per CPU of the
+/// failed-call counters, `op` by error class, summed over the CPUs
+/// (`Counters`). The host-wide series are not per CPU: 147 of them per CPU
+/// would be most of a recording, and a failure's CPU says little.
+pub static ERRORS_ACQ: AcquisitionGroup = AcquisitionGroup::new(
+    crate::agent::samplers::bpf_sampler_name("syscall"),
+    "syscall_errors_counters",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static ERRORS_ACQ_REG: &'static AcquisitionGroup = &ERRORS_ACQ;
+
+/// The per-cgroup failed-call counters, one `CgroupCounters` map per error
+/// class, read in one sweep as `CGROUP_COUNTERS_ACQ` is.
+pub static CGROUP_ERRORS_ACQ: AcquisitionGroup = AcquisitionGroup::new_slotted(
+    crate::agent::samplers::bpf_sampler_name("syscall"),
+    "syscall_errors_cgroup",
+);
+
+#[distributed_slice(crate::agent::samplers::ACQUISITION_GROUPS)]
+static CGROUP_ERRORS_ACQ_REG: &'static AcquisitionGroup = &CGROUP_ERRORS_ACQ;
+
+/// The number of error classes (`SYSCALL_ERROR_CLASSES` in errors.h).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const ERROR_CLASS_COUNT: usize = 7;
+
+/// The `error` label values, in the order of the class numbers
+/// `syscall_error_class()` returns (errors.h). The tests check the header and
+/// the counters below against this order.
+#[cfg(test)]
+pub const ERROR_CLASSES: [&str; ERROR_CLASS_COUNT] = [
+    "other",
+    "would_block",
+    "interrupted",
+    "resource",
+    "permission",
+    "not_found",
+    "connection",
+];
+
+// One `syscall_errors` counter per op and error class, and `ERRORS`, the
+// counters in the map's order: an op's seven classes, op by op. Each row is
+// an op and its counters in `ERROR_CLASSES` order.
+macro_rules! syscall_errors {
+    ($($op:literal => [
+        $other:ident,
+        $would_block:ident,
+        $interrupted:ident,
+        $resource:ident,
+        $permission:ident,
+        $not_found:ident,
+        $connection:ident $(,)?
+    ]),+ $(,)?) => {
+        /// The `syscall_errors` counters in the order of a bank of the BPF
+        /// `syscall_errors` map: counter `op * ERROR_CLASS_COUNT + class`.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        pub static ERRORS: [&LazyCounter; OP_CLASSES * ERROR_CLASS_COUNT] = [
+            $(&$other, &$would_block, &$interrupted, &$resource, &$permission, &$not_found,
+              &$connection),+
+        ];
+        $(
+            syscall_errors!(@one $other, $op, "other");
+            syscall_errors!(@one $would_block, $op, "would_block");
+            syscall_errors!(@one $interrupted, $op, "interrupted");
+            syscall_errors!(@one $resource, $op, "resource");
+            syscall_errors!(@one $permission, $op, "permission");
+            syscall_errors!(@one $not_found, $op, "not_found");
+            syscall_errors!(@one $connection, $op, "connection");
+        )+
+    };
+    (@one $metric:ident, $op:literal, $error:literal) => {
+        #[metric(
+            name = "syscall_errors",
+            description = "The number of failed syscalls (a return value from -4095 to -1), by error class",
+            metadata = { unit = "syscalls", op = $op, error = $error, acq_group = "syscall_errors_counters" }
+        )]
+        pub static $metric: LazyCounter = LazyCounter::new(Counter::default);
+    };
+}
+
+syscall_errors! {
+    "other" => [SYSCALL_ERRORS_OTHER_OTHER, SYSCALL_ERRORS_OTHER_WOULD_BLOCK, SYSCALL_ERRORS_OTHER_INTERRUPTED, SYSCALL_ERRORS_OTHER_RESOURCE, SYSCALL_ERRORS_OTHER_PERMISSION, SYSCALL_ERRORS_OTHER_NOT_FOUND, SYSCALL_ERRORS_OTHER_CONNECTION],
+    "read" => [SYSCALL_ERRORS_READ_OTHER, SYSCALL_ERRORS_READ_WOULD_BLOCK, SYSCALL_ERRORS_READ_INTERRUPTED, SYSCALL_ERRORS_READ_RESOURCE, SYSCALL_ERRORS_READ_PERMISSION, SYSCALL_ERRORS_READ_NOT_FOUND, SYSCALL_ERRORS_READ_CONNECTION],
+    "write" => [SYSCALL_ERRORS_WRITE_OTHER, SYSCALL_ERRORS_WRITE_WOULD_BLOCK, SYSCALL_ERRORS_WRITE_INTERRUPTED, SYSCALL_ERRORS_WRITE_RESOURCE, SYSCALL_ERRORS_WRITE_PERMISSION, SYSCALL_ERRORS_WRITE_NOT_FOUND, SYSCALL_ERRORS_WRITE_CONNECTION],
+    "poll" => [SYSCALL_ERRORS_POLL_OTHER, SYSCALL_ERRORS_POLL_WOULD_BLOCK, SYSCALL_ERRORS_POLL_INTERRUPTED, SYSCALL_ERRORS_POLL_RESOURCE, SYSCALL_ERRORS_POLL_PERMISSION, SYSCALL_ERRORS_POLL_NOT_FOUND, SYSCALL_ERRORS_POLL_CONNECTION],
+    "lock" => [SYSCALL_ERRORS_LOCK_OTHER, SYSCALL_ERRORS_LOCK_WOULD_BLOCK, SYSCALL_ERRORS_LOCK_INTERRUPTED, SYSCALL_ERRORS_LOCK_RESOURCE, SYSCALL_ERRORS_LOCK_PERMISSION, SYSCALL_ERRORS_LOCK_NOT_FOUND, SYSCALL_ERRORS_LOCK_CONNECTION],
+    "time" => [SYSCALL_ERRORS_TIME_OTHER, SYSCALL_ERRORS_TIME_WOULD_BLOCK, SYSCALL_ERRORS_TIME_INTERRUPTED, SYSCALL_ERRORS_TIME_RESOURCE, SYSCALL_ERRORS_TIME_PERMISSION, SYSCALL_ERRORS_TIME_NOT_FOUND, SYSCALL_ERRORS_TIME_CONNECTION],
+    "sleep" => [SYSCALL_ERRORS_SLEEP_OTHER, SYSCALL_ERRORS_SLEEP_WOULD_BLOCK, SYSCALL_ERRORS_SLEEP_INTERRUPTED, SYSCALL_ERRORS_SLEEP_RESOURCE, SYSCALL_ERRORS_SLEEP_PERMISSION, SYSCALL_ERRORS_SLEEP_NOT_FOUND, SYSCALL_ERRORS_SLEEP_CONNECTION],
+    "socket" => [SYSCALL_ERRORS_SOCKET_OTHER, SYSCALL_ERRORS_SOCKET_WOULD_BLOCK, SYSCALL_ERRORS_SOCKET_INTERRUPTED, SYSCALL_ERRORS_SOCKET_RESOURCE, SYSCALL_ERRORS_SOCKET_PERMISSION, SYSCALL_ERRORS_SOCKET_NOT_FOUND, SYSCALL_ERRORS_SOCKET_CONNECTION],
+    "yield" => [SYSCALL_ERRORS_YIELD_OTHER, SYSCALL_ERRORS_YIELD_WOULD_BLOCK, SYSCALL_ERRORS_YIELD_INTERRUPTED, SYSCALL_ERRORS_YIELD_RESOURCE, SYSCALL_ERRORS_YIELD_PERMISSION, SYSCALL_ERRORS_YIELD_NOT_FOUND, SYSCALL_ERRORS_YIELD_CONNECTION],
+    "filesystem" => [SYSCALL_ERRORS_FILESYSTEM_OTHER, SYSCALL_ERRORS_FILESYSTEM_WOULD_BLOCK, SYSCALL_ERRORS_FILESYSTEM_INTERRUPTED, SYSCALL_ERRORS_FILESYSTEM_RESOURCE, SYSCALL_ERRORS_FILESYSTEM_PERMISSION, SYSCALL_ERRORS_FILESYSTEM_NOT_FOUND, SYSCALL_ERRORS_FILESYSTEM_CONNECTION],
+    "memory" => [SYSCALL_ERRORS_MEMORY_OTHER, SYSCALL_ERRORS_MEMORY_WOULD_BLOCK, SYSCALL_ERRORS_MEMORY_INTERRUPTED, SYSCALL_ERRORS_MEMORY_RESOURCE, SYSCALL_ERRORS_MEMORY_PERMISSION, SYSCALL_ERRORS_MEMORY_NOT_FOUND, SYSCALL_ERRORS_MEMORY_CONNECTION],
+    "process" => [SYSCALL_ERRORS_PROCESS_OTHER, SYSCALL_ERRORS_PROCESS_WOULD_BLOCK, SYSCALL_ERRORS_PROCESS_INTERRUPTED, SYSCALL_ERRORS_PROCESS_RESOURCE, SYSCALL_ERRORS_PROCESS_PERMISSION, SYSCALL_ERRORS_PROCESS_NOT_FOUND, SYSCALL_ERRORS_PROCESS_CONNECTION],
+    "query" => [SYSCALL_ERRORS_QUERY_OTHER, SYSCALL_ERRORS_QUERY_WOULD_BLOCK, SYSCALL_ERRORS_QUERY_INTERRUPTED, SYSCALL_ERRORS_QUERY_RESOURCE, SYSCALL_ERRORS_QUERY_PERMISSION, SYSCALL_ERRORS_QUERY_NOT_FOUND, SYSCALL_ERRORS_QUERY_CONNECTION],
+    "ipc" => [SYSCALL_ERRORS_IPC_OTHER, SYSCALL_ERRORS_IPC_WOULD_BLOCK, SYSCALL_ERRORS_IPC_INTERRUPTED, SYSCALL_ERRORS_IPC_RESOURCE, SYSCALL_ERRORS_IPC_PERMISSION, SYSCALL_ERRORS_IPC_NOT_FOUND, SYSCALL_ERRORS_IPC_CONNECTION],
+    "timer" => [SYSCALL_ERRORS_TIMER_OTHER, SYSCALL_ERRORS_TIMER_WOULD_BLOCK, SYSCALL_ERRORS_TIMER_INTERRUPTED, SYSCALL_ERRORS_TIMER_RESOURCE, SYSCALL_ERRORS_TIMER_PERMISSION, SYSCALL_ERRORS_TIMER_NOT_FOUND, SYSCALL_ERRORS_TIMER_CONNECTION],
+    "event" => [SYSCALL_ERRORS_EVENT_OTHER, SYSCALL_ERRORS_EVENT_WOULD_BLOCK, SYSCALL_ERRORS_EVENT_INTERRUPTED, SYSCALL_ERRORS_EVENT_RESOURCE, SYSCALL_ERRORS_EVENT_PERMISSION, SYSCALL_ERRORS_EVENT_NOT_FOUND, SYSCALL_ERRORS_EVENT_CONNECTION],
+    "sync" => [SYSCALL_ERRORS_SYNC_OTHER, SYSCALL_ERRORS_SYNC_WOULD_BLOCK, SYSCALL_ERRORS_SYNC_INTERRUPTED, SYSCALL_ERRORS_SYNC_RESOURCE, SYSCALL_ERRORS_SYNC_PERMISSION, SYSCALL_ERRORS_SYNC_NOT_FOUND, SYSCALL_ERRORS_SYNC_CONNECTION],
+    "transfer" => [SYSCALL_ERRORS_TRANSFER_OTHER, SYSCALL_ERRORS_TRANSFER_WOULD_BLOCK, SYSCALL_ERRORS_TRANSFER_INTERRUPTED, SYSCALL_ERRORS_TRANSFER_RESOURCE, SYSCALL_ERRORS_TRANSFER_PERMISSION, SYSCALL_ERRORS_TRANSFER_NOT_FOUND, SYSCALL_ERRORS_TRANSFER_CONNECTION],
+    "exec" => [SYSCALL_ERRORS_EXEC_OTHER, SYSCALL_ERRORS_EXEC_WOULD_BLOCK, SYSCALL_ERRORS_EXEC_INTERRUPTED, SYSCALL_ERRORS_EXEC_RESOURCE, SYSCALL_ERRORS_EXEC_PERMISSION, SYSCALL_ERRORS_EXEC_NOT_FOUND, SYSCALL_ERRORS_EXEC_CONNECTION],
+    "clone" => [SYSCALL_ERRORS_CLONE_OTHER, SYSCALL_ERRORS_CLONE_WOULD_BLOCK, SYSCALL_ERRORS_CLONE_INTERRUPTED, SYSCALL_ERRORS_CLONE_RESOURCE, SYSCALL_ERRORS_CLONE_PERMISSION, SYSCALL_ERRORS_CLONE_NOT_FOUND, SYSCALL_ERRORS_CLONE_CONNECTION],
+    "metadata" => [SYSCALL_ERRORS_METADATA_OTHER, SYSCALL_ERRORS_METADATA_WOULD_BLOCK, SYSCALL_ERRORS_METADATA_INTERRUPTED, SYSCALL_ERRORS_METADATA_RESOURCE, SYSCALL_ERRORS_METADATA_PERMISSION, SYSCALL_ERRORS_METADATA_NOT_FOUND, SYSCALL_ERRORS_METADATA_CONNECTION],
+}
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "other", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_OTHER: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "would_block", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_WOULD_BLOCK: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "interrupted", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_INTERRUPTED: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "resource", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_RESOURCE: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "permission", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_PERMISSION: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "not_found", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_NOT_FOUND: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+#[metric(
+    name = "cgroup_syscall_errors",
+    description = "The number of failed syscalls on a per-cgroup basis, by error class",
+    metadata = { unit = "syscalls", error = "connection", acq_group = "syscall_errors_cgroup" }
+)]
+pub static CGROUP_SYSCALL_ERRORS_CONNECTION: CounterGroup = CounterGroup::new(MAX_CGROUPS);
+
+/// The per-cgroup `cgroup_syscall_errors` counters in `ERROR_CLASSES` order,
+/// each with its BPF map.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub static CGROUP_ERRORS: [(&str, &CounterGroup); ERROR_CLASS_COUNT] = [
+    ("cgroup_syscall_errors_other", &CGROUP_SYSCALL_ERRORS_OTHER),
+    (
+        "cgroup_syscall_errors_would_block",
+        &CGROUP_SYSCALL_ERRORS_WOULD_BLOCK,
+    ),
+    (
+        "cgroup_syscall_errors_interrupted",
+        &CGROUP_SYSCALL_ERRORS_INTERRUPTED,
+    ),
+    (
+        "cgroup_syscall_errors_resource",
+        &CGROUP_SYSCALL_ERRORS_RESOURCE,
+    ),
+    (
+        "cgroup_syscall_errors_permission",
+        &CGROUP_SYSCALL_ERRORS_PERMISSION,
+    ),
+    (
+        "cgroup_syscall_errors_not_found",
+        &CGROUP_SYSCALL_ERRORS_NOT_FOUND,
+    ),
+    (
+        "cgroup_syscall_errors_connection",
+        &CGROUP_SYSCALL_ERRORS_CONNECTION,
+    ),
+];
+
+/// Which per-cgroup groups the sampler fills, and so which cgroup identity
+/// labels the slots (mod.rs `cgroup_identity`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum PerCgroup {
+    None,
+    Counts,
+    Errors,
+    Both,
+}
+
+/// Which of the sampler's parts are on, and so which programs load and which
+/// maps are created. A part that is off adds no program, map or series: its
+/// code sits behind a read-only switch the verifier folds at load (mod.bpf.c),
+/// and its maps are left out of the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct Parts {
+    pub counts: bool,
+    pub latency: bool,
+    pub errors: bool,
+    /// The config's `cgroup_attribution`, for the parts with per-cgroup
+    /// series (`counts` and `errors`).
+    pub cgroup_attribution: bool,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Parts {
+    /// The parts, from the config's switches. `None` when no part is on and
+    /// the sampler does not load.
+    pub fn new(
+        counts: bool,
+        latency: bool,
+        errors: bool,
+        cgroup_attribution: bool,
+    ) -> Option<Self> {
+        if !counts && !latency && !errors {
+            return None;
+        }
+        Some(Self {
+            counts,
+            latency,
+            errors,
+            cgroup_attribution: cgroup_attribution && (counts || errors),
+        })
+    }
+
+    /// `cgroup_syscall` is recorded.
+    pub fn counts_per_cgroup(&self) -> bool {
+        self.counts && self.cgroup_attribution
+    }
+
+    /// `cgroup_syscall_errors` is recorded.
+    pub fn errors_per_cgroup(&self) -> bool {
+        self.errors && self.cgroup_attribution
+    }
+
+    /// The per-cgroup groups that are filled.
+    pub fn per_cgroup(&self) -> PerCgroup {
+        match (self.counts_per_cgroup(), self.errors_per_cgroup()) {
+            (false, false) => PerCgroup::None,
+            (true, false) => PerCgroup::Counts,
+            (false, true) => PerCgroup::Errors,
+            (true, true) => PerCgroup::Both,
+        }
+    }
+
+    /// The `sys_enter` program counts and stamps the start.
+    pub fn sys_enter(&self) -> bool {
+        self.counts || self.latency
+    }
+
+    /// The `sys_exit` program records the latency and counts the failures.
+    pub fn sys_exit(&self) -> bool {
+        self.latency || self.errors
+    }
+
+    /// The programs that are not loaded: the twin of each pair that the
+    /// kernel's BTF rules out (`tp_btf` without it, `raw_tp` with it), and
+    /// both programs of a hook no part needs.
+    pub fn disabled_programs(&self, btf: bool) -> Vec<&'static str> {
+        let mut disabled = if btf {
+            vec!["sys_enter_raw", "sys_exit_raw"]
+        } else {
+            vec!["sys_enter_btf", "sys_exit_btf"]
+        };
+        if !self.sys_enter() {
+            disabled.extend(["sys_enter_btf", "sys_enter_raw"]);
+        }
+        if !self.sys_exit() {
+            disabled.extend(["sys_exit_btf", "sys_exit_raw"]);
+        }
+        disabled.sort_unstable();
+        disabled.dedup();
+        disabled
+    }
+
+    /// The maps left out of the object: each part's maps when it is off, and
+    /// the per-cgroup maps without `cgroup_attribution`. `start` alone is
+    /// 32 MiB of kernel memory.
+    pub fn maps_left_out(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !self.latency {
+            out.push("start");
+            out.extend(LATENCIES.iter().map(|(map, _)| *map));
+        }
+        if !self.counts {
+            out.push("counters");
+        }
+        if !self.errors {
+            out.push("syscall_errors");
+        }
+        if !self.cgroup_attribution {
+            out.extend(["cgroup_info", "cgroup_serial_numbers"]);
+        }
+        if !self.counts_per_cgroup() {
+            out.extend(CGROUP_COUNTERS.iter().map(|(map, _)| *map));
+        }
+        if !self.errors_per_cgroup() {
+            out.extend(CGROUP_ERRORS.iter().map(|(map, _)| *map));
+        }
+        out
+    }
+}
+
+/*
  * op-class tables
  */
 
@@ -741,11 +1054,25 @@ mod op_class_tests {
         }
     }
 
-    /// The maps each `switch (group)` in mod.bpf.c increments, by index
-    /// (`default` is index 0), named by the text between `&` and the
-    /// following `,`. Panics if an arm runs into the next one.
-    fn bpf_switch(incr: &str) -> Vec<(usize, String)> {
+    /// The body of mod.bpf.c's function `function`, from its signature to the
+    /// closing brace in the first column.
+    pub(super) fn bpf_function(function: &str) -> &'static str {
         let source = include_str!("mod.bpf.c");
+        let start = source
+            .find(&format!(" {function}("))
+            .unwrap_or_else(|| panic!("mod.bpf.c defines {function}"));
+        let rest = &source[start..];
+        let end = rest
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("{function} ends with a closing brace"));
+        &rest[..end]
+    }
+
+    /// The maps the `switch (group)` in mod.bpf.c's function `function`
+    /// increments, by index (`default` is index 0), named by the text between
+    /// `&` and the following `,`. Panics if an arm runs into the next one.
+    fn bpf_switch(function: &str, incr: &str) -> Vec<(usize, String)> {
+        let source = bpf_function(function);
         let mut arms = Vec::new();
         let mut index = None;
         let mut open = false;
@@ -778,7 +1105,7 @@ mod op_class_tests {
             .enumerate()
             .map(|(i, (map, _))| (i, map.to_string()))
             .collect();
-        assert_eq!(bpf_switch("histogram_incr(&"), expect);
+        assert_eq!(bpf_switch("record_latency", "histogram_incr(&"), expect);
     }
 
     #[test]
@@ -788,7 +1115,7 @@ mod op_class_tests {
             .enumerate()
             .map(|(i, (map, _))| (i, map.to_string()))
             .collect();
-        assert_eq!(bpf_switch("cgroup_incr(&"), expect);
+        assert_eq!(bpf_switch("count_syscall", "cgroup_incr(&"), expect);
     }
 
     /// `CLONE_GROUP`, the class whose returns of 0 the sys_exit program
@@ -813,8 +1140,8 @@ mod op_class_tests {
         let filter = lines
             .iter()
             .position(|l| *l == "if (group == CLONE_GROUP && ret == 0) {")
-            .expect("account_sys_exit leaves out a new task's return");
-        assert_eq!(lines[filter + 1], "return 0;");
+            .expect("record_latency leaves out a new task's return");
+        assert_eq!(lines[filter + 1], "return;");
         let switch = lines[filter..]
             .iter()
             .position(|l| *l == "switch (group) {")
@@ -832,7 +1159,7 @@ mod op_class_tests {
         );
     }
 
-    /// Every per-cgroup map the switch increments is zeroed when a cgroup is
+    /// Every per-cgroup map the switches increment is zeroed when a cgroup is
     /// first seen, and nothing else is.
     #[test]
     fn bpf_cgroup_maps_are_zeroed() {
@@ -842,44 +1169,134 @@ mod op_class_tests {
             .map(|rest| rest.split(',').next().unwrap())
             .collect();
         zeroed.sort_unstable();
-        let mut expect: Vec<&str> = CGROUP_COUNTERS.iter().map(|(map, _)| *map).collect();
+        let mut expect: Vec<&str> = CGROUP_COUNTERS
+            .iter()
+            .chain(CGROUP_ERRORS.iter())
+            .map(|(map, _)| *map)
+            .collect();
         expect.sort_unstable();
         assert_eq!(zeroed, expect);
     }
 
-    /// `CGROUP_IDENTITY_GROUPS` in mod.rs lists every `CGROUP_COUNTERS`
-    /// group, and nothing else. A group left out still counts, but its series
+    /// The text of the static `name` in mod.rs, after its `=`, up to the
+    /// `;` that ends it.
+    fn mod_rs_static(name: &str) -> &'static str {
+        include_str!("mod.rs")
+            .split_once(&format!("static {name}:"))
+            .unwrap_or_else(|| panic!("mod.rs defines {name}"))
+            .1
+            .split_once('=')
+            .unwrap()
+            .1
+            .split_once(";\n")
+            .unwrap()
+            .0
+    }
+
+    /// The upper-case identifiers after each `&` in `text`.
+    fn statics_in(text: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = text
+            .split('&')
+            .skip(1)
+            .filter_map(|rest| {
+                let name = rest
+                    .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                    .next()?;
+                (!name.is_empty()).then_some(name)
+            })
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The statics a table in this file names.
+    fn table_statics(table: &str) -> Vec<&'static str> {
+        let text = include_str!("stats.rs")
+            .split_once(&format!("pub static {table}:"))
+            .expect("stats.rs defines the table")
+            .1
+            .split_once("= [")
+            .expect("the table is an array")
+            .1
+            .split_once("];")
+            .expect("the table ends with ];")
+            .0;
+        statics_in(text)
+    }
+
+    /// The metric lists in mod.rs hold every counter of their part's table,
+    /// and nothing else. A counter left out still counts, but its series
     /// carry no cgroup labels, and only a run on Linux would show it.
     #[test]
     fn cgroup_identity_lists_every_cgroup_counter() {
-        let source = include_str!("mod.rs");
-        let block = source
-            .split_once("static CGROUP_IDENTITY_GROUPS:")
-            .expect("mod.rs defines CGROUP_IDENTITY_GROUPS")
-            .1
-            .split_once("]];")
-            .expect("CGROUP_IDENTITY_GROUPS ends with ]];")
-            .0;
-        let mut listed: Vec<&str> = block
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix('&')?.strip_suffix(','))
-            .collect();
-        listed.sort_unstable();
+        let counts = table_statics("CGROUP_COUNTERS");
+        assert_eq!(counts.len(), CGROUP_COUNTERS.len());
+        assert_eq!(statics_in(mod_rs_static("CGROUP_COUNTS_METRICS")), counts);
 
-        // The statics CGROUP_COUNTERS names, from its definition in this file.
-        let mut expect: Vec<&str> = include_str!("stats.rs")
-            .split_once("pub static CGROUP_COUNTERS:")
-            .expect("stats.rs defines CGROUP_COUNTERS")
-            .1
-            .split_once("];")
-            .expect("CGROUP_COUNTERS ends with ];")
-            .0
-            .lines()
-            .filter_map(|l| l.trim().split_once(", &")?.1.strip_suffix("),"))
-            .collect();
-        assert_eq!(expect.len(), CGROUP_COUNTERS.len());
-        expect.sort_unstable();
-        assert_eq!(listed, expect);
+        let errors = table_statics("CGROUP_ERRORS");
+        assert_eq!(errors.len(), CGROUP_ERRORS.len());
+        assert_eq!(statics_in(mod_rs_static("CGROUP_ERRORS_METRICS")), errors);
+    }
+
+    /// Each cgroup identity lists the groups of exactly the parts it is
+    /// chosen for. An identity that lists a group no part fills publishes a
+    /// null series per cgroup in that group in every snapshot.
+    #[test]
+    fn cgroup_identity_lists_only_the_groups_that_are_filled() {
+        let lists = |name: &str| -> Vec<String> {
+            let text = mod_rs_static(name);
+            let mut lists: Vec<String> = text
+                .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+                .filter(|w| w.ends_with("_METRICS"))
+                .map(str::to_string)
+                .collect();
+            lists.sort();
+            lists
+        };
+        assert_eq!(
+            lists("CGROUP_IDENTITY_COUNTS_GROUPS"),
+            ["CGROUP_COUNTS_METRICS"]
+        );
+        assert_eq!(
+            lists("CGROUP_IDENTITY_ERRORS_GROUPS"),
+            ["CGROUP_ERRORS_METRICS"]
+        );
+        assert_eq!(
+            lists("CGROUP_IDENTITY_BOTH_GROUPS"),
+            ["CGROUP_COUNTS_METRICS", "CGROUP_ERRORS_METRICS"]
+        );
+        for which in ["COUNTS", "ERRORS", "BOTH"] {
+            assert!(
+                mod_rs_static(&format!("CGROUP_IDENTITY_{which}")).contains(&format!(
+                    "SlotIdentity::grouped(CGROUP_IDENTITY_{which}_GROUPS)"
+                )),
+                "CGROUP_IDENTITY_{which}"
+            );
+        }
+
+        // `cgroup_identity` picks the identity named after the parts.
+        let source = include_str!("mod.rs");
+        for (arm, identity) in [
+            ("PerCgroup::None => None,", None),
+            (
+                "PerCgroup::Counts => ",
+                Some("Some(&CGROUP_IDENTITY_COUNTS),"),
+            ),
+            (
+                "PerCgroup::Errors => ",
+                Some("Some(&CGROUP_IDENTITY_ERRORS),"),
+            ),
+            ("PerCgroup::Both => ", Some("Some(&CGROUP_IDENTITY_BOTH),")),
+        ] {
+            let line = source
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with(arm))
+                .unwrap_or_else(|| panic!("cgroup_identity has an arm {arm}"));
+            if let Some(identity) = identity {
+                assert_eq!(&line[arm.len()..], identity);
+            }
+        }
     }
 
     /// The `SkelExt::map` arms in mod.rs, as (name, field) pairs.
@@ -907,8 +1324,10 @@ mod op_class_tests {
         }
         for map in CGROUP_COUNTERS
             .iter()
+            .chain(CGROUP_ERRORS.iter())
             .map(|(m, _)| *m)
             .chain(LATENCIES.iter().map(|(m, _)| *m))
+            .chain(["syscall_errors"])
         {
             assert!(
                 arms.iter().any(|(name, _)| name == map),
@@ -942,5 +1361,538 @@ mod op_class_tests {
         let mut expect: Vec<&str> = OPS[1..].to_vec();
         expect.push(OPS[0]);
         assert_eq!(listed, expect);
+    }
+}
+
+#[cfg(test)]
+mod errors_tests {
+    use super::op_class_tests::bpf_function;
+    use super::*;
+
+    /// The value of `label` on the registered static metric that is `metric`.
+    /// A lazy metric registers its inner counter once it is initialized, so
+    /// this initializes it and looks for that.
+    fn label_of(metric: &'static LazyCounter, label: &str) -> String {
+        let inner: &Counter = metric;
+        metriken::metrics()
+            .static_metrics()
+            .iter()
+            .find(|m| {
+                m.as_any()
+                    .and_then(|a| a.downcast_ref::<Counter>())
+                    .is_some_and(|a| std::ptr::eq(a, inner))
+            })
+            .expect("the metric is registered")
+            .metadata()
+            .get(label)
+            .unwrap_or_else(|| panic!("the metric has a {label} label"))
+            .to_string()
+    }
+
+    /// The value of `label` on the registered `CounterGroup` that is `metric`.
+    fn group_label_of(metric: &'static CounterGroup, label: &str) -> String {
+        metriken::metrics()
+            .static_metrics()
+            .iter()
+            .find(|m| {
+                m.as_any()
+                    .and_then(|a| a.downcast_ref::<CounterGroup>())
+                    .is_some_and(|a| std::ptr::eq(a, metric))
+            })
+            .expect("the metric is registered")
+            .metadata()
+            .get(label)
+            .unwrap_or_else(|| panic!("the metric has a {label} label"))
+            .to_string()
+    }
+
+    /// The value of `#define name` in `source`.
+    fn define(source: &str, name: &str) -> i64 {
+        source
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("#define {name} ")))
+            .unwrap_or_else(|| panic!("{name} is defined"))
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} is a number"))
+    }
+
+    /// Compile errors.h for the host and return `syscall_error_class()` of
+    /// each value. The header is plain C so that the classification the BPF
+    /// program runs is the one tested here.
+    fn classify(values: &[i64]) -> Vec<i32> {
+        let dir = std::env::temp_dir().join(format!(
+            "rezolus-syscall-errors-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let driver = dir.join("driver.c");
+        std::fs::write(
+            &driver,
+            r#"#define __always_inline inline __attribute__((always_inline))
+#include "errors.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        printf("%d\n", syscall_error_class(strtol(argv[i], NULL, 10)));
+    }
+    return 0;
+}
+"#,
+        )
+        .unwrap();
+        let header_dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/agent/samplers/syscall/linux/syscall"
+        );
+        let exe = dir.join("driver");
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+        let status = std::process::Command::new(&cc)
+            .args(["-std=c11", "-Wall", "-Werror", "-I", header_dir, "-o"])
+            .arg(&exe)
+            .arg(&driver)
+            .status()
+            .unwrap_or_else(|e| panic!("running the C compiler `{cc}` (set CC): {e}"));
+        assert!(status.success(), "errors.h does not compile for the host");
+        let out = std::process::Command::new(&exe)
+            .args(values.iter().map(|v| v.to_string()))
+            .output()
+            .expect("the driver runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| l.parse().unwrap())
+            .collect()
+    }
+
+    /// The class `syscall_error_class()` gives each value: each class's
+    /// errnos, the edges of the failure range and values around them.
+    #[test]
+    fn errno_classes_and_boundaries() {
+        let class = |name: &str| ERROR_CLASSES.iter().position(|c| *c == name).unwrap() as i32;
+        let none = -1;
+        let cases: Vec<(i64, i32)> = vec![
+            // not failures: success, results and addresses past -4095
+            (0, none),
+            (1, none),
+            (4096, none),
+            (i64::MAX, none),
+            (-4096, none),
+            (-4097, none),
+            (-1 << 32, none),
+            (i64::MIN, none),
+            // the edges of the failure range
+            (-4095, class("other")),
+            (-1, class("permission")), // EPERM
+            // would block
+            (-11, class("would_block")), // EAGAIN = EWOULDBLOCK
+            // interrupted, and the restart codes around them
+            (-4, class("interrupted")),   // EINTR
+            (-512, class("interrupted")), // ERESTARTSYS
+            (-513, class("interrupted")), // ERESTARTNOINTR
+            (-514, class("interrupted")), // ERESTARTNOHAND
+            (-515, class("other")),       // ENOIOCTLCMD
+            (-516, class("interrupted")), // ERESTART_RESTARTBLOCK
+            (-511, class("other")),
+            (-517, class("other")), // EPROBE_DEFER
+            // resource exhaustion
+            (-12, class("resource")),  // ENOMEM
+            (-23, class("resource")),  // ENFILE
+            (-24, class("resource")),  // EMFILE
+            (-28, class("resource")),  // ENOSPC
+            (-122, class("resource")), // EDQUOT
+            // permission
+            (-13, class("permission")), // EACCES
+            // not found
+            (-2, class("not_found")), // ENOENT
+            // connection
+            (-104, class("connection")), // ECONNRESET
+            (-110, class("connection")), // ETIMEDOUT
+            (-111, class("connection")), // ECONNREFUSED
+            // neighbours of each, and other common errors
+            (-3, class("other")),   // ESRCH
+            (-5, class("other")),   // EIO
+            (-9, class("other")),   // EBADF
+            (-10, class("other")),  // ECHILD
+            (-14, class("other")),  // EFAULT
+            (-22, class("other")),  // EINVAL
+            (-25, class("other")),  // ENOTTY
+            (-27, class("other")),  // EFBIG
+            (-29, class("other")),  // ESPIPE
+            (-32, class("other")),  // EPIPE
+            (-38, class("other")),  // ENOSYS
+            (-103, class("other")), // ECONNABORTED
+            (-105, class("other")), // ENOBUFS
+            (-109, class("other")), // ETOOMANYREFS
+            (-112, class("other")), // EHOSTDOWN
+            (-115, class("other")), // EINPROGRESS
+            (-121, class("other")), // EREMOTEIO
+            (-123, class("other")), // ENOMEDIUM
+        ];
+        let values: Vec<i64> = cases.iter().map(|(v, _)| *v).collect();
+        let got = classify(&values);
+        for ((value, expect), got) in cases.iter().zip(&got) {
+            assert_eq!(got, expect, "syscall_error_class({value})");
+        }
+        assert_eq!(got.len(), cases.len());
+    }
+
+    /// The class numbers in errors.h are the indices of `ERROR_CLASSES`.
+    #[test]
+    fn header_class_numbers_match_the_labels() {
+        let header = include_str!("errors.h");
+        for (i, class) in ERROR_CLASSES.iter().enumerate() {
+            let name = format!("SYSCALL_ERROR_{}", class.to_uppercase());
+            assert_eq!(define(header, &name), i as i64, "{name}");
+        }
+        assert_eq!(
+            define(header, "SYSCALL_ERROR_CLASSES"),
+            ERROR_CLASS_COUNT as i64
+        );
+        assert_eq!(define(header, "SYSCALL_MAX_ERRNO"), 4095);
+    }
+
+    /// The program's bank of `syscall_errors` holds every op's classes in
+    /// whole cachelines, and its op count is `OP_CLASSES`.
+    #[test]
+    fn bpf_errors_bank_fits_every_op_and_class() {
+        let source = include_str!("mod.bpf.c");
+        assert_eq!(define(source, "OP_CLASSES"), OP_CLASSES as i64);
+        let used = OP_CLASSES * ERROR_CLASS_COUNT;
+        let width = define(source, "ERRORS_GROUP_WIDTH") as usize;
+        assert_eq!(width, used.div_ceil(8) * 8, "a bank of {used} counters");
+        assert_eq!(ERRORS.len(), used);
+    }
+
+    /// `ERRORS[op * ERROR_CLASS_COUNT + class]` is the counter labelled with
+    /// that op and class, which is where the program adds.
+    #[test]
+    fn errors_are_in_bank_order() {
+        for (i, counter) in ERRORS.iter().enumerate() {
+            assert_eq!(
+                label_of(counter, "op"),
+                OPS[i / ERROR_CLASS_COUNT],
+                "ERRORS[{i}] op"
+            );
+            assert_eq!(
+                label_of(counter, "error"),
+                ERROR_CLASSES[i % ERROR_CLASS_COUNT],
+                "ERRORS[{i}] error"
+            );
+        }
+        let body = squeeze(bpf_function("count_syscall_error"));
+        assert!(body.contains(
+            "u32 idx = ERRORS_GROUP_WIDTH * bpf_get_smp_processor_id() + \
+             op * SYSCALL_ERROR_CLASSES + (u32)class; \
+             array_incr(&syscall_errors, idx);"
+        ));
+    }
+
+    /// `CGROUP_ERRORS` is in class order with its maps, and the program's
+    /// switch adds each class to its map.
+    #[test]
+    fn cgroup_errors_match_the_classes() {
+        for (i, (map, counter)) in CGROUP_ERRORS.iter().enumerate() {
+            assert_eq!(group_label_of(counter, "error"), ERROR_CLASSES[i]);
+            assert_eq!(*map, format!("cgroup_syscall_errors_{}", ERROR_CLASSES[i]));
+        }
+
+        let body = bpf_function("count_syscall_error");
+        let mut arms: Vec<(String, String)> = Vec::new();
+        let mut class = None;
+        for line in body.lines().map(str::trim) {
+            if let Some(c) = line
+                .strip_prefix("case SYSCALL_ERROR_")
+                .and_then(|c| c.strip_suffix(':'))
+            {
+                assert!(class.is_none(), "no break before case {c}");
+                class = Some(c.to_lowercase());
+            } else if line == "default:" {
+                assert!(class.is_none(), "no break before default");
+                class = Some("other".to_string());
+            } else if let Some(rest) = line.strip_prefix("cgroup_incr(&") {
+                let map = rest.split(',').next().unwrap().to_string();
+                arms.push((class.take().expect("an increment under a case"), map));
+            }
+        }
+        arms.sort();
+        let mut expect: Vec<(String, String)> = CGROUP_ERRORS
+            .iter()
+            .enumerate()
+            .map(|(i, (map, _))| (ERROR_CLASSES[i].to_string(), map.to_string()))
+            .collect();
+        expect.sort();
+        assert_eq!(arms, expect);
+    }
+
+    /// Every combination of `counts`, `latency` and `errors`: the programs
+    /// that load, on a kernel with BTF and on one without.
+    #[test]
+    fn programs_for_each_combination_of_parts() {
+        // (counts, latency, errors) -> (sys_enter, sys_exit)
+        let table = [
+            ((false, false, false), None),
+            ((true, false, false), Some((true, false))),
+            ((false, true, false), Some((true, true))),
+            ((false, false, true), Some((false, true))),
+            ((true, true, false), Some((true, true))),
+            ((true, false, true), Some((true, true))),
+            ((false, true, true), Some((true, true))),
+            ((true, true, true), Some((true, true))),
+        ];
+        for ((counts, latency, errors), hooks) in table {
+            let parts = Parts::new(counts, latency, errors, true);
+            let Some((enter, exit)) = hooks else {
+                assert_eq!(parts, None, "{counts} {latency} {errors}");
+                continue;
+            };
+            let parts = parts.expect("some part is on");
+            for btf in [true, false] {
+                let kind = if btf { "btf" } else { "raw" };
+                let mut loaded = Vec::new();
+                if enter {
+                    loaded.push(format!("sys_enter_{kind}"));
+                }
+                if exit {
+                    loaded.push(format!("sys_exit_{kind}"));
+                }
+                let disabled = parts.disabled_programs(btf);
+                let all = [
+                    "sys_enter_btf",
+                    "sys_enter_raw",
+                    "sys_exit_btf",
+                    "sys_exit_raw",
+                ];
+                let got: Vec<String> = all
+                    .iter()
+                    .filter(|p| !disabled.contains(p))
+                    .map(|p| p.to_string())
+                    .collect();
+                assert_eq!(
+                    got, loaded,
+                    "counts={counts} latency={latency} errors={errors} btf={btf}"
+                );
+            }
+        }
+    }
+
+    /// The programs `disabled_programs` names are the ones mod.bpf.c defines.
+    #[test]
+    fn disabled_programs_name_the_programs() {
+        let source = include_str!("mod.bpf.c");
+        for name in [
+            "sys_enter_btf",
+            "sys_enter_raw",
+            "sys_exit_btf",
+            "sys_exit_raw",
+        ] {
+            assert!(source.contains(&format!("int {name}(u64* ctx)")), "{name}");
+        }
+    }
+
+    /// The maps mod.bpf.c declares, by name.
+    fn bpf_maps() -> Vec<&'static str> {
+        include_str!("mod.bpf.c")
+            .lines()
+            .filter_map(|l| l.strip_prefix("} ")?.strip_suffix(" SEC(\".maps\");"))
+            .collect()
+    }
+
+    /// The errors maps.
+    fn error_maps() -> Vec<&'static str> {
+        let mut maps = vec!["syscall_errors"];
+        maps.extend(CGROUP_ERRORS.iter().map(|(m, _)| *m));
+        maps
+    }
+
+    /// With `errors` off, none of its maps is created, whatever else is on;
+    /// with it on, all of them are (the per-cgroup ones with
+    /// `cgroup_attribution`).
+    #[test]
+    fn errors_maps_exist_only_with_errors_on() {
+        for counts in [false, true] {
+            for latency in [false, true] {
+                for cgroup in [false, true] {
+                    if let Some(parts) = Parts::new(counts, latency, false, cgroup) {
+                        let out = parts.maps_left_out();
+                        for map in error_maps() {
+                            assert!(out.contains(&map), "{map} with errors off: {parts:?}");
+                        }
+                    }
+                    let parts = Parts::new(counts, latency, true, cgroup).unwrap();
+                    let out = parts.maps_left_out();
+                    assert!(!out.contains(&"syscall_errors"), "{parts:?}");
+                    for (map, _) in CGROUP_ERRORS {
+                        assert_eq!(out.contains(&map), !cgroup, "{map}: {parts:?}");
+                    }
+                    for map in ["cgroup_info", "cgroup_serial_numbers"] {
+                        assert_eq!(out.contains(&map), !cgroup, "{map}: {parts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every map `maps_left_out` names is declared in mod.bpf.c (a misspelt
+    /// one would be created), every declared map but the lookup table is left
+    /// out when its part is off, and none is with every part on.
+    #[test]
+    fn maps_left_out_cover_the_declared_maps() {
+        let declared = bpf_maps();
+        let mut ever_out = std::collections::BTreeSet::new();
+        for bits in 1..16u8 {
+            let parts = Parts::new(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let Some(parts) = parts else { continue };
+            for map in parts.maps_left_out() {
+                assert!(declared.contains(&map), "{map} is not a map of mod.bpf.c");
+                ever_out.insert(map);
+            }
+        }
+        let never: Vec<&&str> = declared.iter().filter(|m| !ever_out.contains(*m)).collect();
+        assert_eq!(never, vec![&"syscall_lut"]);
+        assert!(Parts::new(true, true, true, true)
+            .unwrap()
+            .maps_left_out()
+            .is_empty());
+    }
+
+    /// The per-cgroup groups filled for each combination of parts.
+    #[test]
+    fn per_cgroup_groups_for_each_combination() {
+        for bits in 1..16u8 {
+            let (counts, latency, errors, cgroup) =
+                (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            let Some(parts) = Parts::new(counts, latency, errors, cgroup) else {
+                continue;
+            };
+            let expect = match (counts && cgroup, errors && cgroup) {
+                (false, false) => PerCgroup::None,
+                (true, false) => PerCgroup::Counts,
+                (false, true) => PerCgroup::Errors,
+                (true, true) => PerCgroup::Both,
+            };
+            assert_eq!(parts.per_cgroup(), expect, "{parts:?}");
+        }
+    }
+
+    /// `cgroup_attribution` follows the config only for the parts that have
+    /// per-cgroup series.
+    #[test]
+    fn cgroup_attribution_needs_counts_or_errors() {
+        assert!(
+            !Parts::new(false, true, false, true)
+                .unwrap()
+                .cgroup_attribution
+        );
+        assert!(
+            Parts::new(true, false, false, true)
+                .unwrap()
+                .cgroup_attribution
+        );
+        assert!(
+            Parts::new(false, false, true, true)
+                .unwrap()
+                .cgroup_attribution
+        );
+        assert!(
+            !Parts::new(true, true, true, false)
+                .unwrap()
+                .cgroup_attribution
+        );
+    }
+
+    /// `zero_cgroup_slot` zeroes the counts maps only under `if (counts)` and
+    /// the errors maps only under `if (errors)`. Without the guard, a part
+    /// that is off would reach a map that is not created (`maps_left_out`)
+    /// in live code, and the program would not load.
+    #[test]
+    fn bpf_cgroup_zeroing_is_behind_each_parts_switch() {
+        let body = squeeze(bpf_function("zero_cgroup_slot"));
+        let zeroed = |text: &str| -> Vec<String> {
+            let mut maps: Vec<String> = text
+                .split("cgroup_zero(&")
+                .skip(1)
+                .map(|rest| rest.split(',').next().unwrap().to_string())
+                .collect();
+            maps.sort();
+            maps
+        };
+        let (_, counts) = body.split_once("if (counts) {").expect("a counts block");
+        let (counts, rest) = counts.split_once(" }").expect("the block ends");
+        let (_, errors) = rest.split_once("if (errors) {").expect("an errors block");
+        let (errors, after) = errors.split_once(" }").expect("the block ends");
+        let mut expect_counts: Vec<String> =
+            CGROUP_COUNTERS.iter().map(|(m, _)| m.to_string()).collect();
+        expect_counts.sort();
+        let mut expect_errors: Vec<String> =
+            CGROUP_ERRORS.iter().map(|(m, _)| m.to_string()).collect();
+        expect_errors.sort();
+        assert_eq!(zeroed(counts), expect_counts);
+        assert_eq!(zeroed(errors), expect_errors);
+        assert!(zeroed(after).is_empty());
+        assert_eq!(
+            zeroed(&body).len(),
+            expect_counts.len() + expect_errors.len()
+        );
+    }
+
+    /// `text` with every run of whitespace made one space, so that a test
+    /// can match a statement across line breaks.
+    fn squeeze(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The error path in sys_exit is behind the `errors` switch: with it
+    /// off, the verifier removes it at load and only the reads of the switch
+    /// stay. The latency work is behind `latency`: with it off its maps are
+    /// not created, and a reference to one that is not removed fails the load.
+    #[test]
+    fn bpf_error_path_is_behind_the_switch() {
+        let body = squeeze(bpf_function("account_sys_exit"));
+        let has = |pattern: &str| body.contains(&squeeze(pattern));
+        assert!(has("if (latency) { record_latency(syscall_id, ret);"));
+        assert!(has(
+            "if (!latency && syscall_error_class(ret) == SYSCALL_NOT_AN_ERROR) { return 0;"
+        ));
+        assert_eq!(body.matches("record_latency(").count(), 1);
+        assert!(squeeze(bpf_function("count_syscall_error"))
+            .contains("if (!cgroup_attribution) { return;"));
+        assert!(has("if (errors) { int class = syscall_error_class(ret);"));
+        assert!(has(
+            "if (class != SYSCALL_NOT_AN_ERROR) { count_syscall_error("
+        ));
+        assert_eq!(body.matches("syscall_error_class(").count(), 2);
+        assert_eq!(
+            include_str!("mod.bpf.c")
+                .matches("count_syscall_error(")
+                .count(),
+            2
+        );
+    }
+
+    /// mod.rs (built on Linux only, so checked as text) sets the program's
+    /// `errors` switch from the `errors` part, and bounds the errors group to
+    /// no members when the part is off, so that no empty group is published.
+    #[test]
+    fn loader_sets_the_errors_switch_from_the_part() {
+        let source = squeeze(include_str!("mod.rs"));
+        assert!(source.contains(
+            "Parts::new( config.part(NAME, \"counts\"), config.part(NAME, \"latency\"), \
+             config.part(NAME, \"errors\"), config.cgroup_attribution_or(NAME, true), )"
+        ));
+        assert!(
+            source.contains("let Parts { counts, latency, errors, cgroup_attribution, } = parts;")
+        );
+        assert!(source.contains("rodata.errors = errors as u8;"));
+        assert_eq!(source.matches("rodata.errors =").count(), 1);
+        assert!(source.contains("if !errors { ERRORS_ACQ.set_member_bound(0); }"));
     }
 }

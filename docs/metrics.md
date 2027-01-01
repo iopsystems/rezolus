@@ -23,7 +23,7 @@ series are absent, and the host-level series are unchanged.
 | `cpu_perf` | on | `cgroup_cpu_cycles`, `cgroup_cpu_instructions` (off also drops the `sched_switch` program) |
 | `cpu_tlb_flush` | on | `cgroup_cpu_tlb_flush` |
 | `scheduler` | on | `cgroup_scheduler_runqueue_wait`, `cgroup_scheduler_offcpu`, `cgroup_scheduler_uninterruptible_wait`, `cgroup_scheduler_context_switch`, `cgroup_cpu_migrations` |
-| `syscall` | on | `cgroup_syscall` |
+| `syscall` | on | `cgroup_syscall`, and `cgroup_syscall_errors` with `errors = true` |
 | `ext4_ops` | off | `cgroup_ext4_ops`, `cgroup_ext4_op_time` |
 | `xfs_log` | off | `cgroup_xfs_log_waits`, `cgroup_xfs_log_wait_time` |
 | `memory_pagecache` | off | `cgroup_pagecache_*` |
@@ -2973,8 +2973,9 @@ syscall counts and syscall latency distributions. It replaced the
 `syscall_counts` and `syscall_latency` samplers, which each had a program on
 `sys_enter` (see docs/journal/2026-10-03-one-program-per-hook.md); a config
 that still names them is read as `[samplers.syscall]`, with a warning. Its
-two parts are the options `counts` and `latency`, both on by default, and
-`cgroup_attribution` applies to the counts.
+parts are the options `counts` and `latency`, both on by default, and
+`errors`, off by default (see [Failed syscalls](#failed-syscalls) below).
+`cgroup_attribution` applies to the counts and the errors.
 
 The counts help to identify excessive system calls or unexpected patterns of
 system call usage.
@@ -3115,6 +3116,80 @@ after older agents, so for one of those compare the sum of `filesystem`,
 `other` in each recording, leaving out the classes it does not have. For
 `syscall_latency`, merge the histograms of the same classes before taking a
 quantile, since quantiles do not add.
+
+#### Failed syscalls
+
+With `errors = true` in `[samplers.syscall]`, the `sys_exit` program also
+counts the calls that failed: those that returned a value from -4095 to -1
+(the kernel's `MAX_ERRNO` range); a larger negative value is a result. A few
+calls return a value in that range on success. `fcntl(F_GETOWN)`, for example,
+returns minus the process group when a group owns the descriptor, and a group
+id up to 4095 is counted as a failure; an `lseek` on `/proc/<pid>/mem` to an
+offset near the top of the address space is another. Each failure is counted
+by `op` and by the class of its error number:
+
+| `error` | Error numbers |
+|---|---|
+| `would_block` | `EAGAIN` (`EWOULDBLOCK` is the same number). Expected on non-blocking IO, so kept apart from the rest |
+| `interrupted` | `EINTR`, and the kernel's restart codes `ERESTARTSYS`, `ERESTARTNOINTR`, `ERESTARTNOHAND` and `ERESTART_RESTARTBLOCK` |
+| `resource` | `ENOMEM`, `EMFILE`, `ENFILE`, `ENOSPC`, `EDQUOT` |
+| `permission` | `EPERM`, `EACCES` |
+| `not_found` | `ENOENT` |
+| `connection` | `ETIMEDOUT`, `ECONNREFUSED`, `ECONNRESET` |
+| `other` | any other error number |
+
+The class is by error number, whatever the call. A `futex` wait that times out
+returns `ETIMEDOUT` and is counted as `connection` under `op="lock"`, and one
+that finds the value changed returns `EAGAIN` and is counted as `would_block`.
+`cgroup_syscall_errors` has no `op`, so it cannot tell these from network
+errors.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `syscall_errors` | The number of failed syscalls, by operation type and error class, summed over the CPUs | `op` (as for `syscall`), `error={would_block,interrupted,resource,permission,not_found,connection,other}` |
+| `cgroup_syscall_errors` | The number of failed syscalls on a per-cgroup basis, by error class | `error` (as above), `name`: the name of the cgroup |
+
+The kernel fires `sys_exit` before it handles a pending signal on the way back
+to user space, so the program sees the restart codes, which no program ever
+receives: the kernel then turns each into `EINTR` or restarts the call. A
+restarted call enters again and is counted again, as a call and, if it fails
+again, as a failure. One restarted after `ERESTART_RESTARTBLOCK` enters as
+`restart_syscall`, so it is counted under `op="other"`. Most counts under
+`interrupted` are calls a signal interrupted, whether or not the program saw
+`EINTR`; the kernel also restarts some calls without a signal, for example a
+network sysfs access that finds the RTNL lock held.
+
+A call that a seccomp filter fails with an error number is in
+`syscall_errors`, under its `op`, but not in `syscall`: seccomp runs before
+`sys_enter` fires, and the exit of a refused call is still traced. A
+call that a tracer skips by setting its number to -1 is in neither. A call
+skipped with `PTRACE_SYSEMU` keeps its number, so it is counted in
+`syscall_errors` if its return value is an error, and not in `syscall`.
+
+The host series are one per op and class, 147 in all, and are not per CPU.
+The per-cgroup series are by class only, seven per cgroup: by op and class
+they would be 147 per cgroup, which at the 4,096 cgroup slots is up to 602,112
+series and 147 maps of 512 KiB (73.5 MiB of kernel memory). The class says
+what failed; `syscall_errors` says which op it was on the host.
+
+The maps cost 1.2 MiB for `syscall_errors` (a bank of 152 counters for each of
+1,024 possible CPUs) and 3.5 MiB for the seven per-cgroup maps (16 copies of
+4,096 counters each). With `errors` off none of them is created, the verifier
+removes the program's error path when the program loads (only the reads of the
+switch stay), and no series exist. With `errors` on and `latency` off, the
+`sys_exit` program loads and a call that did not fail costs a comparison of
+its return value; with both off, the `sys_exit` program is not loaded. A
+failed call costs a lookup of its op, an add, and with `cgroup_attribution` a
+read of the task's cgroup and an add to it.
+
+Measured on one 4-vCPU x86_64 VM with kernel 6.12, a build without LTO, BPF
+run-time statistics on and only `syscall` enabled, at about 2.5 million
+syscalls/s of which 3 in 8 failed: with `errors` off the two programs took 186
+ns per syscall against 184 ns for a build without the part. The difference is
+within the run-to-run range of 2.7 ns, but was positive in all 4 rounds.
+Turning `errors` on added 9 ns per syscall averaged over all calls, all in
+`sys_exit` (about 24 ns per failed call, if a call that did not fail costs
+nothing more), 10 % more agent CPU and 5.4 MB of peak memory.
 
 ## TCP
 
