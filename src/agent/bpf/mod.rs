@@ -276,16 +276,21 @@ pub fn kernel_btf_tracepoint_arg_count(name: &str) -> Option<u32> {
     with_kernel_btf(|btf| btf.find(|index| index.tracepoints.get(name)))?.flatten()
 }
 
-/// The enumerators of `enum <name>`, as (name, value), from the BTF that
-/// libbpf relocates the sampler's programs against: the file at `btf_path`
-/// when the agent is configured with one, else the kernel's own
-/// (`btf__load_vmlinux_btf`, which looks where CO-RE does). `None` when that
-/// BTF cannot be read; an empty list when it has no such enum. An enum
-/// defined in a module is not looked for.
+/// The enumerators of each `enum <name>` in `names`, in that order, as
+/// (name, value), from one parse of the BTF that libbpf relocates the
+/// sampler's programs against: the file at `btf_path` when the agent is
+/// configured with one, else the kernel's own (`btf__load_vmlinux_btf`,
+/// which looks where CO-RE does). `None` when that BTF cannot be read; an
+/// empty list for an enum it does not have. An enum defined in a module is
+/// not looked for. The parse is most of the cost, so a caller that needs
+/// several enums asks for them in one call.
 ///
 /// For a value a BPF program cannot take from CO-RE in constant time: a
 /// table indexed by an enum's values, which the agent fills before load.
-pub fn btf_enum_values(btf_path: Option<&str>, name: &str) -> Option<Vec<(String, i64)>> {
+pub fn btf_enums_values<const N: usize>(
+    btf_path: Option<&str>,
+    names: [&str; N],
+) -> Option<[Vec<(String, i64)>; N]> {
     let btf = match btf_path {
         Some(path) => RawBtf::parse(Path::new(path), None)?,
         // SAFETY: no arguments; a null return is an error, and the object
@@ -295,7 +300,7 @@ pub fn btf_enum_values(btf_path: Option<&str>, name: &str) -> Option<Vec<(String
         })?),
     };
 
-    Some(btf.enum_values(name))
+    Some(names.map(|name| btf.enum_values(name)))
 }
 
 /// The kernel BTF index the queries above share, built on first use.
@@ -747,6 +752,11 @@ mod btf_tests {
     /// (enum name, is ENUM64, signed, enumerators)
     type EnumDef<'a> = (&'a str, bool, bool, &'a [(&'a str, i64)]);
 
+    /// One enum's enumerators, through `btf_enums_values`.
+    fn btf_enum_values(btf_path: Option<&str>, name: &str) -> Option<Vec<(String, i64)>> {
+        super::btf_enums_values(btf_path, [name]).map(|[values]| values)
+    }
+
     /// Writes a BTF holding `enums`, in that order, to a file, and returns the
     /// file.
     fn write_enums(enums: &[EnumDef]) -> tempfile::NamedTempFile {
@@ -826,7 +836,7 @@ mod btf_tests {
         let path = file.path().to_str().unwrap();
 
         assert_eq!(
-            super::btf_enum_values(Some(path), "skb_drop_reason").unwrap(),
+            btf_enum_values(Some(path), "skb_drop_reason").unwrap(),
             vec![
                 ("SKB_NOT_DROPPED_YET".to_string(), 0),
                 ("SKB_DROP_REASON_DEV_HDR".to_string(), 53),
@@ -835,12 +845,26 @@ mod btf_tests {
             ]
         );
         assert_eq!(
-            super::btf_enum_values(Some(path), "skb_drop_reason_subsys").unwrap(),
+            btf_enum_values(Some(path), "skb_drop_reason_subsys").unwrap(),
             vec![("SKB_DROP_REASON_DEV_HDR".to_string(), 1)]
         );
-        assert!(super::btf_enum_values(Some(path), "no_such_enum")
+        assert!(btf_enum_values(Some(path), "no_such_enum")
             .unwrap()
             .is_empty());
+
+        // Several enums from one parse, in the order asked, each as
+        // it reads alone.
+        let [qdisc, missing, core] = super::btf_enums_values(
+            Some(path),
+            ["qdisc_drop_reason", "no_such_enum", "skb_drop_reason"],
+        )
+        .unwrap();
+        assert_eq!(qdisc, vec![("QDISC_DROP_OVERLIMIT".to_string(), 0x30002)]);
+        assert!(missing.is_empty());
+        assert_eq!(
+            core,
+            btf_enum_values(Some(path), "skb_drop_reason").unwrap()
+        );
     }
 
     /// An ENUM64 is read when there is no ENUM of the name, and either kind
@@ -857,15 +881,15 @@ mod btf_tests {
 
         // B is u64::MAX, which does not fit an i64, and is left out.
         assert_eq!(
-            super::btf_enum_values(Some(path), "unsigned_enum").unwrap(),
+            btf_enum_values(Some(path), "unsigned_enum").unwrap(),
             vec![("A".to_string(), 3)]
         );
         assert_eq!(
-            super::btf_enum_values(Some(path), "signed_enum").unwrap(),
+            btf_enum_values(Some(path), "signed_enum").unwrap(),
             vec![("C".to_string(), -2)]
         );
         assert_eq!(
-            super::btf_enum_values(Some(path), "signed_enum32").unwrap(),
+            btf_enum_values(Some(path), "signed_enum32").unwrap(),
             vec![("D".to_string(), -3)]
         );
     }
@@ -874,7 +898,12 @@ mod btf_tests {
     #[test]
     fn enum_values_of_a_file_that_is_not_btf_are_none() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        assert!(super::btf_enum_values(manifest.to_str(), "skb_drop_reason").is_none());
+        assert!(btf_enum_values(manifest.to_str(), "skb_drop_reason").is_none());
+        assert!(super::btf_enums_values(
+            manifest.to_str(),
+            ["skb_drop_reason", "qdisc_drop_reason"]
+        )
+        .is_none());
     }
 
     /// A kernel without module BTF has no `/sys/kernel/btf/<module>` files;

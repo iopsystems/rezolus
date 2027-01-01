@@ -30,10 +30,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
         return Ok(None);
     }
 
-    // qdisc:qdisc_drop (from 7.1) is attached only where BTF describes it
-    // with the five arguments the program reads by position.
-    let qdisc_tracepoint = kernel_btf_tracepoint_arg_count(QDISC_DROP_TRACEPOINT) == Some(5);
-    let reasons = drop_reason_table(config.general().btf_path(), qdisc_tracepoint);
+    let reasons = drop_reason_table(config.general().btf_path());
     let attach_qdisc_drop = reasons.qdisc_subsys != 0;
 
     // Counters 0 to 3, then network_qdisc_congestion_drop by reason in
@@ -112,32 +109,36 @@ fn init(config: Arc<Config>) -> SamplerResult {
     Ok(Some(Box::new(bpf)))
 }
 
-/// The classes of the drop reasons, from `enum skb_drop_reason` and, when
-/// `qdisc_tracepoint` says `qdisc:qdisc_drop` can be attached, `enum
-/// qdisc_drop_reason`, in the BTF the program is relocated against. With no
-/// BTF to read, nothing is counted; libbpf then has none to relocate against
-/// either, and the load fails.
-fn drop_reason_table(btf_path: Option<&str>, qdisc_tracepoint: bool) -> ReasonTable {
-    let Some(core) = btf_enum_values(btf_path, DROP_REASON_ENUM) else {
-        warn!("{NAME}: could not read the kernel's BTF; network_drop counts nothing");
-        return ReasonTable::new(std::iter::empty(), None);
-    };
+/// The classes of the drop reasons, from `enum skb_drop_reason` and, where
+/// `qdisc:qdisc_drop` can be attached, `enum qdisc_drop_reason`, read in one
+/// parse of the BTF the program is relocated against. With no BTF to read,
+/// nothing is counted; libbpf then has none to relocate against either, and
+/// the load fails.
+fn drop_reason_table(btf_path: Option<&str>) -> ReasonTable {
+    let enums = btf_enums_values(btf_path, [DROP_REASON_ENUM, QDISC_REASON_ENUM]);
 
-    let qdisc = btf_enum_values(btf_path, QDISC_REASON_ENUM).unwrap_or_default();
-    let qdisc: Vec<(&str, i64)> = qdisc.iter().map(|(n, v)| (n.as_str(), *v)).collect();
-    if !qdisc.is_empty() && !qdisc_tracepoint {
-        // 7.1 or later without a usable qdisc_drop: QDISC_DROP stays a
-        // network_drop, and the congestion drops cannot be told apart.
-        info!(
+    // qdisc:qdisc_drop (from 7.1) is attached only where BTF describes it
+    // with the five arguments the program reads by position. `choose` asks
+    // only on a kernel with the qdisc enum: the answer builds the index of
+    // every BTF on the system, which other samplers may not need.
+    let (table, note) = choose(enums.as_ref(), || {
+        kernel_btf_tracepoint_arg_count(QDISC_DROP_TRACEPOINT) == Some(5)
+    });
+
+    match note {
+        Note::NoBtf => {
+            warn!("{NAME}: could not read the kernel's BTF; network_drop counts nothing");
+            return table;
+        }
+        Note::QdiscWithoutTracepoint => info!(
             "{NAME}: the kernel has enum {QDISC_REASON_ENUM} but no qdisc_drop tracepoint \
              with five arguments in BTF; network_qdisc_congestion_drop is not published"
-        );
+        ),
+        Note::None => {}
     }
-    let qdisc = (!qdisc.is_empty() && qdisc_tracepoint).then_some(qdisc.as_slice());
+    let core_is_empty = matches!(&enums, Some([core, _]) if core.is_empty());
 
-    let table = ReasonTable::new(core.iter().map(|(n, v)| (n.as_str(), *v)), qdisc);
-
-    if core.is_empty() {
+    if core_is_empty {
         debug!(
             "{NAME}: the kernel's BTF has no enum {DROP_REASON_ENUM}; network_drop counts nothing"
         );

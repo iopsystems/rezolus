@@ -316,6 +316,46 @@ impl ReasonTable {
     }
 }
 
+/// What `choose` found that the sampler reports beside the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Nothing beyond the table.
+    None,
+    /// The BTF could not be read: nothing is counted.
+    NoBtf,
+    /// The kernel has `enum qdisc_drop_reason` (7.1 or later) but no
+    /// `qdisc:qdisc_drop` the program can read: `QDISC_DROP` stays a
+    /// `network_drop`, and the congestion drops cannot be told apart.
+    QdiscWithoutTracepoint,
+}
+
+/// The tables for the enums one parse of the BTF gave (`None` when it
+/// could not be read): `enum skb_drop_reason`'s and `enum
+/// qdisc_drop_reason`'s enumerators. `qdisc_tracepoint` says whether
+/// `qdisc:qdisc_drop` can be attached; it is asked only when the qdisc enum
+/// exists, since only then does the answer change the tables, and answering
+/// it indexes the BTF of vmlinux and of every module, kept until the agent
+/// exits.
+pub fn choose(
+    enums: Option<&[Vec<(String, i64)>; 2]>,
+    qdisc_tracepoint: impl FnOnce() -> bool,
+) -> (ReasonTable, Note) {
+    let Some([core, qdisc]) = enums else {
+        return (ReasonTable::new(std::iter::empty(), None), Note::NoBtf);
+    };
+
+    let core = core.iter().map(|(n, v)| (n.as_str(), *v));
+    let qdisc: Vec<(&str, i64)> = qdisc.iter().map(|(n, v)| (n.as_str(), *v)).collect();
+
+    if qdisc.is_empty() {
+        (ReasonTable::new(core, None), Note::None)
+    } else if qdisc_tracepoint() {
+        (ReasonTable::new(core, Some(&qdisc)), Note::None)
+    } else {
+        (ReasonTable::new(core, None), Note::QdiscWithoutTracepoint)
+    }
+}
+
 /// Whether `class` counts into `network_drop`.
 pub fn is_drop(class: u8) -> bool {
     class == class::DROP || class == class::QDISC_DROP
@@ -781,5 +821,66 @@ mod tests {
                 "{define} differs from mod.bpf.c"
             );
         }
+    }
+
+    /// The enums as one parse of the BTF gives them, from the fixtures.
+    fn enums(core: &[(&str, i64)], qdisc: &[(&str, i64)]) -> [Vec<(String, i64)>; 2] {
+        let owned = |e: &[(&str, i64)]| e.iter().map(|(n, v)| (n.to_string(), *v)).collect();
+        [owned(core), owned(qdisc)]
+    }
+
+    /// The tracepoint is asked about only on a kernel with the qdisc enum:
+    /// the answer indexes every BTF on the system, and before 7.1 it cannot
+    /// change the tables.
+    #[test]
+    fn the_tracepoint_is_asked_only_with_the_qdisc_enum() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+
+        for core in [
+            fixture!("skb_drop_reason-v5.17.txt"),
+            fixture!("skb_drop_reason-v6.12.txt"),
+            fixture!("skb_drop_reason-v6.14.txt"),
+            fixture!("skb_drop_reason-v7.0.txt"),
+        ] {
+            let e = enums(&core, &[]);
+            for answer in [true, false] {
+                let (table, note) = choose(Some(&e), ask(answer));
+                assert_eq!(note, Note::None);
+                assert_eq!(table.qdisc_subsys, 0);
+                let expected = ReasonTable::new(core.iter().copied(), None);
+                assert_eq!(table.core, expected.core);
+                assert_eq!(table.published, expected.published);
+            }
+        }
+        // No BTF: nothing read, nothing asked.
+        let (table, note) = choose(None, ask(true));
+        assert_eq!(note, Note::NoBtf);
+        assert_eq!(table.count(), 0);
+        assert!(!table.congestion_published());
+        assert_eq!(asked.get(), 0);
+
+        // 7.1: asked once each, and the answer decides.
+        let e = enums(
+            &fixture!("skb_drop_reason-v7.1.txt"),
+            &fixture!("qdisc_drop_reason-v7.1.txt"),
+        );
+        let (table, note) = choose(Some(&e), ask(true));
+        assert_eq!(asked.get(), 1);
+        assert_eq!(note, Note::None);
+        assert_eq!(table.qdisc_subsys, 3);
+        assert_eq!(table.published, [true, true, true]);
+
+        let (table, note) = choose(Some(&e), ask(false));
+        assert_eq!(asked.get(), 2);
+        assert_eq!(note, Note::QdiscWithoutTracepoint);
+        assert_eq!(table.qdisc_subsys, 0);
+        assert_eq!(table.published, [false; 3]);
     }
 }
