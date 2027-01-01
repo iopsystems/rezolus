@@ -91,11 +91,12 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   (without `would_block`), and the Cgroups section as Syscall Errors. On, the
   part adds 1.2 MiB of BPF maps, 3.5 MiB more with `cgroup_attribution`, 147
   host series and seven per cgroup; with `latency = false` it keeps the
-  `sys_exit` program loaded. On one 6.12 x86_64 VM at 2.5 million syscalls/s,
-  3 in 8 failing, it added 9 ns per syscall (2 ns with it off, within the
-  run-to-run range), 10 % agent CPU and 5.3 MB of peak memory;
-  `docs/metrics.md` ("Failed syscalls") has the conditions and the class
-  table. (#1586)
+  `sys_exit` program loaded. On one 6.12 x86_64 VM with only `syscall`
+  enabled, at 2.5 million syscalls/s, 3 in 8 failing, turning it on added 9 ns
+  per syscall on average, 10 % agent CPU and 5.4 MB of peak memory. With it
+  off, the programs took 2 ns more per syscall than without the part, within
+  the run-to-run range. `docs/metrics.md` ("Failed syscalls") has the
+  conditions and the class table. (#1586)
 - `cpu_throttle_duration`, from the `cpu_bandwidth` sampler: a host-wide
   histogram of how long CPU bandwidth throttles lasted. One value is the time
   one CPU's runqueue of one cgroup stayed throttled, so a cgroup throttled on
