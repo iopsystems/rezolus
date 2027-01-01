@@ -240,6 +240,23 @@
             {
               "data": [],
               "opts": {
+                "title": "Qdisc Congestion Drops",
+                "id": "qdisc-congestion-drops",
+                "type": "delta_counter",
+                "format": {
+                  "x_axis_label": null,
+                  "y_axis_label": null,
+                  "unit_system": "rate",
+                  "precision": 2,
+                  "log_scale": null,
+                  "value_label": null
+                }
+              },
+              "promql_query": "sum by (reason) (irate(network_qdisc_congestion_drop[5m]))"
+            },
+            {
+              "data": [],
+              "opts": {
                 "title": "TCP Retransmits",
                 "id": "tcp-retransmits",
                 "type": "delta_counter",

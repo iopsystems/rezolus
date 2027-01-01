@@ -32,6 +32,22 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Added
 
+- **`network_qdisc_congestion_drop` counts the packets a qdisc drops to
+  signal congestion (Linux 6.14 and later), by `reason`: `congested` (the
+  drop decision of `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`,
+  `sfb`, `gred` and `dualpi2`), `flood` (`cake`'s drops of an unresponsive
+  flow) and `step` (`dualpi2`'s drops of packets that are not ECN-capable,
+  from 6.17).** On 6.14 to 7.0 it comes from the `skb:kfree_skb` program
+  `network_drop` already uses, with no new program; on 7.1 and later from
+  that program, for drops at dequeue under a software parent such as `htb`,
+  and from a new program on `qdisc:qdisc_drop`, attached only where the
+  kernel's BTF has that tracepoint, which runs once per packet a qdisc drops
+  onto its free list, never per packet sent. Before 6.14 the kernel does not
+  tell these drops from a full queue, and the metric is absent rather than 0;
+  so is each `reason` the kernel does not report. `docs/metrics.md` says
+  what each kernel counts and what the metric cannot see (`choke`, `sfq`'s RED
+  options, `red`'s hard mark). The network section's Drops & Retransmits group
+  charts it as Qdisc Congestion Drops.
 - The viewer's expanded chart of a host-wide counter that is also recorded per
   cgroup (CPU usage, runqueue wait, uninterruptible wait, context switches,
   migrations in one direction, syscalls, cycles, instructions, page cache
@@ -709,10 +725,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   6.14 and `pfifo_fast`, the default qdisc, from 6.17. It now also counts
   `QDISC_OVERLIMIT`, `FQ_BAND_LIMIT` and `FQ_FLOW_LIMIT`, and
   `QDISC_BURST_DROP` (6.19 and later), so on those kernels `network_drop`
-  rises where queues overflow. Drops a qdisc reports as congestion
-  (`QDISC_CONGESTED`, `CAKE_FLOOD`, `DUALPI2_STEP_DROP`) and `fq`'s
-  `FQ_HORIZON_LIMIT` are still not counted; from 7.1 the kernel reports most congestion drops as
-  `QDISC_DROP`, which is counted. `docs/metrics.md` lists what is counted on
+  rises where queues overflow. Drops a qdisc reports as congestion (`QDISC_CONGESTED`, `CAKE_FLOOD`,
+  `DUALPI2_STEP_DROP`) are counted in `network_qdisc_congestion_drop` instead,
+  and `fq`'s `FQ_HORIZON_LIMIT` in neither. `docs/metrics.md` lists what is counted on
   each kernel. The agent now reads each reason's value from the kernel's BTF
   into a table at start, and the BPF program runs at most as many
   instructions per drop as before (an uncounted reason 10, down from up to
@@ -1662,6 +1677,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- **`network_drop` no longer counts a qdisc's congestion drops on Linux 7.1
+  and later.** From 7.1 the kernel reports every drop on a qdisc's free list to
+  `skb:kfree_skb` as `QDISC_DROP`, full queue and congestion alike, and gives
+  the qdisc's own reason only on the `qdisc:qdisc_drop` tracepoint. The agent
+  now counts each such packet there, by that reason: a full queue, a flow or
+  band limit, and a qdisc that gives no reason of its own in `network_drop`,
+  congestion in `network_qdisc_congestion_drop`, and `fq`'s horizon limit in
+  neither, as on 6.14 to 7.0. So on 7.1 and later `network_drop` falls where
+  `codel`, `fq_codel`, `cake`, `pie`, `fq_pie`, `red`, `sfb`, `gred` or
+  `dualpi2` drop for congestion, and means the same as on 6.14 to 7.0. Where
+  `qdisc:qdisc_drop` is not attached, or misses a packet, `network_drop`
+  counts `QDISC_DROP` as before.
 - Calls that change a directory or an inode are counted as `op="metadata"`
   instead of `op="filesystem"` in `syscall`, `cgroup_syscall` and
   `syscall_latency`. They take a lock and, on a journaling filesystem, a

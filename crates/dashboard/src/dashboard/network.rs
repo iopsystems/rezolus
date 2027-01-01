@@ -131,6 +131,17 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
                     "sum(irate(network_drop[5m]))".to_string(),
                 );
             }
+            // Linux 6.14 and later, from the same sampler as network_drop.
+            if has_metric(data, "network_qdisc_congestion_drop") {
+                health.plot_promql(
+                    Plot::counter(
+                        "Qdisc Congestion Drops",
+                        "qdisc-congestion-drops",
+                        Unit::Rate,
+                    ),
+                    "sum by (reason) (irate(network_qdisc_congestion_drop[5m]))".to_string(),
+                );
+            }
             if retransmits {
                 health.plot_promql(
                     Plot::counter("TCP Retransmits", "tcp-retransmits", Unit::Rate),

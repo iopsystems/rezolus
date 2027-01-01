@@ -171,6 +171,20 @@
             },
             {
               "when": {
+                "present": "network_qdisc_congestion_drop"
+              },
+              "then": [
+                {
+                  "kind": "counter",
+                  "title": "Qdisc Congestion Drops",
+                  "id": "qdisc-congestion-drops",
+                  "unit": "rate",
+                  "query": "sum by (reason) (irate(network_qdisc_congestion_drop[5m]))"
+                }
+              ]
+            },
+            {
+              "when": {
                 "present": "tcp_retransmit"
               },
               "then": [
