@@ -115,7 +115,7 @@ fn init(config: Arc<Config>) -> SamplerResult {
 /// nothing is counted; libbpf then has none to relocate against either, and
 /// the load fails.
 fn drop_reason_table(btf_path: Option<&str>) -> ReasonTable {
-    let enums = btf_enums_values(btf_path, [DROP_REASON_ENUM, QDISC_REASON_ENUM]);
+    let enums = btf_enums_values(btf_path, REASON_ENUMS);
 
     // qdisc:qdisc_drop (from 7.1) is attached only where BTF describes it
     // with the five arguments the program reads by position. `choose` asks

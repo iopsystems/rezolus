@@ -14,6 +14,9 @@ pub const DROP_REASON_ENUM: &str = "skb_drop_reason";
 /// qdisc reason itself (`qdisc_dequeue_drop`, `include/net/sch_generic.h`).
 pub const QDISC_REASON_ENUM: &str = "qdisc_drop_reason";
 
+/// The enums `choose` takes the enumerators of, in the order it takes them.
+pub const REASON_ENUMS: [&str; 2] = [DROP_REASON_ENUM, QDISC_REASON_ENUM];
+
 /// The enumerator of `enum qdisc_drop_reason` that is the subsystem's base
 /// value (`SKB_DROP_REASON_SUBSYS_QDISC << 16`); a reason is the base plus
 /// its index.
@@ -834,6 +837,9 @@ mod tests {
     /// change the tables.
     #[test]
     fn the_tracepoint_is_asked_only_with_the_qdisc_enum() {
+        // `choose` reads the pair by position, and both halves have one type.
+        assert_eq!(REASON_ENUMS, ["skb_drop_reason", "qdisc_drop_reason"]);
+
         let asked = std::cell::Cell::new(0);
         let ask = |answer: bool| {
             let asked = &asked;

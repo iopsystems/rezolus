@@ -282,8 +282,8 @@ pub fn kernel_btf_tracepoint_arg_count(name: &str) -> Option<u32> {
 /// configured with one, else the kernel's own (`btf__load_vmlinux_btf`,
 /// which looks where CO-RE does). `None` when that BTF cannot be read; an
 /// empty list for an enum it does not have. An enum defined in a module is
-/// not looked for. The parse is most of the cost, so a caller that needs
-/// several enums asks for them in one call.
+/// not looked for. Each call parses the BTF, so a caller that needs several
+/// enums asks for them in one call.
 ///
 /// For a value a BPF program cannot take from CO-RE in constant time: a
 /// table indexed by an enum's values, which the agent fills before load.
