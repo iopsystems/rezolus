@@ -252,7 +252,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses",
+                "title": "Branch Misses",
                 "id": "branch-misses",
                 "type": "delta_counter",
                 "format": {
@@ -281,7 +281,7 @@
             {
               "data": [],
               "opts": {
-                "title": "Misses",
+                "title": "DTLB Misses",
                 "id": "dtlb-misses",
                 "type": "delta_counter",
                 "format": {

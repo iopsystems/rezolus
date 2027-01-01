@@ -216,7 +216,7 @@
                 },
                 {
                   "kind": "counter",
-                  "title": "Misses",
+                  "title": "Inode Misses",
                   "id": "inode-misses",
                   "unit": "count",
                   "query": "sum by (mount) (irate(xfs_inode_cache_lookups{outcome=\"missed\"}[5m]))"
@@ -315,7 +315,7 @@
                 },
                 {
                   "kind": "counter",
-                  "title": "Misses",
+                  "title": "Buffer Misses",
                   "id": "buffer-misses",
                   "unit": "count",
                   "query": "sum by (mount) (irate(xfs_buffer_misses[5m]))"

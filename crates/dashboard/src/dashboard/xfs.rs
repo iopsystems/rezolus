@@ -117,7 +117,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         "sum by (outcome) (irate(xfs_inode_cache_lookups[5m]))".to_string(),
     );
     lookups.plot_promql(
-        Plot::counter("Misses", "inode-misses", Unit::Count),
+        Plot::counter("Inode Misses", "inode-misses", Unit::Count),
         rate("xfs_inode_cache_lookups{outcome=\"missed\"}"),
     );
     lookups.plot_promql(
@@ -188,7 +188,7 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         rate("xfs_buffer_lookups"),
     );
     buffers.plot_promql(
-        Plot::counter("Misses", "buffer-misses", Unit::Count),
+        Plot::counter("Buffer Misses", "buffer-misses", Unit::Count),
         rate("xfs_buffer_misses"),
     );
     buffers.plot_promql(

@@ -1662,6 +1662,9 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Changed
 
+- Dashboard plots titled only "Misses" name what missed: "Branch Misses",
+  "DTLB Misses", "Inode Misses" and "Buffer Misses". (#1803)
+
 - Calls that change a directory or an inode are counted as `op="metadata"`
   instead of `op="filesystem"` in `syscall`, `cgroup_syscall` and
   `syscall_latency`. They take a lock and, on a journaling filesystem, a
