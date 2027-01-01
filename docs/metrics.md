@@ -2463,12 +2463,11 @@ How each kernel reports a qdisc drop, from the kernel source:
   qdisc reasons that bypass it and any `QDISC_DROP` packet it did not see:
   `qdisc:qdisc_drop` records the last packet it saw on each CPU, and the
   two events for one packet follow each other on one CPU with bottom halves
-  disabled. A packet is therefore counted once. On a PREEMPT_RT kernel a
-  task can be preempted between the two events; if another task drops a
-  packet on that CPU meanwhile, the first packet is also counted in
-  `network_drop`. `network_drop` keeps
-  every full-queue drop it counted on 6.14 to 7.0 even if `qdisc:qdisc_drop`
-  fails to attach.
+  disabled. Except on a PREEMPT_RT kernel, a packet is therefore counted once.
+  On a PREEMPT_RT kernel a task can be preempted between the two events; if
+  another task drops a packet on that CPU meanwhile, the first packet is also
+  counted in `network_drop`. `network_drop` keeps every full-queue drop it
+  counted on 6.14 to 7.0 even if `qdisc:qdisc_drop` fails to attach.
 
 `qdisc:qdisc_drop` is attached only when the kernel's BTF describes it with
 five arguments (`include/trace/events/qdisc.h` line 88); otherwise, on 7.1 and
@@ -2476,8 +2475,8 @@ later, `QDISC_DROP` is counted in `network_drop` as on earlier kernels, and
 `network_qdisc_congestion_drop` is not published. If the tracepoint is in BTF
 but the program fails to attach, `rezolus status` reports it, `network_drop`
 includes the congestion drops, and `network_qdisc_congestion_drop` counts only
-the dequeue drops under a software parent. It runs once per packet a qdisc
-drops onto its free list, never per packet sent.
+the dequeue drops under a software parent. The program runs once per packet a
+qdisc drops onto its free list, never per packet sent.
 
 `network_qdisc_congestion_drop` cannot see:
 

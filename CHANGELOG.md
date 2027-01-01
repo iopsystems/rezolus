@@ -38,15 +38,16 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   `sfb`, `gred` and `dualpi2`), `flood` (`cake`'s drops of an unresponsive
   flow) and `step` (`dualpi2`'s drops of packets that are not ECN-capable,
   from 6.17).** On 6.14 to 7.0 it comes from the `skb:kfree_skb` program
-  `network_drop` already uses, with no new program; on 7.1 and later from a
-  new program on `qdisc:qdisc_drop`, attached only where the kernel's BTF has
-  that tracepoint, which runs once per packet a qdisc drops, never per packet
-  sent. Before 6.14 the kernel does not tell these drops from a full queue,
-  and the metric is absent rather than 0; so is each `reason` the kernel
-  does not report. `docs/metrics.md` says what each kernel counts and what
-  the metric cannot see (`choke`, `sfq`'s RED options, `red`'s hard mark).
-  The network section's Drops & Retransmits group charts it as Qdisc
-  Congestion Drops.
+  `network_drop` already uses, with no new program; on 7.1 and later from
+  that program, for drops at dequeue under a software parent such as `htb`,
+  and from a new program on `qdisc:qdisc_drop`, attached only where the
+  kernel's BTF has that tracepoint, which runs once per packet a qdisc drops
+  onto its free list, never per packet sent. Before 6.14 the kernel does not
+  tell these drops from a full queue, and the metric is absent rather than 0;
+  so is each `reason` the kernel does not report. `docs/metrics.md` says
+  what each kernel counts and what the metric cannot see (`choke`, `sfq`'s RED
+  options, `red`'s hard mark). The network section's Drops & Retransmits group
+  charts it as Qdisc Congestion Drops.
 - The viewer's expanded chart of a host-wide counter that is also recorded per
   cgroup (CPU usage, runqueue wait, uninterruptible wait, context switches,
   migrations in one direction, syscalls, cycles, instructions, page cache
