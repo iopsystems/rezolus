@@ -703,10 +703,7 @@ mod tests {
         // syscall_errors resolves by its `syscall` prefix; its per-cgroup
         // twin needs the table, as `cgroup_syscall` does.
         assert_eq!(subsystem_of("syscall_errors", &[], true), "syscall");
-        assert_eq!(
-            subsystem_of("cgroup_syscall_errors", &[], true),
-            "syscall"
-        );
+        assert_eq!(subsystem_of("cgroup_syscall_errors", &[], true), "syscall");
         // memory_writeback is Linux-only, so a macOS run of the registry
         // drift guard cannot check these two.
         assert_eq!(
