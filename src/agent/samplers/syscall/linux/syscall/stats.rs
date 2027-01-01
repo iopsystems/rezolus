@@ -610,9 +610,9 @@ static CGROUP_ERRORS_ACQ_REG: &'static AcquisitionGroup = &CGROUP_ERRORS_ACQ;
 pub const ERROR_CLASS_COUNT: usize = 7;
 
 /// The `error` label values, in the order of the class numbers
-/// `syscall_error_class()` returns (errors.h). The tests check the header
-/// against this order.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// `syscall_error_class()` returns (errors.h). The tests check the header and
+/// the counters below against this order.
+#[cfg(test)]
 pub const ERROR_CLASSES: [&str; ERROR_CLASS_COUNT] = [
     "other",
     "would_block",
