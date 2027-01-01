@@ -631,12 +631,13 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   published none of its counts: on a host whose services run in such
   sessions, almost none of its CPU time was attributed to any cgroup. Agents
   before 5.18 published it with no `name`. All autogroups share the one
-  series, so it cannot tell one session from another; with
-  `task_attribution` on, `task_cpu_usage` and `process_cpu_usage` label such
-  a task `cgroup="autogroups"` (they read `/` before, the root cgroup's
-  name). `cgroup_cpu_usage_exited_tasks` now counts an exited autogroup
-  task's CPU time too, which earlier agents left out. `autogroups` is not a
-  path, so no cgroup can have that name. See `docs/metrics.md`.
+  series, so it cannot tell one session from another. `task_cpu_usage` (with
+  `task_attribution` on) and `process_cpu_usage` (with
+  `process_attribution` on) label such a task `cgroup="autogroups"` (they
+  read `/` before, the root cgroup's name).
+  `cgroup_cpu_usage_exited_tasks` now counts an exited autogroup task's CPU
+  time too, which earlier agents left out. `autogroups` is not a path, so no
+  cgroup can have that name. See `docs/metrics.md`.
 - **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
   With `reserved_pmu_cpus` set and too few counters left on those CPUs,
   `/samplers`, `/status`, `rezolus status` and a recording's sampler status
