@@ -356,13 +356,21 @@ jobs:
       # config/agent.toml leaves at `enabled = false`, so that the sampler
       # health step below fails if one does not load. xfs is loaded first
       # because xfs_log waits for the module and reports unsupported until
-      # then. gpu_amd_pmu reports unsupported without a GPU.
+      # then. gpu_amd_pmu reports unsupported without a GPU. The syscall
+      # sampler's opt-in `errors` part is turned on too, so that the verifier
+      # sees its program with every part on.
       - name: smoketest config
         shell: bash
         run: |
-          sed 's/^enabled = false$/enabled = true/' config/agent.toml > smoketest.toml
+          sed -e 's/^enabled = false$/enabled = true/' \
+              -e 's/^# errors = true/errors = true/' \
+              config/agent.toml > smoketest.toml
           if grep -q '^enabled = false' smoketest.toml; then
             echo "::error::smoketest.toml still disables a sampler"
+            exit 1
+          fi
+          if ! grep -q '^errors = true' smoketest.toml; then
+            echo "::error::smoketest.toml does not turn on the syscall errors part"
             exit 1
           fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then

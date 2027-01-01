@@ -2968,60 +2968,6 @@ High system call latencies may indicate system-level bottlenecks.
 |--------|-------------|----------|
 | `syscall_latency` | Distribution of syscall latency | `op={other,read,write,poll,lock,time,sleep,socket,yield,filesystem,memory,process,query,ipc,timer,event,sync,transfer,exec,clone,metadata}` |
 
-#### Failed syscalls
-
-With `errors = true` in `[samplers.syscall]`, the `sys_exit` program also
-counts the calls that failed: those that returned a value from -4095 to -1
-(the kernel's `MAX_ERRNO` range); a larger negative value is a result. One
-call returns a value in that range on success: `fcntl(F_GETOWN)` returns minus
-the process group when a group owns the descriptor, and a group id up to 4095
-is counted as a failure. Each failure is counted by `op` and by the class of
-its error number:
-
-| `error` | Error numbers |
-|---|---|
-| `would_block` | `EAGAIN` (`EWOULDBLOCK` is the same number). Expected on non-blocking IO, so kept apart from the rest |
-| `interrupted` | `EINTR`, and the kernel's restart codes `ERESTARTSYS`, `ERESTARTNOINTR`, `ERESTARTNOHAND` and `ERESTART_RESTARTBLOCK` |
-| `resource` | `ENOMEM`, `EMFILE`, `ENFILE`, `ENOSPC`, `EDQUOT` |
-| `permission` | `EPERM`, `EACCES` |
-| `not_found` | `ENOENT` |
-| `connection` | `ETIMEDOUT`, `ECONNREFUSED`, `ECONNRESET` |
-| `other` | any other error number |
-
-| Metric | Description | Metadata |
-|--------|-------------|----------|
-| `syscall_errors` | The number of failed syscalls, by operation type and error class, summed over the CPUs | `op` (as for `syscall`), `error={would_block,interrupted,resource,permission,not_found,connection,other}` |
-| `cgroup_syscall_errors` | The number of failed syscalls on a per-cgroup basis, by error class | `error` (as above), `name`: the name of the cgroup |
-
-The kernel fires `sys_exit` before it handles a pending signal on the way back
-to user space, so the program sees the restart codes, which no program ever
-receives: the kernel then turns each into `EINTR` or restarts the call. A
-restarted call enters again and is counted again, as a call and, if it fails
-again, as a failure. A count under `interrupted` is therefore a call a signal
-interrupted, whether or not the program saw `EINTR`.
-
-A call that a seccomp filter fails with an error number is in
-`syscall_errors`, under its `op`, but not in `syscall`: seccomp runs before
-`sys_enter` fires, and the exit of a refused call is still traced. A
-call that a tracer skips by setting its number to -1 is in neither.
-
-The host series are one per op and class, 147 in all, and are not per CPU.
-The per-cgroup series are by class only, seven per cgroup: by op and class
-they would be 147 per cgroup, which at the 4,096 cgroup slots is up to 602,112
-series and 147 maps of 512 KiB (73.5 MiB of kernel memory). The class says
-what failed; `syscall_errors` says which op it was on the host.
-
-The maps cost 1.2 MiB for `syscall_errors` (a bank of 152 counters for each
-of 1,024 possible CPUs) and 3.5 MiB for the seven per-cgroup maps (16 copies
-of 4,096 counters each). With `errors` off none of them is created, the
-program's error path is removed by the verifier when the program loads, and no
-series exist. With `errors` on and `latency` off, the `sys_exit` program loads
-and a call that did not fail costs a comparison of its return value; with both
-off, the `sys_exit` program is not loaded. A failed call costs a lookup of its
-op, an add, and with `cgroup_attribution` a read of the task's cgroup and an
-add to it. The cost on Linux has not been measured yet, which is why the part
-is off by default.
-
 The `sync` class is `fsync`, `fdatasync`, `sync`, `syncfs` and `msync`: the
 calls that block until data reaches the device. They are kept apart from
 `filesystem` (lookups that usually complete from cache), `metadata` and
@@ -3145,6 +3091,72 @@ after older agents, so for one of those compare the sum of `filesystem`,
 `other` in each recording, leaving out the classes it does not have. For
 `syscall_latency`, merge the histograms of the same classes before taking a
 quantile, since quantiles do not add.
+
+#### Failed syscalls
+
+With `errors = true` in `[samplers.syscall]`, the `sys_exit` program also
+counts the calls that failed: those that returned a value from -4095 to -1
+(the kernel's `MAX_ERRNO` range); a larger negative value is a result. A few
+calls return a value in that range on success. `fcntl(F_GETOWN)`, for example,
+returns minus the process group when a group owns the descriptor, and a group
+id up to 4095 is counted as a failure; an `lseek` on `/proc/<pid>/mem` to an
+offset near the top of the address space is another. Each failure is counted by `op` and by the class of
+its error number:
+
+| `error` | Error numbers |
+|---|---|
+| `would_block` | `EAGAIN` (`EWOULDBLOCK` is the same number). Expected on non-blocking IO, so kept apart from the rest |
+| `interrupted` | `EINTR`, and the kernel's restart codes `ERESTARTSYS`, `ERESTARTNOINTR`, `ERESTARTNOHAND` and `ERESTART_RESTARTBLOCK` |
+| `resource` | `ENOMEM`, `EMFILE`, `ENFILE`, `ENOSPC`, `EDQUOT` |
+| `permission` | `EPERM`, `EACCES` |
+| `not_found` | `ENOENT` |
+| `connection` | `ETIMEDOUT`, `ECONNREFUSED`, `ECONNRESET` |
+| `other` | any other error number |
+
+The class is by error number, whatever the call. A `futex` wait that times out
+returns `ETIMEDOUT` and is counted as `connection` under `op="lock"`, and one
+that finds the value changed returns `EAGAIN` and is counted as `would_block`.
+`cgroup_syscall_errors` has no `op`, so it cannot tell these from network
+errors.
+
+| Metric | Description | Metadata |
+|--------|-------------|----------|
+| `syscall_errors` | The number of failed syscalls, by operation type and error class, summed over the CPUs | `op` (as for `syscall`), `error={would_block,interrupted,resource,permission,not_found,connection,other}` |
+| `cgroup_syscall_errors` | The number of failed syscalls on a per-cgroup basis, by error class | `error` (as above), `name`: the name of the cgroup |
+
+The kernel fires `sys_exit` before it handles a pending signal on the way back
+to user space, so the program sees the restart codes, which no program ever
+receives: the kernel then turns each into `EINTR` or restarts the call. A
+restarted call enters again and is counted again, as a call and, if it fails
+again, as a failure. One restarted after `ERESTART_RESTARTBLOCK` enters as
+`restart_syscall`, so it is counted under `op="other"`. Most counts under
+`interrupted` are calls a signal interrupted, whether or not the program saw
+`EINTR`; the kernel also restarts some calls without a signal, for example a
+network sysfs access that finds the RTNL lock held.
+
+A call that a seccomp filter fails with an error number is in
+`syscall_errors`, under its `op`, but not in `syscall`: seccomp runs before
+`sys_enter` fires, and the exit of a refused call is still traced. A
+call that a tracer skips by setting its number to -1 is in neither. A call
+skipped with `PTRACE_SYSEMU` keeps its number, so it is counted in
+`syscall_errors` if its return value is an error, and not in `syscall`.
+
+The host series are one per op and class, 147 in all, and are not per CPU.
+The per-cgroup series are by class only, seven per cgroup: by op and class
+they would be 147 per cgroup, which at the 4,096 cgroup slots is up to 602,112
+series and 147 maps of 512 KiB (73.5 MiB of kernel memory). The class says
+what failed; `syscall_errors` says which op it was on the host.
+
+The maps cost 1.2 MiB for `syscall_errors` (a bank of 152 counters for each
+of 1,024 possible CPUs) and 3.5 MiB for the seven per-cgroup maps (16 copies
+of 4,096 counters each). With `errors` off none of them is created, the
+verifier removes the program's error path when the program loads (only the
+reads of the switch stay), and no series exist. With `errors` on and `latency` off, the `sys_exit` program loads
+and a call that did not fail costs a comparison of its return value; with both
+off, the `sys_exit` program is not loaded. A failed call costs a lookup of its
+op, an add, and with `cgroup_attribution` a read of the task's cgroup and an
+add to it. The cost on Linux has not been measured yet, which is why the part
+is off by default.
 
 ## TCP
 

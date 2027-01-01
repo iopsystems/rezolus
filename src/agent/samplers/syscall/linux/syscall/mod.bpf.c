@@ -734,9 +734,8 @@ static __always_inline u32 syscall_op(u32 syscall_id) {
 
 // Count a failed call of class `class` (syscall_error_class(), not
 // SYSCALL_NOT_AN_ERROR) by op, and with `cgroup_attribution` by class in the
-// calling task's cgroup. The op is looked up again rather than shared with the
-// latency path, which keeps that path as it was; the second lookup is paid
-// only by a failed call with both parts on.
+// calling task's cgroup. The op is looked up here as well as in the latency
+// path; the second lookup is paid only by a failed call with both parts on.
 static __always_inline void count_syscall_error(u32 syscall_id, int class, bool btf) {
     if (class < 0 || class >= SYSCALL_ERROR_CLASSES) {
         return;
@@ -899,8 +898,8 @@ static __always_inline void record_latency(u32 syscall_id, long ret) {
 
 // `ret` is the call's return value, sys_exit's second argument. The latency
 // is taken first, so that it does not include counting an error. With
-// `errors` on and `latency` off, a call that did not fail costs the number
-// read and one comparison.
+// `errors` on and `latency` off, a call that did not fail returns after the
+// range check, before the syscall number is read.
 static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool btf) {
     if (!latency && !errors) {
         return 0;
@@ -915,8 +914,10 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
     }
 
     // A tracer skips a call by setting its number to -1; such a call is left
-    // out of both parts. (A call a seccomp filter fails keeps its number and
-    // is counted with the filter's errno.)
+    // out of both parts. `rt_sigreturn` also sets the number to -1, so the
+    // `-EINTR` it restores from the signal frame is not counted a second time.
+    // (A call a seccomp filter fails keeps its number and is counted with the
+    // filter's errno.)
     long nr = exit_syscall_nr(regs, btf);
     if (nr < 0) {
         return 0;

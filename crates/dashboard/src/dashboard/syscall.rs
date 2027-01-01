@@ -29,7 +29,8 @@ pub fn generate(data: &dyn MetricsSource, sections: Vec<Section>) -> View {
         errors.describe(
             "Failed syscalls (a return value from -4095 to -1), recorded with errors = true in \
              [samplers.syscall]. would_block is expected on non-blocking IO; interrupted counts \
-             calls a signal interrupted, restarted or not.",
+             calls that returned EINTR or that the kernel restarts. connection includes futex \
+             waits that timed out (op lock).",
         );
         errors.plot_promql_full(
             Plot::counter("By Class", "syscall-errors-by-class", Unit::Rate),

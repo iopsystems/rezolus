@@ -580,10 +580,6 @@ pub static SYSCALL_METADATA_LATENCY: RwLockCounterHistogram =
     RwLockCounterHistogram::new(HISTOGRAM_GROUPING_POWER, LATENCY_HISTOGRAM_MAX);
 
 /*
- * op-class tables
- */
-
-/*
  * errors (the part `errors`, off by default)
  */
 
@@ -895,6 +891,10 @@ impl Parts {
         out
     }
 }
+
+/*
+ * op-class tables
+ */
 
 // Off Linux these tables back only the tests below: the sampler that reads
 // them is Linux-only.
@@ -1588,9 +1588,12 @@ int main(int argc, char** argv) {
                 "ERRORS[{i}] error"
             );
         }
-        let body = bpf_function("count_syscall_error");
-        assert!(body.contains("op * SYSCALL_ERROR_CLASSES"));
-        assert!(body.contains("array_incr(&syscall_errors, idx);"));
+        let body = squeeze(bpf_function("count_syscall_error"));
+        assert!(body.contains(
+            "u32 idx = ERRORS_GROUP_WIDTH * bpf_get_smp_processor_id() + \
+             op * SYSCALL_ERROR_CLASSES + (u32)class; \
+             array_incr(&syscall_errors, idx);"
+        ));
     }
 
     /// `CGROUP_ERRORS` is in class order with its maps, and the program's
@@ -1841,11 +1844,25 @@ int main(int argc, char** argv) {
         );
     }
 
+    /// `text` with every run of whitespace made one space, so that a test
+    /// can match a statement across line breaks.
+    fn squeeze(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// The error path in sys_exit is behind the `errors` switch: with it
-    /// off, the verifier removes it at load.
+    /// off, the verifier removes it at load and only the reads of the switch
+    /// stay. The latency work is behind `latency`: with it off its maps are
+    /// not created, and a reference to one that is not removed fails the load.
     #[test]
     fn bpf_error_path_is_behind_the_switch() {
         let body = bpf_function("account_sys_exit");
+        assert!(body.contains("if (latency) {\n        record_latency(syscall_id, ret);"));
+        assert!(body
+            .contains("if (!latency && class == SYSCALL_NOT_AN_ERROR) {\n            return 0;"));
+        assert_eq!(body.matches("record_latency(").count(), 1);
+        assert!(bpf_function("count_syscall_error")
+            .contains("if (!cgroup_attribution) {\n        return;"));
         assert!(body.contains("if (errors) {\n        class = syscall_error_class(ret);"));
         assert!(body.contains(
             "if (errors && class != SYSCALL_NOT_AN_ERROR) {\n        count_syscall_error("
@@ -1856,5 +1873,23 @@ int main(int argc, char** argv) {
                 .count(),
             2
         );
+    }
+
+    /// mod.rs (built on Linux only, so checked as text) sets the program's
+    /// `errors` switch from the `errors` part, and bounds the errors group to
+    /// no members when the part is off, so that no empty group is published.
+    #[test]
+    fn loader_sets_the_errors_switch_from_the_part() {
+        let source = squeeze(include_str!("mod.rs"));
+        assert!(source.contains(
+            "Parts::new( config.part(NAME, \"counts\"), config.part(NAME, \"latency\"), \
+             config.part(NAME, \"errors\"), config.cgroup_attribution_or(NAME, true), )"
+        ));
+        assert!(
+            source.contains("let Parts { counts, latency, errors, cgroup_attribution, } = parts;")
+        );
+        assert!(source.contains("rodata.errors = errors as u8;"));
+        assert_eq!(source.matches("rodata.errors =").count(), 1);
+        assert!(source.contains("if !errors { ERRORS_ACQ.set_member_bound(0); }"));
     }
 }

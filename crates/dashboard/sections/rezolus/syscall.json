@@ -32,7 +32,7 @@
         },
         {
           "name": "Errors",
-          "description": "Failed syscalls (a return value from -4095 to -1), recorded with errors = true in [samplers.syscall]. would_block is expected on non-blocking IO; interrupted counts calls a signal interrupted, restarted or not.",
+          "description": "Failed syscalls (a return value from -4095 to -1), recorded with errors = true in [samplers.syscall]. would_block is expected on non-blocking IO; interrupted counts calls that returned EINTR or that the kernel restarts. connection includes futex waits that timed out (op lock).",
           "plots": [
             {
               "when": {

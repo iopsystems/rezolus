@@ -4,7 +4,7 @@
 // The error class of a syscall's return value, for the `syscall` sampler's
 // `errors` part. Plain C over `long` and `int` with no kernel headers, so the
 // unit tests compile this file for the host and check every class and its
-// boundaries (`errno_classes_tests` in stats.rs). The caller defines
+// boundaries (`errors_tests` in stats.rs). The caller defines
 // `__always_inline`.
 //
 // The numbers are the generic errno values (include/uapi/asm-generic/errno-base.h
@@ -16,10 +16,12 @@
 #define SYSCALL_ERRORS_H
 
 // A syscall failed when it returned -MAX_ERRNO to -1 (IS_ERR_VALUE in
-// include/linux/err.h). A larger negative value is a result. One call
-// returns a value in that range on success: `fcntl(F_GETOWN)` returns minus
-// the process group when the owner is a group, so a group id up to 4095 is
-// counted as a failure (glibc's `fcntl()` uses F_GETOWN_EX instead).
+// include/linux/err.h). A larger negative value is a result. A few calls
+// return a value in that range on success. `fcntl(F_GETOWN)`, for example,
+// returns minus the process group when the owner is a group, so a group id up
+// to 4095 is counted as a failure (glibc's `fcntl()` uses F_GETOWN_EX
+// instead); an `lseek` on /proc/<pid>/mem to an offset near the top of the
+// address space is another.
 #define SYSCALL_MAX_ERRNO 4095
 
 // The classes, in the order of the `error` label values in stats.rs
