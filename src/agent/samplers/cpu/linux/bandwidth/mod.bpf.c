@@ -144,8 +144,13 @@ struct {
     __uint(max_entries, 1);
 } cpuset_changes SEC(".maps");
 
-// fentry/kprobe twins share these handlers; only the attach mechanism differs.
-// fentry is the cheaper dispatch (see
+// Each fentry or fexit program on a bandwidth function has a kprobe twin. The
+// throttle_cfs_rq twins both run at entry, so only the attach mechanism
+// differs. The fexit programs on unthrottle_cfs_rq, sched_cfs_period_timer and
+// the bandwidth writes run at the function's return and their kprobe twins at
+// its entry, so the twins can see different state (see each program). The
+// cpuset programs at the end pair fexit with kretprobe instead. fentry is the
+// cheaper dispatch (see
 // docs/journal/2026-09-04-fentry-vs-kprobe-dispatch.md) but needs the target in
 // the kernel's own BTF -- not merely a kernel that has BTF -- so the kprobe
 // twins are the CO-RE-only fallback and one set is disabled at load time (see
@@ -313,7 +318,10 @@ static __always_inline int handle_throttle_cfs_rq(struct cfs_rq* cfs_rq) {
     return 0;
 }
 
-static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
+// Called at the exit of unthrottle_cfs_rq (fexit) or, in the kprobe fallback,
+// at its entry. `at_exit` says which: only at exit is cfs_rq->throttled the
+// outcome of the call.
+static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq, bool at_exit) {
     int cpu = BPF_CORE_READ(cfs_rq, rq, cpu);
 
     // get the cgroup id
@@ -338,8 +346,8 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
 
     // nr_periods and nr_throttled are read by the period timer below, the
     // only place the kernel changes them. throttled_time is added to in
-    // unthrottle_cfs_rq itself, after this entry probe, so the value read here
-    // lacks this unthrottle's interval until the next read.
+    // unthrottle_cfs_rq itself: the fexit reads it with this unthrottle's
+    // interval, the kprobe fallback without it until the next read.
     u64 cgroup_throttled_time = BPF_CORE_READ(cfs_rq, tg, cfs_bandwidth.throttled_time);
 
     // benign race: the kernel counter is monotone, so the non-atomic
@@ -347,19 +355,52 @@ static __always_inline int handle_unthrottle_cfs_rq(struct cfs_rq* cfs_rq) {
     // concurrent update and the next observation self-heals
     array_set_if_larger(&bandwidth_throttled_time, (u32)cgroup_id, cgroup_throttled_time);
 
+    // From v6.18 unthrottle_cfs_rq returns early, with the runqueue still
+    // throttled, when runtime_enabled && runtime_remaining <= 0: a task still
+    // running in the kernel used the new runtime first. The throttle has not
+    // ended, so record nothing and keep throttle_start for the unthrottle that
+    // takes effect. No throttle_cfs_rq call overwrites it meanwhile: each
+    // caller returns first when the runqueue is throttled.
+    //
+    // At exit, throttled is the outcome of this call. Only throttle_cfs_rq
+    // sets it, and that does not run on this runqueue after the call clears
+    // it (read in v5.8, v6.12, v6.18 and v7.4; the rq lock is held):
+    // - Before v6.18 the call enqueues only into parent runqueues, and has no
+    //   early return, so throttled is always 0 here.
+    // - From v6.18 tg_unthrottle_up enqueues this runqueue's tasks again.
+    //   check_enqueue_throttle returns if the runqueue has a running entity;
+    //   if not, nothing is charged and runtime_remaining is still above 0.
+    //   update_curr charges a running entity, which in v6.18 cannot throttle;
+    //   in v7.4 it can, but the call ran update_curr before its check and
+    //   does not advance the rq clock, so there is no time to charge.
+    //
+    // The kprobe fallback runs at entry and cannot see the outcome. From
+    // v6.18 it records such a throttle up to the first call and zeroes
+    // throttle_start, so the unthrottle that takes effect records nothing.
+    //
+    // Read throttled as a bitfield: vmlinux.h declares an int, but from v6.18
+    // it is a one-bit bool beside pelt_clock_throttled. A plain read loads
+    // both, and pelt_clock_throttled can stay set on a child unthrottled
+    // under a throttled parent, which would lose the child's throttle.
+    if (at_exit && BPF_CORE_READ_BITFIELD_PROBED(cfs_rq, throttled))
+        return 0;
+
     u32 cgroup_runqueue_idx = cpu * MAX_CGROUPS + (u32)cgroup_id;
     u64* start_ts = bpf_map_lookup_elem(&throttle_start, &cgroup_runqueue_idx);
     if (!start_ts || *start_ts == 0)
         return 0;
 
     // The count, the time and the histogram are added here, when the throttle
-    // ends. From v6.18 unthrottle_cfs_rq can return with the runqueue still
-    // throttled; the throttle is then recorded up to this first call only.
+    // ends. A stamp later than now would underflow into the histogram's top
+    // bucket, so that throttle is not recorded.
     u64 now = bpf_ktime_get_ns();
-    u64 duration = now - *start_ts;
-    array_add(&throttled_time, cgroup_id, duration);
-    array_incr(&throttled_count, cgroup_id);
-    histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);
+    u64 start = *start_ts;
+    if (now >= start) {
+        u64 duration = now - start;
+        array_add(&throttled_time, cgroup_id, duration);
+        array_incr(&throttled_count, cgroup_id);
+        histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);
+    }
 
     u64 zero = 0;
     bpf_map_update_elem(&throttle_start, &cgroup_runqueue_idx, &zero, BPF_ANY);
@@ -503,14 +544,16 @@ int BPF_KPROBE(throttle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
     return handle_throttle_cfs_rq(cfs_rq);
 }
 
-SEC("fentry/unthrottle_cfs_rq")
-int BPF_PROG(unthrottle_cfs_rq_fentry, struct cfs_rq* cfs_rq) {
-    return handle_unthrottle_cfs_rq(cfs_rq);
+// fexit, so the handler sees whether the call ended the throttle; the kprobe
+// fallback fires at entry. See handle_unthrottle_cfs_rq.
+SEC("fexit/unthrottle_cfs_rq")
+int BPF_PROG(unthrottle_cfs_rq_fexit, struct cfs_rq* cfs_rq) {
+    return handle_unthrottle_cfs_rq(cfs_rq, true);
 }
 
 SEC("kprobe/unthrottle_cfs_rq")
 int BPF_KPROBE(unthrottle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {
-    return handle_unthrottle_cfs_rq(cfs_rq);
+    return handle_unthrottle_cfs_rq(cfs_rq, false);
 }
 
 // Events after which a cgroup's cpuset.cpus.effective, or the set of cgroups,

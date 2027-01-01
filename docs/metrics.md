@@ -82,6 +82,27 @@ A task is attributed to its CPU controller's task group. A service whose
 cgroup has no CPU controller of its own is counted under the nearest
 ancestor that has one, usually its slice.
 
+A task whose CPU controller task group is the root one runs in its session's
+scheduler autogroup instead, on a kernel built with `CONFIG_SCHED_AUTOGROUP`
+while `kernel.sched_autogroup_enabled` is 1 (the default, unless booted with
+`noautogroup`). The root task group is that of a task in the root cgroup,
+or, on cgroup v2, in a cgroup none of whose ancestors enables the `cpu`
+controller for its children; on cgroup v1, of a task in the root of the
+`cpu` hierarchy, or of every task when that hierarchy is not mounted. A task
+inherits its parent's autogroup, and each `setsid()` makes a new one; the
+initial autogroup (kernel threads, and tasks none of whose ancestors called
+`setsid()`) is the root task group, `/`. An autogroup's task group has no
+cgroup, and every autogroup on the host has css id 0, so their counts share
+one series, `name="autogroups"`. It is present from the agent's start, at 0
+on a host with no autogroups. It is not a cgroup path (those start with
+`/`), so no cgroup can have it. It cannot tell one session from another: to
+split it, read `task_cpu_usage` (with `task_attribution` on) or
+`process_cpu_usage` (with `process_attribution` on), whose `cgroup` label is
+`autogroups` for such a task. That label describes the task when the agent
+first saw it or it was last renamed: a task first seen under `/` that then
+calls `setsid()` keeps `cgroup="/"` until it is renamed.
+`cpu_bandwidth` has no `autogroups` series: an autogroup has no quota.
+
 `task_attribution` and `process_attribution` are the per-task and
 per-process counterparts, for `cpu_usage` only, off by default
 (`process_attribution` follows `task_attribution` unless set): see
@@ -390,8 +411,12 @@ ends. Each throttle also adds one to `cgroup_cpu_throttled` and its length to
 the histogram is not. Values are bucketed to within 6.25%. Cgroups whose id is
 4096 or higher, and throttles that began before the agent started, are left
 out. From kernel 6.18 the kernel can try to end a throttle and leave it in
-place, when a task still running in the kernel has used the new runtime; the
-value then stops at the first attempt, here and in `cgroup_cpu_throttled_time`.
+place, when a task still running in the kernel has used the new runtime; such
+an attempt is not counted, and the throttle is recorded when it ends. Where
+the agent falls back to a kprobe (the kernel's BTF lacks `unthrottle_cfs_rq`,
+or the agent judges that fexit cannot attach to it), the value stops at the
+first attempt instead, here and in `cgroup_cpu_throttled_time`, and the
+throttle's count is still one.
 
 `cgroup_cpu_throttled_time` and `cgroup_cpu_bandwidth_throttled_time` measure
 different things from kernel 6.6. The first counts each throttled runqueue from

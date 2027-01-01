@@ -58,17 +58,18 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   share of the host's value, the rest summed, and the part no cgroup accounts
   for, or by how much the cgroups exceed the host, with the reasons that can
   apply to the chart. Each task's events are charged to one cgroup, the task's
-  cpu task group, never also to its ancestors. A task in a scheduler autogroup
+  cpu task group, never also to its ancestors. Tasks in scheduler autogroups
   (a session in the root CPU cgroup, while `kernel.sched_autogroup_enabled` is
-  1) is charged to id 0, which has no cgroup name; the current agent does not
-  publish it, so its counts are in the part no cgroup accounts for. The host's
-  CPU usage also has softirq time on an idle CPU, which it counts as system
-  time and charges to no cgroup; for cycles and instructions, what a task has
-  counted since its CPU last switched tasks is in no cgroup yet. A cgroup's
-  increase runs from its first sample to its last, so what it counted before
-  its first sample or after its last is in no cgroup's value. The range is
-  read in steps of a ten-thousandth of its length (at least a tenth of the
-  sampling interval, at most a tenth of the range): a cgroup also loses what
+  1) are one row, `autogroups`; in a recording from an agent before 5.18
+  their counts are in a "(no name)" row, and from a later agent before this
+  one, in the part no cgroup accounts for. The host's CPU usage also has
+  softirq time on an idle CPU, which it counts as system time and charges to
+  no cgroup; for cycles and instructions, what a task has counted since its
+  CPU last switched tasks is in no cgroup yet. A cgroup's increase runs from
+  its first sample to its last, so what it counted before its first sample or
+  after its last is in no cgroup's value. The range is read in steps of a
+  ten-thousandth of its length (at least a tenth of the sampling interval, at
+  most a tenth of the range): a cgroup also loses what
   it counted after the last step before its last sample, less than one step,
   and one whose samples all fall between two steps is not counted. Over a long
   range with many short-lived cgroups that adds up (with one 6 s job a minute,
@@ -636,6 +637,23 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
 
 ### Fixed
 
+- **The per-cgroup series count the work of tasks in scheduler autogroups,
+  under `name="autogroups"`.** A task whose CPU controller task group is the
+  root one (in the root cgroup, or, on cgroup v2, in a cgroup with no `cpu`
+  controller enabled above it) runs in its session's autogroup while
+  `kernel.sched_autogroup_enabled` is 1, the kernel's default. Every
+  autogroup has css id 0 and no cgroup, so the BPF programs never sent a name
+  for it. Agents from 5.18 on publish only named slots by default, so they
+  published none of its counts: on a host whose services run in such
+  sessions, almost none of its CPU time was attributed to any cgroup. Agents
+  before 5.18 published it with no `name`. All autogroups share the one
+  series, so it cannot tell one session from another. `task_cpu_usage` (with
+  `task_attribution` on) and `process_cpu_usage` (with
+  `process_attribution` on) label such a task `cgroup="autogroups"` (they
+  read `/` before, the root cgroup's name).
+  `cgroup_cpu_usage_exited_tasks` now counts an exited autogroup task's CPU
+  time too, which earlier agents left out. `autogroups` is not a path, so no
+  cgroup can have that name. See `docs/metrics.md`.
 - **`cpu_perf` reads `pmu-limited` when it runs on only some of the CPUs.**
   With `reserved_pmu_cpus` set and too few counters left on those CPUs,
   `/samplers`, `/status`, `rezolus status` and a recording's sampler status
@@ -979,6 +997,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   the same thing. They agree to 0.4% for busy cgroups on kernel 7.2 and to
   1.3% on 6.18; the first read 14% to 16% higher for a cgroup whose task
   is asleep for part of each throttle. (#1793)
+
+- **From kernel 6.18 a CPU bandwidth throttle is recorded in full.** From
+  6.18 the kernel can try to end a throttle and leave it in place, when a task
+  still running in the kernel has used the new runtime.
+  `cgroup_cpu_throttled_time` and `cpu_throttle_duration` stopped the throttle
+  at that attempt, so the time read short and one long throttle went into the
+  histogram as a shorter one.
+  The `cpu_bandwidth` sampler now records a throttle at the exit of
+  `unthrottle_cfs_rq`, and only when the runqueue is no longer throttled.
+  Where the agent uses a kprobe instead (the kernel's BTF lacks
+  `unthrottle_cfs_rq`, or the agent judges that fexit cannot attach to it),
+  the program runs at entry and records the shorter value. A throttle whose
+  start is stamped later than its end is dropped rather than added to the
+  histogram's top bucket.
 
 - **A log y-axis no longer collapses when a series holds 0.** On a
   percentile chart with a log y-axis, a value of 0 or less is drawn at the
