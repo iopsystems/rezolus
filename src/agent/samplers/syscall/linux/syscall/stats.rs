@@ -1815,7 +1815,7 @@ int main(int argc, char** argv) {
     /// in live code, and the program would not load.
     #[test]
     fn bpf_cgroup_zeroing_is_behind_each_parts_switch() {
-        let body = squeeze(&bpf_function("zero_cgroup_slot"));
+        let body = squeeze(bpf_function("zero_cgroup_slot"));
         let zeroed = |text: &str| -> Vec<String> {
             let mut maps: Vec<String> = text
                 .split("cgroup_zero(&")
@@ -1856,14 +1856,14 @@ int main(int argc, char** argv) {
     /// not created, and a reference to one that is not removed fails the load.
     #[test]
     fn bpf_error_path_is_behind_the_switch() {
-        let body = squeeze(&bpf_function("account_sys_exit"));
+        let body = squeeze(bpf_function("account_sys_exit"));
         let has = |pattern: &str| body.contains(&squeeze(pattern));
         assert!(has("if (latency) { record_latency(syscall_id, ret);"));
         assert!(has(
             "if (!latency && syscall_error_class(ret) == SYSCALL_NOT_AN_ERROR) { return 0;"
         ));
         assert_eq!(body.matches("record_latency(").count(), 1);
-        assert!(squeeze(&bpf_function("count_syscall_error"))
+        assert!(squeeze(bpf_function("count_syscall_error"))
             .contains("if (!cgroup_attribution) { return;"));
         assert!(has("if (errors) { int class = syscall_error_class(ret);"));
         assert!(has(
