@@ -41,8 +41,8 @@ const SAMPLER_PARTS: &[(&str, &[&str])] =
     &[("hw_sensors", &["corsair_axi"]), ("syscall", &["errors"])];
 
 /// Parts that are off unless the sampler's section turns them on, as
-/// (sampler, part). `syscall`'s `errors` adds work to every syscall exit, and
-/// its cost has not been measured yet.
+/// (sampler, part). `syscall`'s `errors` adds work to every syscall exit:
+/// 9 ns per syscall in one measurement (docs/metrics.md, "Failed syscalls").
 const OPT_IN_PARTS: &[(&str, &str)] = &[("syscall", "errors")];
 
 /// An old sampler, the part of the merged sampler it became, and whether it

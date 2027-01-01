@@ -3155,8 +3155,15 @@ switch stay), and no series exist. With `errors` on and `latency` off, the
 `sys_exit` program loads and a call that did not fail costs a comparison of
 its return value; with both off, the `sys_exit` program is not loaded. A
 failed call costs a lookup of its op, an add, and with `cgroup_attribution` a
-read of the task's cgroup and an add to it. The cost on Linux has not been
-measured yet, which is why the part is off by default.
+read of the task's cgroup and an add to it.
+
+Measured on one 4-vCPU x86_64 VM with kernel 6.12, BPF run-time statistics on
+and only `syscall` enabled, at about 2.5 million syscalls/s of which 3 in 8
+failed: with `errors` off the two programs took 186 ns per syscall against 184
+ns for a build without the part, within the run-to-run range of 2.7 ns. Turning
+`errors` on added 9 ns per syscall, all in `sys_exit` (about 24 ns per failed
+call, if a call that did not fail costs nothing more), 10 % more agent CPU and
+5.3 MB of peak memory.
 
 ## TCP
 
