@@ -11,11 +11,11 @@
 // One program per syscall hook for the `syscall` sampler: `sys_enter` counts
 // the syscall (and attributes it to a cgroup) and stamps its start, and
 // `sys_exit` turns the stamp into a latency and counts a failed call by its
-// error class. Each part is switched by
-// read-only data written before load, so a part that is off is not in the
-// loaded program. Before this the counts and the latencies were two samplers
-// with a program each on `sys_enter`, and each program on a hook pays its own
-// dispatch (docs/journal/2026-10-03-one-program-per-hook.md).
+// error class. Each part is switched by read-only data written before load,
+// so the verifier removes a part that is off when the program loads, and only
+// the reads of the switches stay. Before this the counts and the latencies
+// were two samplers with a program each on `sys_enter`, and each program on a
+// hook pays its own dispatch (docs/journal/2026-10-03-one-program-per-hook.md).
 
 #include <vmlinux.h>
 #include "../../../agent/bpf/btf_read.h"
@@ -905,12 +905,8 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
         return 0;
     }
 
-    int class = SYSCALL_NOT_AN_ERROR;
-    if (errors) {
-        class = syscall_error_class(ret);
-        if (!latency && class == SYSCALL_NOT_AN_ERROR) {
-            return 0;
-        }
+    if (!latency && syscall_error_class(ret) == SYSCALL_NOT_AN_ERROR) {
+        return 0;
     }
 
     // A tracer skips a call by setting its number to -1; such a call is left
@@ -929,8 +925,12 @@ static __always_inline int account_sys_exit(struct pt_regs* regs, long ret, bool
         record_latency(syscall_id, ret);
     }
 
-    if (errors && class != SYSCALL_NOT_AN_ERROR) {
-        count_syscall_error(syscall_id, class, btf);
+    if (errors) {
+        int class = syscall_error_class(ret);
+
+        if (class != SYSCALL_NOT_AN_ERROR) {
+            count_syscall_error(syscall_id, class, btf);
+        }
     }
 
     return 0;

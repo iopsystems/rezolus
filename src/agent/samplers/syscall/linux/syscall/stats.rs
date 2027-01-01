@@ -1815,20 +1815,20 @@ int main(int argc, char** argv) {
     /// in live code, and the program would not load.
     #[test]
     fn bpf_cgroup_zeroing_is_behind_each_parts_switch() {
-        let body = bpf_function("zero_cgroup_slot");
+        let body = squeeze(&bpf_function("zero_cgroup_slot"));
         let zeroed = |text: &str| -> Vec<String> {
             let mut maps: Vec<String> = text
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("cgroup_zero(&"))
+                .split("cgroup_zero(&")
+                .skip(1)
                 .map(|rest| rest.split(',').next().unwrap().to_string())
                 .collect();
             maps.sort();
             maps
         };
         let (_, counts) = body.split_once("if (counts) {").expect("a counts block");
-        let (counts, rest) = counts.split_once("\n    }\n").expect("the block ends");
+        let (counts, rest) = counts.split_once(" }").expect("the block ends");
         let (_, errors) = rest.split_once("if (errors) {").expect("an errors block");
-        let (errors, after) = errors.split_once("\n    }\n").unwrap_or((errors, ""));
+        let (errors, after) = errors.split_once(" }").expect("the block ends");
         let mut expect_counts: Vec<String> =
             CGROUP_COUNTERS.iter().map(|(m, _)| m.to_string()).collect();
         expect_counts.sort();
@@ -1839,7 +1839,7 @@ int main(int argc, char** argv) {
         assert_eq!(zeroed(errors), expect_errors);
         assert!(zeroed(after).is_empty());
         assert_eq!(
-            zeroed(body).len(),
+            zeroed(&body).len(),
             expect_counts.len() + expect_errors.len()
         );
     }
@@ -1856,17 +1856,20 @@ int main(int argc, char** argv) {
     /// not created, and a reference to one that is not removed fails the load.
     #[test]
     fn bpf_error_path_is_behind_the_switch() {
-        let body = bpf_function("account_sys_exit");
-        assert!(body.contains("if (latency) {\n        record_latency(syscall_id, ret);"));
-        assert!(body
-            .contains("if (!latency && class == SYSCALL_NOT_AN_ERROR) {\n            return 0;"));
-        assert_eq!(body.matches("record_latency(").count(), 1);
-        assert!(bpf_function("count_syscall_error")
-            .contains("if (!cgroup_attribution) {\n        return;"));
-        assert!(body.contains("if (errors) {\n        class = syscall_error_class(ret);"));
-        assert!(body.contains(
-            "if (errors && class != SYSCALL_NOT_AN_ERROR) {\n        count_syscall_error("
+        let body = squeeze(&bpf_function("account_sys_exit"));
+        let has = |pattern: &str| body.contains(&squeeze(pattern));
+        assert!(has("if (latency) { record_latency(syscall_id, ret);"));
+        assert!(has(
+            "if (!latency && syscall_error_class(ret) == SYSCALL_NOT_AN_ERROR) { return 0;"
         ));
+        assert_eq!(body.matches("record_latency(").count(), 1);
+        assert!(squeeze(&bpf_function("count_syscall_error"))
+            .contains("if (!cgroup_attribution) { return;"));
+        assert!(has("if (errors) { int class = syscall_error_class(ret);"));
+        assert!(has(
+            "if (class != SYSCALL_NOT_AN_ERROR) { count_syscall_error("
+        ));
+        assert_eq!(body.matches("syscall_error_class(").count(), 2);
         assert_eq!(
             include_str!("mod.bpf.c")
                 .matches("count_syscall_error(")

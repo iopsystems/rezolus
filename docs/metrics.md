@@ -3100,8 +3100,8 @@ counts the calls that failed: those that returned a value from -4095 to -1
 calls return a value in that range on success. `fcntl(F_GETOWN)`, for example,
 returns minus the process group when a group owns the descriptor, and a group
 id up to 4095 is counted as a failure; an `lseek` on `/proc/<pid>/mem` to an
-offset near the top of the address space is another. Each failure is counted by `op` and by the class of
-its error number:
+offset near the top of the address space is another. Each failure is counted
+by `op` and by the class of its error number:
 
 | `error` | Error numbers |
 |---|---|
@@ -3147,16 +3147,16 @@ they would be 147 per cgroup, which at the 4,096 cgroup slots is up to 602,112
 series and 147 maps of 512 KiB (73.5 MiB of kernel memory). The class says
 what failed; `syscall_errors` says which op it was on the host.
 
-The maps cost 1.2 MiB for `syscall_errors` (a bank of 152 counters for each
-of 1,024 possible CPUs) and 3.5 MiB for the seven per-cgroup maps (16 copies
-of 4,096 counters each). With `errors` off none of them is created, the
-verifier removes the program's error path when the program loads (only the
-reads of the switch stay), and no series exist. With `errors` on and `latency` off, the `sys_exit` program loads
-and a call that did not fail costs a comparison of its return value; with both
-off, the `sys_exit` program is not loaded. A failed call costs a lookup of its
-op, an add, and with `cgroup_attribution` a read of the task's cgroup and an
-add to it. The cost on Linux has not been measured yet, which is why the part
-is off by default.
+The maps cost 1.2 MiB for `syscall_errors` (a bank of 152 counters for each of
+1,024 possible CPUs) and 3.5 MiB for the seven per-cgroup maps (16 copies of
+4,096 counters each). With `errors` off none of them is created, the verifier
+removes the program's error path when the program loads (only the reads of the
+switch stay), and no series exist. With `errors` on and `latency` off, the
+`sys_exit` program loads and a call that did not fail costs a comparison of
+its return value; with both off, the `sys_exit` program is not loaded. A
+failed call costs a lookup of its op, an add, and with `cgroup_attribution` a
+read of the task's cgroup and an add to it. The cost on Linux has not been
+measured yet, which is why the part is off by default.
 
 ## TCP
 
