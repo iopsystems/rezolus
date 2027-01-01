@@ -610,7 +610,9 @@ test('the table states the end of the range in local time, the rows, the rest an
         'what a cgroup counted before its first sample or after its last',
         'what a cgroup counted in the last 100 ms before its last sample (the table is read in steps '
             + 'of that length, and a cgroup that lived only between two steps is not counted)',
-        'what tasks counted in a scheduler autogroup, which has no cgroup name (a session in the root CPU cgroup, while kernel.sched_autogroup_enabled is 1)',
+        'what tasks counted in a scheduler autogroup (a session in the root CPU cgroup, while '
+            + 'kernel.sched_autogroup_enabled is 1), in a recording from an agent from 5.18 on that did not publish it; '
+            + 'a current agent counts every autogroup in one row, autogroups',
         'counts in cgroups the agent had no name for yet',
         'counts in cgroups with an id of 4096 or above',
         'counts lost when a removed cgroup\'s slot was reused',
