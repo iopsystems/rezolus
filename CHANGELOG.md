@@ -983,6 +983,20 @@ Upgrading from 5.x: see `site/docs/upgrade.html`
   1.3% on 6.18; the first read 14% to 16% higher for a cgroup whose task
   is asleep for part of each throttle. (#1793)
 
+- **From kernel 6.18 a CPU bandwidth throttle is recorded in full.** From
+  6.18 the kernel can try to end a throttle and leave it in place, when a task
+  still running in the kernel has used the new runtime.
+  `cgroup_cpu_throttled_time` and `cpu_throttle_duration` stopped the throttle
+  at that attempt, so the time read short and one long throttle went into the
+  histogram as a shorter one.
+  The `cpu_bandwidth` sampler now records a throttle at the exit of
+  `unthrottle_cfs_rq`, and only when the runqueue is no longer throttled.
+  Where the agent uses a kprobe instead (the kernel's BTF lacks
+  `unthrottle_cfs_rq`, or the agent judges that fexit cannot attach to it),
+  the program runs at entry and records the shorter value. A throttle whose
+  start is stamped later than its end is dropped rather than added to the
+  histogram's top bucket.
+
 - **A log y-axis no longer collapses when a series holds 0.** On a
   percentile chart with a log y-axis, a value of 0 or less is drawn at the
   decade floor of the smallest positive value, as a red dot whose tooltip
