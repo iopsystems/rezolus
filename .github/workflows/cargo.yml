@@ -293,6 +293,9 @@ jobs:
     needs: setup
     runs-on: ${{ matrix.os }}
     strategy:
+      # One failed build does not cancel the others, so each reports its own
+      # result. `check-success` fails if any of them fails.
+      fail-fast: false
       matrix:
         os: [ ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, macos-latest ]
         profile: ${{ fromJson(needs.setup.outputs.profiles) }}
@@ -301,10 +304,16 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - name: Update cargo flags
         if: ${{ matrix.profile == 'release' }}
+        # Memory limits this build: the runner has 16 GB, and two rustc
+        # processes compile the `rezolus` binary and its test harness at once.
+        # Peak memory in use measured about 21 GiB with full debug info and
+        # about 12 GiB without it. These settings apply to this job only; the
+        # packages are built with [profile.release] as Cargo.toml sets it.
         run: |
           echo 'FLAGS=--release' >> $GITHUB_ENV
           echo 'CARGO_BUILD_JOBS=2' >> $GITHUB_ENV
           echo 'CARGO_PROFILE_RELEASE_LTO=false' >> $GITHUB_ENV
+          echo 'CARGO_PROFILE_RELEASE_DEBUG=false' >> $GITHUB_ENV
         shell: bash
       - name: Update cargo flags
         if: ${{ matrix.profile == 'debug' }}

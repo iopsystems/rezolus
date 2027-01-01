@@ -88,7 +88,8 @@ probe's figure. The base refresh, which makes none of these calls, already takes
 Its 13 NVML calls would take about 6.5 ms at the video calls' average of 0.5 ms,
 so some of them must be much slower. `nvmlDeviceGetPcieThroughput` is documented
 to sample for 20 ms and is called twice, but the calls were not timed one by
-one. That is open.
+one. They are the slow ones: 22 ms each, most of the refresh; see
+[Per-call cost of a `gpu_nvidia` refresh on an NVIDIA L4](2026-12-31-nvml-call-cost.md).
 
 Idle power: with base or branch polled at 1 Hz, the GPU settled in P8 at
 about 12.2 W. Base and branch differed by −0.01 W against a 0.17 W spread
