@@ -164,3 +164,97 @@ pub static CGROUP_CPU_BANDWIDTH_THROTTLED_TIME: CounterGroup = CounterGroup::new
     description = "The number of CPUs in the cgroup's cpuset.cpus.effective (cgroup v2 only): the CPUs its tasks may run on"
 )]
 pub static CGROUP_CPUSET_CPUS: GaugeGroup = GaugeGroup::new(MAX_CGROUPS);
+
+// Checks of the BPF source text. Unit tests do not load the program; the CI
+// smoketest does. This file is compiled on every target (see
+// samplers/cpu/mod.rs), so these run on macOS as well as Linux.
+#[cfg(test)]
+mod bpf_source {
+    const SOURCE: &str = include_str!("mod.bpf.c");
+
+    /// The text of the C function whose definition starts with `signature`,
+    /// up to its closing brace at the start of a line.
+    fn function(signature: &str) -> &'static str {
+        let start = SOURCE
+            .find(signature)
+            .unwrap_or_else(|| panic!("mod.bpf.c lacks {signature:?}"));
+        let len = SOURCE[start..]
+            .find("\n}\n")
+            .expect("function has a closing brace");
+        &SOURCE[start..start + len + 2]
+    }
+
+    fn position(haystack: &str, needle: &str) -> usize {
+        haystack
+            .find(needle)
+            .unwrap_or_else(|| panic!("lacks {needle:?}"))
+    }
+
+    /// The BTF program runs at the return of unthrottle_cfs_rq, where
+    /// cfs_rq->throttled is the outcome of the call, and tells the handler
+    /// so; the kprobe twin runs at entry and says it does not.
+    #[test]
+    fn unthrottle_btf_program_is_fexit() {
+        for program in [
+            "SEC(\"fexit/unthrottle_cfs_rq\")\n\
+             int BPF_PROG(unthrottle_cfs_rq_fexit, struct cfs_rq* cfs_rq) {\n    \
+             return handle_unthrottle_cfs_rq(cfs_rq, true);\n}\n",
+            "SEC(\"kprobe/unthrottle_cfs_rq\")\n\
+             int BPF_KPROBE(unthrottle_cfs_rq_kprobe, struct cfs_rq* cfs_rq) {\n    \
+             return handle_unthrottle_cfs_rq(cfs_rq, false);\n}\n",
+        ] {
+            assert!(SOURCE.contains(program), "mod.bpf.c lacks {program:?}");
+        }
+        assert!(!SOURCE.contains("fentry/unthrottle_cfs_rq"));
+    }
+
+    /// An unthrottle call that leaves the runqueue throttled (from 6.18)
+    /// records nothing and keeps throttle_start: the check returns before
+    /// throttle_start is read or zeroed. `throttled` is a one-bit field from
+    /// 6.18, so it is read as a bitfield, never as the int vmlinux.h
+    /// declares.
+    #[test]
+    fn unthrottle_returns_while_still_throttled() {
+        let handler = function("static __always_inline int handle_unthrottle_cfs_rq(");
+        let check = position(
+            handler,
+            "    if (at_exit && BPF_CORE_READ_BITFIELD_PROBED(cfs_rq, throttled))\n        \
+             return 0;\n",
+        );
+        let lookup = position(handler, "bpf_map_lookup_elem(&throttle_start,");
+        let zero = position(handler, "bpf_map_update_elem(&throttle_start,");
+        assert!(
+            check < lookup,
+            "the throttled check must precede the lookup"
+        );
+        assert!(check < zero, "the throttled check must precede the zeroing");
+        assert!(
+            !SOURCE.contains("BPF_CORE_READ(cfs_rq, throttled)"),
+            "cfs_rq->throttled read as an int"
+        );
+    }
+
+    /// A start stamp later than now is dropped, not wrapped into the
+    /// histogram's top bucket: every use of the duration is inside the guard.
+    #[test]
+    fn unthrottle_duration_is_guarded() {
+        let handler = function("static __always_inline int handle_unthrottle_cfs_rq(");
+        let guard = "    if (now >= start) {\n";
+        let start = position(handler, guard) + guard.len();
+        let len = position(&handler[start..], "\n    }\n");
+        let body = &handler[start..start + len];
+        for line in [
+            "u64 duration = now - start;",
+            "array_add(&throttled_time, cgroup_id, duration);",
+            "array_incr(&throttled_count, cgroup_id);",
+            "histogram_incr(&throttle_duration, HISTOGRAM_POWER, duration);",
+        ] {
+            assert!(body.contains(line), "the guard lacks {line:?}");
+            assert_eq!(
+                handler.matches(line).count(),
+                1,
+                "{line:?} also outside the guard"
+            );
+        }
+    }
+}

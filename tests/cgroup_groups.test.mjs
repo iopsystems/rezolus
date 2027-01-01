@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import {
     isCgroupGroupKey,
+    cgroupUnselectableReason,
     cgroupTree,
     deriveCgroupGroups,
     resolveGroupKey,
@@ -72,6 +73,19 @@ test('the root cgroup is a name, not a group key', () => {
     const r = resolveCgroupSelection(['/'], groups);
     assert.equal(r.leaf, '/');
     assert.equal(r.excluded, '/');
+});
+
+// The agent publishes every scheduler autogroup (css id 0) as one series named
+// `autogroups` (src/agent/autogroup.rs). It is not a path, so it forms no
+// group, and it can be selected on its own.
+test('the autogroups row is a selectable name, not a group', () => {
+    assert.equal(cgroupUnselectableReason('autogroups'), null);
+    assert.equal(isCgroupGroupKey('autogroups'), false);
+    const groups = deriveCgroupGroups(new Set([...NAMES, 'autogroups']));
+    for (const members of groups.values()) assert.ok(!members.includes('autogroups'));
+    const r = resolveCgroupSelection(['autogroups'], groups);
+    assert.equal(r.leaf, 'autogroups');
+    assert.equal(r.excluded, 'autogroups');
 });
 
 test("a guest's full and truncated keys merge when the scope's own cgroups are recorded", () => {

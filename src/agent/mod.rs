@@ -1,5 +1,7 @@
 use super::*;
 
+/// The name of the per-cgroup slot scheduler autogroups are counted in.
+pub(crate) mod autogroup;
 mod clock;
 mod config;
 // Visible to the crate in tests only, for `exposition::http::serve_for_test`.

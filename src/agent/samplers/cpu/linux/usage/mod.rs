@@ -348,7 +348,11 @@ fn info_labels(info: &bpf::types::task_info) -> std::collections::BTreeMap<Strin
         .trim_end_matches(char::from(0))
         .replace("\\x2d", "-");
 
-    let cgroup = if !cgroup_gpname.is_empty() {
+    // -1: a scheduler autogroup, which has no cgroup (`populate_task_info`
+    // in `bpf/task.h`), named as the per-cgroup series name slot 0.
+    let cgroup = if info.cgroup_level < 0 {
+        crate::agent::autogroup::AUTOGROUP_NAME.to_string()
+    } else if !cgroup_gpname.is_empty() {
         if info.cgroup_level > 3 {
             format!(".../{cgroup_gpname}/{cgroup_pname}/{cgroup_name}")
         } else {
@@ -864,6 +868,18 @@ mod tests {
         };
         info.comm[..comm.len()].copy_from_slice(comm.as_bytes());
         info
+    }
+
+    /// A task in a scheduler autogroup (`cgroup_level` -1 from
+    /// `populate_task_info`) is labelled `cgroup="autogroups"`, the name its
+    /// per-cgroup series has; the root cgroup (level 0, no name) is `/`.
+    #[test]
+    fn an_autogroup_task_is_labelled_autogroups() {
+        let mut info = info_in(77, 77, "sshd", 1, 1);
+        info.cgroup_level = -1;
+        assert_eq!(info_labels(&info)["cgroup"], "autogroups");
+        info.cgroup_level = 0;
+        assert_eq!(info_labels(&info)["cgroup"], "/");
     }
 
     fn task_exit(pid: u32, ts: u64) -> Vec<u8> {
